@@ -56,6 +56,7 @@ impl RunSource for HistoryRunSource {
             run.report.ok_or_else(|| import_error(format!("run {run_id} has no report (it ended in an error)")))?;
         let commit = run.commit.ok_or_else(|| import_error(format!("run {run_id} did not record a commit")))?;
         let repo = run.repo_path.clone();
+        let repo_name = run.repo_name.clone();
 
         let prints: Vec<String> = report.findings.iter().map(|f| fingerprint(&facts_of(f))).collect();
         let now = Utc::now();
@@ -103,7 +104,7 @@ impl RunSource for HistoryRunSource {
             }
             None => (None, Vec::new()),
         };
-        Ok(ImportableRun { run_id, repo_path: PathBuf::from(repo), commit, ticket, criteria, findings })
+        Ok(ImportableRun { run_id, repo_name, repo_path: PathBuf::from(repo), commit, ticket, criteria, findings })
     }
 }
 

@@ -1,5 +1,5 @@
 use super::case::{CaseCriterion, CaseTicket, ExpectedFinding, ExpectedStatus, ForbiddenFinding, GoldenCase};
-use super::scoring::{CaseScore, ExpectedOutcome, ObservedFinding};
+use super::scoring::{CaseScore, CaseSource, ExpectedOutcome, ObservedFinding};
 use crate::review::application::{Category, Severity};
 
 pub fn case_with(expected: Vec<ExpectedFinding>, forbidden: Vec<ForbiddenFinding>) -> GoldenCase {
@@ -35,6 +35,7 @@ pub fn score(case: &str, repetition: u32, caught: &[bool], fp: usize) -> CaseSco
         case_id: case.into(),
         repetition,
         content_hash: format!("hash-{case}"),
+        source: CaseSource::Shipped,
         expected: caught
             .iter()
             .enumerate()

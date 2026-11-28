@@ -21,14 +21,22 @@ impl CaseWorkspace for GitWorkspace {
 }
 
 async fn build(case: &LoadedCase) -> Result<MaterializedRepo, EvalError> {
+    build_repo(&case.case.id, &case.base_dir, &case.patch).await
+}
+
+pub(super) async fn build_repo(
+    case_id: &str,
+    base_dir: &Path,
+    patch_text: &str,
+) -> Result<MaterializedRepo, EvalError> {
     let dir = tempfile::Builder::new()
         .prefix(WORKSPACE_PREFIX)
         .tempdir()
         .map_err(|e| EvalError::Workspace(format!("cannot create a temp dir: {e}")))?;
     let root = dir.path().join(REPO_DIR);
-    copy_tree(&case.base_dir, &root)?;
+    copy_tree(base_dir, &root)?;
     let patch = dir.path().join(PATCH_FILE);
-    fs::write(&patch, &case.patch).map_err(|e| EvalError::Workspace(format!("cannot write the patch: {e}")))?;
+    fs::write(&patch, patch_text).map_err(|e| EvalError::Workspace(format!("cannot write the patch: {e}")))?;
 
     git_bytes(&root, &["init", "-q", "-b", BASE_BRANCH]).await?;
     git_bytes(&root, &["add", "-A"]).await?;
@@ -36,9 +44,9 @@ async fn build(case: &LoadedCase) -> Result<MaterializedRepo, EvalError> {
     let base = git_text(&root, &["rev-parse", "HEAD"]).await?;
     git_bytes(&root, &["checkout", "-q", "-b", CHANGE_BRANCH]).await?;
     let patch_arg = patch.to_string_lossy().into_owned();
-    git_bytes(&root, &["apply", "--whitespace=nowarn", &patch_arg]).await.map_err(|e| {
-        EvalError::Workspace(format!("case '{}': the patch does not apply to base/: {e}", case.case.id))
-    })?;
+    git_bytes(&root, &["apply", "--whitespace=nowarn", &patch_arg])
+        .await
+        .map_err(|e| EvalError::Workspace(format!("case '{case_id}': the patch does not apply to base/: {e}")))?;
     git_bytes(&root, &["add", "-A"]).await?;
     git_bytes(&root, &["commit", "-q", "--allow-empty", "-m", "change"]).await?;
     let head = git_text(&root, &["rev-parse", "HEAD"]).await?;

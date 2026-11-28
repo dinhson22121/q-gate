@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::eval::application::{BaselineRef, DEFAULT_MAX_DROP};
+use crate::eval::domain::local_case::LocalCaseStatus;
 use crate::llm::is_pinned_model_id;
 use crate::settings::application::Effort;
 
@@ -87,12 +88,49 @@ fn parse_pinned_model(value: &str) -> Result<String, String> {
 pub enum EvalAction {
     ImportRun {
         run_id: i64,
-        #[arg(long, default_value = DEFAULT_CASES_DIR)]
-        out: PathBuf,
+        #[arg(long, value_name = "DIR", help = "write a case folder here instead of storing a local case")]
+        out: Option<PathBuf>,
         #[arg(long)]
         id: Option<String>,
     },
     List,
+    Cases(CasesArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct CasesArgs {
+    #[arg(long, value_name = "REPO")]
+    pub repo: Option<String>,
+    #[arg(long, value_enum, default_value_t = CaseStatusFilter::All)]
+    pub status: CaseStatusFilter,
+    #[command(subcommand)]
+    pub action: Option<CaseAction>,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum CaseAction {
+    Archive { id: String },
+    Activate { id: String },
+    Delete { id: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CaseStatusFilter {
+    Active,
+    Draft,
+    Archived,
+    All,
+}
+
+impl CaseStatusFilter {
+    pub fn status(self) -> Option<LocalCaseStatus> {
+        match self {
+            Self::Active => Some(LocalCaseStatus::Active),
+            Self::Draft => Some(LocalCaseStatus::Draft),
+            Self::Archived => Some(LocalCaseStatus::Archived),
+            Self::All => None,
+        }
+    }
 }
 
 pub const DEFAULT_CASES_DIR: &str = "eval/cases";
@@ -224,11 +262,28 @@ mod tests {
             Cli::try_parse_from(["qgate", "eval", "import-run", "42", "--out", "/tmp/c", "--id", "my-case"]).unwrap();
         let Command::Eval(args) = import.command else { panic!("expected eval") };
         let Some(EvalAction::ImportRun { run_id, out, id }) = args.action else { panic!("expected import-run") };
-        assert_eq!((run_id, out, id.as_deref()), (42, PathBuf::from("/tmp/c"), Some("my-case")));
+        assert_eq!((run_id, out, id.as_deref()), (42, Some(PathBuf::from("/tmp/c")), Some("my-case")));
+        let stored = Cli::try_parse_from(["qgate", "eval", "import-run", "42"]).unwrap();
+        let Command::Eval(args) = stored.command else { panic!("expected eval") };
+        assert!(matches!(args.action, Some(EvalAction::ImportRun { out: None, .. })));
         let list = Cli::try_parse_from(["qgate", "eval", "list"]).unwrap();
         let Command::Eval(args) = list.command else { panic!("expected eval") };
         assert!(matches!(args.action, Some(EvalAction::List)));
         assert!(Cli::try_parse_from(["qgate", "eval", "list", "--runs", "2"]).is_err());
+    }
+
+    #[test]
+    fn eval_cases_subcommands_parse() {
+        let list = Cli::try_parse_from(["qgate", "eval", "cases", "--repo", "shop", "--status", "draft"]).unwrap();
+        let Command::Eval(args) = list.command else { panic!("expected eval") };
+        let Some(EvalAction::Cases(cases)) = args.action else { panic!("expected cases") };
+        assert_eq!((cases.repo.as_deref(), cases.status), (Some("shop"), CaseStatusFilter::Draft));
+        assert!(cases.action.is_none());
+        let archive = Cli::try_parse_from(["qgate", "eval", "cases", "archive", "run-7"]).unwrap();
+        let Command::Eval(args) = archive.command else { panic!("expected eval") };
+        let Some(EvalAction::Cases(cases)) = args.action else { panic!("expected cases") };
+        assert!(matches!(cases.action, Some(CaseAction::Archive { ref id }) if id == "run-7"));
+        assert!(Cli::try_parse_from(["qgate", "eval", "cases", "--status", "bogus"]).is_err());
     }
 
     #[test]

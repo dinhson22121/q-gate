@@ -6,11 +6,14 @@ use serde_json::{Value, json};
 
 use super::runner::ContextProvenance;
 use super::*;
-use crate::eval::application::EvalError;
+use crate::cli::args::{CaseAction, CaseStatusFilter, CasesArgs};
 use crate::eval::application::{
     BaseFile, CaseRepository, CaseWorkspace, CurrentProvenance, NewCase, ReviewJob, ReviewRunner,
 };
+use crate::eval::application::{EvalError, EvalStore, Insertion, LocalCaseFilter, LocalCaseStore};
 use crate::eval::domain::case::parse_case;
+use crate::eval::domain::local_case::{LocalCase, LocalCaseInput, LocalCaseOrigin, LocalCaseStatus};
+use crate::eval::domain::scoring::CaseSource;
 use crate::feedback::application::{FindingFacts, Scope, Verdict};
 use crate::history::application::{RecordRun, ReviewRun};
 use crate::history::domain::fixtures::{at, live_run};
@@ -280,7 +283,7 @@ async fn import_run_turns_a_judged_history_run_into_a_case() {
     feedback.record(&repo_path, &facts, Verdict::Accepted, Scope::Repo).unwrap();
     let out = work.path().join("out");
 
-    let code = import_run(&context, run_id, &out, None).await.unwrap();
+    let code = import_run(&context, run_id, Some(&out), None).await.unwrap();
 
     assert_eq!(code, ExitCode::from(EXIT_EVAL_OK));
     let imported = FsCaseRepository::new(&out).load(&format!("run-{run_id}-qg-7")).unwrap();
@@ -291,10 +294,130 @@ async fn import_run_turns_a_judged_history_run_into_a_case() {
 }
 
 #[tokio::test]
+async fn import_run_without_out_stores_a_local_case_in_the_database() {
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("main.go"), "package main\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "feature"]);
+    std::fs::write(repo.join("main.go"), "package main\n\nfunc f() {}\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "change"]);
+    let sha = git(&repo, &["rev-parse", "HEAD"]);
+    let context = context(work.path(), true);
+    let recorded = ReviewRun { repo_path: repo.display().to_string(), commit: Some(sha), ..live_run("shop", at(1, 1)) };
+    let run_id = RecordRun::new(context.open_history().unwrap()).execute(&recorded).unwrap();
+    let feedback = FeedbackService::new(Arc::new(
+        SqliteFeedbackStore::open(context.paths.data_dir.join(HISTORY_DB_FILE)).unwrap(),
+    ));
+    let facts = FindingFacts {
+        file: "src/<script>.rs".into(),
+        category: "security".into(),
+        source: "llm".into(),
+        evidence: "query(&format!(\"{}\", input))".into(),
+    };
+    feedback.record(&repo.display().to_string(), &facts, Verdict::Accepted, Scope::Repo).unwrap();
+
+    let code = import_run(&context, run_id, None, None).await.unwrap();
+
+    assert_eq!(code, ExitCode::from(EXIT_EVAL_OK));
+    let stored = LocalCaseStore::list(&*open_store(&context).unwrap(), &LocalCaseFilter::default()).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].origin, LocalCaseOrigin::Imported { run_id });
+    assert_eq!(stored[0].status, LocalCaseStatus::Active);
+    assert_eq!(stored[0].head_commit, git(&repo, &["rev-parse", "HEAD"]));
+    assert!(!work.path().join("eval").exists(), "nothing is copied into a cases folder");
+}
+
+#[tokio::test]
+async fn a_local_case_is_reviewed_from_its_commits_and_a_gone_one_is_skipped() {
+    let work = tempfile::tempdir().unwrap();
+    let repo = work.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join("main.go"), "package main\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    let base = git(&repo, &["rev-parse", "HEAD"]);
+    std::fs::write(repo.join("main.go"), "package main\n\nfunc f() {}\n").unwrap();
+    git(&repo, &["commit", "-q", "-am", "change"]);
+    let head = git(&repo, &["rev-parse", "HEAD"]);
+    let context = context(work.path(), true);
+    let store = open_store(&context).unwrap();
+    let mounted = |id: &str, head: &str| {
+        let input = LocalCaseInput {
+            repo_path: repo.display().to_string(),
+            base_commit: base.clone(),
+            head_commit: head.into(),
+            ..local_case_input(id)
+        };
+        LocalCase::new(input, at(1, 1)).unwrap()
+    };
+    assert_eq!(LocalCaseStore::insert_if_new(&*store, &mounted("mine", &head)).unwrap(), Insertion::Inserted);
+    assert_eq!(LocalCaseStore::insert_if_new(&*store, &mounted("gone", &"0".repeat(40))).unwrap(), Insertion::Inserted);
+
+    let code = run(context.clone(), run_args(&work.path().join("no-shipped-cases"))).await.unwrap();
+
+    assert_eq!(code, ExitCode::from(EXIT_EVAL_OK));
+    let stored = EvalStore::latest(&*store).unwrap().unwrap();
+    assert_eq!(stored.results.len(), 1);
+    assert_eq!(stored.results[0].case_id, "mine");
+    assert_eq!(stored.results[0].source, CaseSource::Local);
+    assert_eq!(stored.skipped.iter().map(|s| s.case_id.as_str()).collect::<Vec<_>>(), ["gone"]);
+}
+
+#[test]
+fn eval_cases_list_archive_activate_and_delete_local_cases() {
+    let work = tempfile::tempdir().unwrap();
+    let context = context(work.path(), true);
+    let all = |action| CasesArgs { repo: None, status: CaseStatusFilter::All, action };
+    let store = open_store(&context).unwrap();
+    LocalCaseStore::insert_if_new(&*store, &local_case_for_cli("kept")).unwrap();
+
+    assert_eq!(cases(&context, all(None)).unwrap(), ExitCode::from(EXIT_EVAL_OK));
+    assert_eq!(
+        cases(&context, all(Some(CaseAction::Archive { id: "kept".into() }))).unwrap(),
+        ExitCode::from(EXIT_EVAL_OK)
+    );
+    assert_eq!(LocalCaseStore::get(&*store, "kept").unwrap().unwrap().status, LocalCaseStatus::Archived);
+    assert_eq!(
+        cases(&context, all(Some(CaseAction::Activate { id: "kept".into() }))).unwrap(),
+        ExitCode::from(EXIT_EVAL_OK)
+    );
+    assert_eq!(LocalCaseStore::get(&*store, "kept").unwrap().unwrap().status, LocalCaseStatus::Active);
+    assert_eq!(
+        cases(&context, all(Some(CaseAction::Delete { id: "kept".into() }))).unwrap(),
+        ExitCode::from(EXIT_EVAL_OK)
+    );
+    assert!(LocalCaseStore::get(&*store, "kept").unwrap().is_none());
+    assert!(cases(&context, all(Some(CaseAction::Delete { id: "kept".into() }))).is_err());
+}
+
+fn local_case_input(id: &str) -> LocalCaseInput {
+    LocalCaseInput {
+        repo_name: "shop".into(),
+        repo_path: "/repos/shop".into(),
+        base_commit: "1111111111111111111111111111111111111111".into(),
+        head_commit: "2222222222222222222222222222222222222222".into(),
+        origin: LocalCaseOrigin::Generated,
+        case: parse_case(&format!(
+            "id = \"{id}\"\nlanguage = \"go\"\n[[expected]]\nfile = \"main.go\"\nline = 3\ncategory = \"security\"\n"
+        ))
+        .unwrap(),
+    }
+}
+
+fn local_case_for_cli(id: &str) -> LocalCase {
+    LocalCase::new(local_case_input(id), at(1, 1)).unwrap()
+}
+
+#[tokio::test]
 async fn importing_an_unknown_run_exits_with_the_error_code() {
     let work = tempfile::tempdir().unwrap();
     let args = EvalArgs {
-        action: Some(EvalAction::ImportRun { run_id: 404, out: work.path().join("out"), id: None }),
+        action: Some(EvalAction::ImportRun { run_id: 404, out: Some(work.path().join("out")), id: None }),
         run: run_args(work.path()),
     };
 
