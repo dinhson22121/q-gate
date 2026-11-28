@@ -416,7 +416,9 @@ qgate eval [--cases DIR] [--only CASE_ID]... [--runs 1..10] [--with-tests]
            [--baseline latest|ID] [--max-drop 0.05] [--json]
            [--model ID] [--effort low|medium|high|xhigh|max] [--config PATH/.qgate.toml]
 qgate eval list                                   past eval runs
-qgate eval import-run RUN_ID [--out eval/cases] [--id CASE_ID]
+qgate eval import-run RUN_ID [--out DIR] [--id CASE_ID]
+qgate eval cases [--repo NAME] [--status active|draft|archived|all]
+qgate eval cases archive|activate|delete CASE_ID  change a local case
 ```
 
 `--with-tests` also runs the test agent (it writes and runs tests for the change in the sandbox), which is
@@ -455,12 +457,26 @@ Judge a real run in the dashboard (accept or dismiss findings, mark criteria as 
 qgate eval import-run 42 --out eval/cases
 ```
 
-This creates a case from the run's repository: `base/` is the tree at the merge-base with the configured base
-branch, `change.patch` the diff from there to the reviewed commit, the ticket comes from the run's requirements,
-**accepted** findings become `[[expected]]` and **dismissed** ones `[[forbidden]]`, and criteria a human marked
-*verified met* get `expect = "met"`. Other criteria are written without `expect` and are not scored until you set
-it. Findings you never judged are not labelled. A run with nothing judged is refused. Read the generated
-`case.toml` before committing it: a case is only as good as its labels, and `base/` is a copy of your source.
+This creates a case from the run's repository: the base is the merge-base with the configured base branch, the
+head is the reviewed commit, the ticket comes from the run's requirements, **accepted** findings become
+`[[expected]]` and **dismissed** ones `[[forbidden]]`, and criteria a human marked *verified met* get
+`expect = "met"`. Other criteria are written without `expect` and are not scored. Findings you never judged are not
+labelled. A run with nothing judged is refused. The case is stored as a local case (see below); pass `--out DIR` to
+write a shipped-style case folder (`case.toml`, `base/`, `change.patch`) instead. Read a case before relying on it:
+a case is only as good as its labels.
+
+### Local cases
+
+Imported cases are stored in qgate's SQLite database, not in the repository. A local case records the repository
+name and path plus the base and head commit ids; the code is read from the mounted repository at eval time and is
+never copied. Local cases run alongside the shipped `eval/cases` in every `qgate eval`. A case whose commit has
+been rewritten or removed is reported under `skipped` in the run output (with the reason) and is left out of the
+metrics; it is not a failure.
+
+* Dedupe: the same repository and commit pair is stored once; re-importing it reports the existing case.
+* Retention: at most 20 active local cases per repository. Storing a new one archives the oldest beyond that cap.
+  Generated cases are never archived by the cap.
+* `qgate eval cases` lists them; `archive`, `activate` and `delete` change one. Archived and draft cases are not run.
 
 ## Claude authentication and usage limits
 
