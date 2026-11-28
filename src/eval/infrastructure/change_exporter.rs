@@ -43,7 +43,17 @@ pub(super) async fn export_range(repo: &Path, base: &str, head: &str) -> Result<
     let base_files = read_tree(repo, base).await?;
     let patch = git_bytes(
         repo,
-        &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", base, head],
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base,
+            head,
+            "--",
+        ],
     )
     .await?;
     if patch.is_empty() {

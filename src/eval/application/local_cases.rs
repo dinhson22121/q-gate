@@ -24,17 +24,17 @@ impl AddLocalCase {
         match self.store.insert_if_new(&case)? {
             Insertion::Duplicate { existing_id } => Ok(AddOutcome::Duplicate { existing_id }),
             Insertion::Inserted => {
-                let archived = self.apply_retention(&case.repo_name, retention_cap)?;
+                let archived = self.apply_retention(&case.repo_name, retention_cap, &case.id)?;
                 Ok(AddOutcome::Added { id: case.id, archived })
             }
         }
     }
 
-    fn apply_retention(&self, repo_name: &str, cap: usize) -> Result<Vec<String>, EvalError> {
+    fn apply_retention(&self, repo_name: &str, cap: usize, keep: &str) -> Result<Vec<String>, EvalError> {
         let active = self
             .store
             .list(&LocalCaseFilter { repo_name: Some(repo_name.to_string()), status: Some(LocalCaseStatus::Active) })?;
-        let overflow = cases_to_archive(&active, cap);
+        let overflow = cases_to_archive(&active, cap, keep);
         for id in &overflow {
             self.store.set_status(id, LocalCaseStatus::Archived)?;
         }
@@ -177,14 +177,19 @@ mod tests {
     #[test]
     fn retention_is_per_repo() {
         let store = Arc::new(MemoryLocalCases::default());
-        let add = use_case(store.clone());
-        let mut other = input("other", &head(9), LocalCaseOrigin::Generated);
+        let added_on = |day: u32| AddLocalCase::new(store.clone(), clock_on(day));
+        let mut other = input("other", &head(9), LocalCaseOrigin::Imported { run_id: 9 });
         other.repo_name = "other".into();
-        add.execute(other, 1).unwrap();
+        added_on(1).execute(other, 1).unwrap();
+        added_on(2).execute(input("first", &head(1), LocalCaseOrigin::Imported { run_id: 1 }), 1).unwrap();
 
-        add.execute(input("only", &head(1), LocalCaseOrigin::Imported { run_id: 1 }), 1).unwrap();
+        let outcome =
+            added_on(3).execute(input("second", &head(2), LocalCaseOrigin::Imported { run_id: 2 }), 1).unwrap();
 
+        assert_eq!(outcome, AddOutcome::Added { id: "second".into(), archived: vec!["first".into()] });
         assert_eq!(store.get("other").unwrap().unwrap().status, LocalCaseStatus::Active);
+        assert_eq!(store.get("second").unwrap().unwrap().status, LocalCaseStatus::Active);
+        assert_eq!(store.get("first").unwrap().unwrap().status, LocalCaseStatus::Archived);
     }
 
     #[test]

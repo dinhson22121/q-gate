@@ -469,7 +469,8 @@ a case is only as good as its labels.
 
 Imported cases are stored in qgate's SQLite database, not in the repository. A local case records the repository
 name and path plus the base and head commit ids; the code is read from the mounted repository at eval time and is
-never copied. Local cases run alongside the shipped `eval/cases` in every `qgate eval`. A case whose commit has
+never copied. Local cases run alongside the shipped `eval/cases` in every `qgate eval`; a run with a custom
+`--cases DIR` leaves them out. A case whose commit has
 been rewritten or removed is reported under `skipped` in the run output (with the reason) and is left out of the
 metrics; it is not a failure.
 

@@ -115,7 +115,7 @@ impl RunEval {
         if !(1..=MAX_RUNS).contains(&options.runs) {
             return Err(EvalError::InvalidInput(format!("runs must be between 1 and {MAX_RUNS}")));
         }
-        let Selection { selected, mut skipped } = self.select(&options.only)?;
+        let Selection { selected, mut skipped } = self.select(&options.only, !options.custom_cases)?;
         let total = selected.len() * options.runs as usize;
         let mut results = Vec::with_capacity(total);
         for chosen in &selected {
@@ -160,10 +160,13 @@ impl RunEval {
         }
     }
 
-    fn select(&self, only: &[String]) -> Result<Selection, EvalError> {
+    fn select(&self, only: &[String], include_local: bool) -> Result<Selection, EvalError> {
         let shipped = self.cases.ids()?;
-        let local =
-            self.local.store.list(&LocalCaseFilter { repo_name: None, status: Some(LocalCaseStatus::Active) })?;
+        let local = if include_local {
+            self.local.store.list(&LocalCaseFilter { repo_name: None, status: Some(LocalCaseStatus::Active) })?
+        } else {
+            Vec::new()
+        };
         let available: Vec<&str> =
             shipped.iter().map(String::as_str).chain(local.iter().map(|case| case.id.as_str())).collect();
         if let Some(missing) = only.iter().find(|id| !available.contains(&id.as_str())) {
@@ -492,6 +495,20 @@ mod tests {
         assert_eq!(run.results.len(), 1);
         assert_eq!(run.results[0].source, CaseSource::Shipped);
         assert!(run.skipped[0].reason.contains("clashes"));
+    }
+
+    #[tokio::test]
+    async fn custom_case_folders_run_without_local_cases() {
+        let fixture = Fixture::new(&[("a-case", SECURITY_AT_12)], vec![Ok(catching())])
+            .with_local(vec![local_case("mine", LOCAL_HEAD, 12)], &[]);
+        let options = EvalOptions { custom_cases: true, ..EvalOptions::default() };
+        let only_mine = EvalOptions { only: vec!["mine".into()], custom_cases: true, ..EvalOptions::default() };
+
+        let run = fixture.use_case().execute(&options, provenance(), &NoEvalProgress).await.unwrap();
+        let error = fixture.use_case().execute(&only_mine, provenance(), &NoEvalProgress).await.unwrap_err();
+
+        assert_eq!(run.results.iter().map(|r| r.case_id.as_str()).collect::<Vec<_>>(), ["a-case"]);
+        assert!(matches!(error, EvalError::NotFound(_)));
     }
 
     #[tokio::test]

@@ -4,7 +4,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use super::sqlite_store::{SqliteEvalStore, storage};
 use crate::eval::application::{EvalError, Insertion, LocalCaseFilter, LocalCaseStore};
 use crate::eval::domain::case::GoldenCase;
-use crate::eval::domain::local_case::{LocalCase, LocalCaseOrigin, LocalCaseStatus};
+use crate::eval::domain::local_case::{LocalCase, LocalCaseOrigin, LocalCaseStatus, validate_commit};
 
 const LOCAL_COLUMNS: &str =
     "id, dedupe_key, repo_name, repo_path, base_commit, head_commit, origin, status, labels, created_at";
@@ -38,6 +38,9 @@ fn read_raw(row: &Row<'_>) -> rusqlite::Result<Raw> {
 }
 
 fn into_local_case(raw: Raw) -> Result<LocalCase, EvalError> {
+    for commit in [&raw.base_commit, &raw.head_commit] {
+        validate_commit(commit).map_err(|e| EvalError::Storage(format!("local case '{}' is corrupt: {e}", raw.id)))?;
+    }
     let status = LocalCaseStatus::parse(&raw.status)
         .ok_or_else(|| EvalError::Storage(format!("unknown local case status '{}'", raw.status)))?;
     Ok(LocalCase {
@@ -240,6 +243,27 @@ mod tests {
         assert!(store.delete("a").unwrap());
         assert!(!store.delete("a").unwrap());
         assert!(store.get("a").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_row_with_a_corrupt_commit_is_a_storage_error_not_a_case() {
+        let (_dir, store) = store();
+        let good = case("broken", &head(1), 1, LocalCaseOrigin::Generated, "shop");
+        let labels = serde_json::to_string(&good.case).unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO eval_local_cases
+                    (id, dedupe_key, repo_name, repo_path, base_commit, head_commit, origin, status, labels, created_at)
+                 VALUES ('broken', 'key', 'shop', '/repos/shop', 'not-a-commit', ?1, '{\"kind\":\"generated\"}', 'active', ?2, ?3)",
+                params![head(1), labels, good.created_at.to_rfc3339()],
+            )
+            .unwrap();
+
+        assert!(
+            matches!(store.get("broken"), Err(EvalError::Storage(m)) if m.contains("broken") && m.contains("corrupt"))
+        );
+        assert!(store.list(&LocalCaseFilter::default()).is_err());
     }
 
     #[test]

@@ -358,7 +358,8 @@ async fn a_local_case_is_reviewed_from_its_commits_and_a_gone_one_is_skipped() {
     assert_eq!(LocalCaseStore::insert_if_new(&*store, &mounted("mine", &head)).unwrap(), Insertion::Inserted);
     assert_eq!(LocalCaseStore::insert_if_new(&*store, &mounted("gone", &"0".repeat(40))).unwrap(), Insertion::Inserted);
 
-    let code = run(context.clone(), run_args(&work.path().join("no-shipped-cases"))).await.unwrap();
+    let only_local = EvalRunArgs { cases: None, only: vec!["mine".into(), "gone".into()], ..run_args(work.path()) };
+    let code = run(context.clone(), only_local).await.unwrap();
 
     assert_eq!(code, ExitCode::from(EXIT_EVAL_OK));
     let stored = EvalStore::latest(&*store).unwrap().unwrap();

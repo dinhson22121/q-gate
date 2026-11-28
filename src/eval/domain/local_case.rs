@@ -120,16 +120,14 @@ fn digest(parts: &[&str]) -> String {
     hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-pub fn cases_to_archive(cases: &[LocalCase], cap: usize) -> Vec<String> {
+pub fn cases_to_archive(cases: &[LocalCase], cap: usize, keep: &str) -> Vec<String> {
     let mut active: Vec<&LocalCase> = cases.iter().filter(|c| c.status == LocalCaseStatus::Active).collect();
     active.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
-    let excess = active.len().saturating_sub(cap);
-    active
-        .into_iter()
-        .filter(|case| !matches!(case.origin, LocalCaseOrigin::Generated))
-        .take(excess)
-        .map(|case| case.id.clone())
-        .collect()
+    let (generated, archivable): (Vec<&LocalCase>, Vec<&LocalCase>) =
+        active.into_iter().partition(|case| matches!(case.origin, LocalCaseOrigin::Generated));
+    let room = cap.saturating_sub(generated.len());
+    let excess = archivable.len().saturating_sub(room);
+    archivable.into_iter().filter(|case| case.id != keep).take(excess).map(|case| case.id.clone()).collect()
 }
 
 fn validate_repo_name(name: &str) -> Result<(), CaseError> {
@@ -267,21 +265,41 @@ mod tests {
             stored("b", 2, LocalCaseOrigin::Merged { run_id: 2 }),
         ];
 
-        assert_eq!(cases_to_archive(&cases, 2), ["a"]);
-        assert_eq!(cases_to_archive(&cases, 1), ["a", "b"]);
-        assert!(cases_to_archive(&cases, 3).is_empty());
+        assert_eq!(cases_to_archive(&cases, 2, ""), ["a"]);
+        assert_eq!(cases_to_archive(&cases, 1, ""), ["a", "b"]);
+        assert!(cases_to_archive(&cases, 3, "").is_empty());
     }
 
     #[test]
-    fn retention_never_archives_generated_cases_but_still_counts_them() {
+    fn retention_never_archives_generated_cases_and_they_use_up_the_cap() {
         let cases = [
             stored("gen", 1, LocalCaseOrigin::Generated),
             stored("imp", 2, LocalCaseOrigin::Imported { run_id: 2 }),
             stored("new", 3, LocalCaseOrigin::Imported { run_id: 3 }),
         ];
 
-        assert_eq!(cases_to_archive(&cases, 2), ["imp"]);
-        assert_eq!(cases_to_archive(&cases, 0), ["imp", "new"]);
+        assert_eq!(cases_to_archive(&cases, 2, ""), ["imp"]);
+        assert_eq!(cases_to_archive(&cases, 0, ""), ["imp", "new"]);
+    }
+
+    #[test]
+    fn retention_never_archives_the_case_just_stored() {
+        let cases = [
+            stored("gen", 1, LocalCaseOrigin::Generated),
+            stored("imp", 2, LocalCaseOrigin::Imported { run_id: 2 }),
+            stored("new", 3, LocalCaseOrigin::Imported { run_id: 3 }),
+        ];
+
+        assert_eq!(cases_to_archive(&cases, 0, "new"), ["imp"]);
+    }
+
+    #[test]
+    fn a_full_set_of_generated_cases_leaves_a_new_import_unarchived() {
+        let mut cases: Vec<LocalCase> =
+            (0..20).map(|n| stored(&format!("gen-{n:02}"), 1, LocalCaseOrigin::Generated)).collect();
+        cases.push(stored("new", 2, LocalCaseOrigin::Imported { run_id: 99 }));
+
+        assert!(cases_to_archive(&cases, 20, "new").is_empty());
     }
 
     #[test]
@@ -292,7 +310,7 @@ mod tests {
         draft.status = LocalCaseStatus::Draft;
         let cases = [archived, draft, stored("live", 3, LocalCaseOrigin::Imported { run_id: 3 })];
 
-        assert!(cases_to_archive(&cases, 1).is_empty());
+        assert!(cases_to_archive(&cases, 1, "").is_empty());
     }
 
     #[test]
