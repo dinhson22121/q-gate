@@ -13,6 +13,7 @@ services:
         # Keep QGATE_TOOLCHAINS and the version variables in qgate.env in sync with what you bake.
         QGATE_PREINSTALL: go,java
         # Extra Debian packages, e.g. a C toolchain for Rust crates, cgo or Python C extensions.
+        # Tests run in qgate-runner, so cgo (Go's -race detector) also needs this under `qgate-runner:` below.
         # QGATE_APT_PACKAGES: build-essential
 
     # Strictly offline: never download at start, only use what is baked in / already cached.

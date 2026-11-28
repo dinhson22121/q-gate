@@ -4,7 +4,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::llm::LlmError;
+use crate::llm::{CliConfig, LlmError, UsageMeter};
 use crate::review::application::{AcceptanceCriterion, Requirements, TestVerdict};
 use crate::review::domain::change_set::FileChange;
 use crate::review::domain::change_set::fixtures::{added, file};
@@ -12,8 +12,9 @@ use crate::sandbox::infrastructure::LocalBackend;
 use crate::testing::application::fakes::{
     CopySnapshots, FakeRaceProbe, FakeRunner, GO_ASSERTION_OUTPUT, GO_BUILD_OUTPUT, ScriptedLoop, failed_run,
 };
+use crate::testing::application::metered_loop::MeteredToolLoop;
 use crate::testing::domain::classify::RawRun;
-use crate::testing::infrastructure::{ExecTestRunner, SnapshotWorkspace};
+use crate::testing::infrastructure::{ClaudeTestAgent, CliToolLoop, ExecTestRunner, SnapshotWorkspace};
 
 const CALC: &str = "package calc\n\n// Add returns the sum of a and b.\nfunc Add(a, b int) int {\n\treturn a - b\n}\n";
 const FAILING_TEST: &str = "package calc\n\nimport \"testing\"\n\nfunc TestQgateS1(t *testing.T) {\n\tif got := Add(2, 3); got != 5 {\n\t\tt.Errorf(\"Add(2, 3) = %d, want 5\", got)\n\t}\n}\n";
@@ -362,4 +363,19 @@ async fn environment_fingerprint_reflects_the_race_detector_decision() {
     assert_eq!(fingerprint(Some(FakeRaceProbe::answering(true)), &go, None).await, "");
     let python = vec![file("app/main.py", 1, vec![added(1, "x = 1")], Some("x = 1\n"))];
     assert_eq!(fingerprint(Some(FakeRaceProbe::answering(true)), &python, dir).await, "");
+}
+
+#[tokio::test]
+async fn production_agent_constructor_attaches_a_race_probe() {
+    let dir = go_module();
+    let driver = Arc::new(MeteredToolLoop::new(CliToolLoop::new(CliConfig::default()).unwrap(), UsageMeter::default()));
+    let agent = ClaudeTestAgent::new(
+        driver,
+        settings(TestLanguage::ALL.to_vec()),
+        Arc::new(LocalBackend),
+        snapshots(Some(dir.path())),
+    );
+    let (files, requirements) = (changes(), requirements());
+    let environment = agent.environment_fingerprint(&input(&files, &requirements, Some(dir.path()))).await;
+    assert!(environment.starts_with("go-race:"), "{environment}");
 }
