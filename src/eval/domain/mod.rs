@@ -1,5 +1,6 @@
 pub mod case;
 pub mod compare;
+pub mod local_case;
 pub mod run;
 pub mod scoring;
 pub mod stats;

@@ -5,6 +5,7 @@ use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 
 use crate::eval::domain::case::{CaseError, GoldenCase};
+use crate::eval::domain::local_case::{LocalCase, LocalCaseStatus};
 use crate::eval::domain::run::EvalRun;
 use crate::history::application::RunProvenance;
 use crate::review::application::{Category, Requirements, ReviewReport, Severity, TicketContext};
@@ -21,6 +22,8 @@ pub enum EvalError {
     Case(#[from] CaseError),
     #[error("case workspace failed: {0}")]
     Workspace(String),
+    #[error("{0}")]
+    CommitUnavailable(String),
     #[error("review of case '{case_id}' (run {repetition}) failed: {message}")]
     Review { case_id: String, repetition: u32, message: String },
     #[error("eval storage failed: {0}")]
@@ -79,6 +82,30 @@ pub struct ReviewJob {
     pub with_tests: bool,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocalCaseFilter {
+    pub repo_name: Option<String>,
+    pub status: Option<LocalCaseStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Insertion {
+    Inserted,
+    Duplicate { existing_id: String },
+}
+
+pub trait LocalCaseStore: Send + Sync {
+    fn insert_if_new(&self, case: &LocalCase) -> Result<Insertion, EvalError>;
+    fn list(&self, filter: &LocalCaseFilter) -> Result<Vec<LocalCase>, EvalError>;
+    fn get(&self, id: &str) -> Result<Option<LocalCase>, EvalError>;
+    fn set_status(&self, id: &str, status: LocalCaseStatus) -> Result<bool, EvalError>;
+    fn delete(&self, id: &str) -> Result<bool, EvalError>;
+}
+
+pub trait CommitWorkspace: Send + Sync {
+    fn materialize<'a>(&'a self, case: &'a LocalCase) -> BoxFuture<'a, Result<MaterializedRepo, EvalError>>;
+}
+
 pub trait ReviewRunner: Send + Sync {
     fn run<'a>(&'a self, job: &'a ReviewJob) -> BoxFuture<'a, Result<ReviewReport, EvalError>>;
 }
@@ -123,6 +150,7 @@ pub struct ImportTicket {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportableRun {
     pub run_id: i64,
+    pub repo_name: String,
     pub repo_path: PathBuf,
     pub commit: String,
     pub ticket: Option<ImportTicket>,
@@ -136,6 +164,8 @@ pub trait RunSource: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExportedChange {
+    pub base_commit: String,
+    pub head_commit: String,
     pub base_files: Vec<BaseFile>,
     pub patch: String,
 }

@@ -20,6 +20,14 @@ pub struct EvalRun {
     pub partial: bool,
     pub metrics: AggregateMetrics,
     pub results: Vec<CaseScore>,
+    #[serde(default)]
+    pub skipped: Vec<SkippedCase>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedCase {
+    pub case_id: String,
+    pub reason: String,
 }
 
 impl EvalRun {
@@ -31,11 +39,26 @@ impl EvalRun {
         results: Vec<CaseScore>,
     ) -> Self {
         let metrics = aggregate(&results, runs_per_case);
-        Self { id: 0, created_at, provenance, runs_per_case, with_tests, partial: false, metrics, results }
+        Self {
+            id: 0,
+            created_at,
+            provenance,
+            runs_per_case,
+            with_tests,
+            partial: false,
+            metrics,
+            results,
+            skipped: Vec::new(),
+        }
     }
 
     pub fn with_partial(mut self, partial: bool) -> Self {
         self.partial = partial;
+        self
+    }
+
+    pub fn with_skipped(mut self, skipped: Vec<SkippedCase>) -> Self {
+        self.skipped = skipped;
         self
     }
 }

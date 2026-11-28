@@ -145,7 +145,7 @@ pub fn is_safe_relative_path(path: &str) -> bool {
         && path.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-fn validate_case(case: &GoldenCase) -> Result<(), CaseError> {
+pub fn validate_case(case: &GoldenCase) -> Result<(), CaseError> {
     validate_case_id(&case.id)?;
     if case.language.trim().is_empty() {
         return invalid("language must not be empty");

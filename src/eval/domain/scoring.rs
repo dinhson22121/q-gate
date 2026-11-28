@@ -49,12 +49,22 @@ pub struct CriterionOutcome {
     pub verdict: CriterionVerdict,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaseSource {
+    #[default]
+    Shipped,
+    Local,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CaseScore {
     pub case_id: String,
     pub repetition: u32,
     #[serde(default)]
     pub content_hash: String,
+    #[serde(default)]
+    pub source: CaseSource,
     pub expected: Vec<ExpectedOutcome>,
     pub forbidden_hits: Vec<ObservedFinding>,
     pub unlabeled: Vec<ObservedFinding>,
@@ -123,6 +133,7 @@ pub fn score_case(
         case_id: case.id.clone(),
         repetition: measure.repetition,
         content_hash: String::new(),
+        source: CaseSource::Shipped,
         expected,
         forbidden_hits,
         unlabeled,

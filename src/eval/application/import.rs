@@ -1,10 +1,14 @@
 use std::sync::Arc;
 
-use super::ports::{CaseRepository, ChangeExporter, EvalError, FindingJudgment, ImportableRun, NewCase, RunSource};
+use super::local_cases::{AddLocalCase, AddOutcome};
+use super::ports::{
+    BaseFile, CaseRepository, ChangeExporter, EvalError, FindingJudgment, ImportableRun, NewCase, RunSource,
+};
 use crate::eval::domain::case::{
     CaseCriterion, CaseTicket, DEFAULT_LINE_TOLERANCE, ExpectedFinding, ExpectedStatus, ForbiddenFinding, GoldenCase,
     language_of, validate_case_id,
 };
+use crate::eval::domain::local_case::{LocalCaseInput, LocalCaseOrigin};
 
 const MAX_ID_LEN_FOR_SLUG: usize = 60;
 
@@ -15,17 +19,83 @@ pub struct ImportedCase {
     pub forbidden: usize,
     pub labelled_criteria: usize,
     pub unlabelled_criteria: usize,
+    pub stored: StoredCase,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredCase {
+    File { id: String },
+    Local(AddOutcome),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedImport {
+    pub run_id: i64,
+    pub repo_name: String,
+    pub repo_path: String,
+    pub base_commit: String,
+    pub head_commit: String,
+    pub case: GoldenCase,
+    pub base_files: Vec<BaseFile>,
+    pub patch: String,
+}
+
+pub trait ImportSink: Send + Sync {
+    fn store(&self, import: PreparedImport) -> Result<StoredCase, EvalError>;
+}
+
+pub struct FileImportSink {
+    cases: Arc<dyn CaseRepository>,
+}
+
+impl FileImportSink {
+    pub fn new(cases: Arc<dyn CaseRepository>) -> Self {
+        Self { cases }
+    }
+}
+
+impl ImportSink for FileImportSink {
+    fn store(&self, import: PreparedImport) -> Result<StoredCase, EvalError> {
+        let id = import.case.id.clone();
+        self.cases.write(&NewCase { case: import.case, base_files: import.base_files, patch: import.patch })?;
+        Ok(StoredCase::File { id })
+    }
+}
+
+pub struct LocalImportSink {
+    add: AddLocalCase,
+    retention_cap: usize,
+}
+
+impl LocalImportSink {
+    pub fn new(add: AddLocalCase, retention_cap: usize) -> Self {
+        Self { add, retention_cap }
+    }
+}
+
+impl ImportSink for LocalImportSink {
+    fn store(&self, import: PreparedImport) -> Result<StoredCase, EvalError> {
+        let input = LocalCaseInput {
+            repo_name: import.repo_name,
+            repo_path: import.repo_path,
+            base_commit: import.base_commit,
+            head_commit: import.head_commit,
+            origin: LocalCaseOrigin::Imported { run_id: import.run_id },
+            case: import.case,
+        };
+        Ok(StoredCase::Local(self.add.execute(input, self.retention_cap)?))
+    }
 }
 
 pub struct ImportRun {
     runs: Arc<dyn RunSource>,
     exporter: Arc<dyn ChangeExporter>,
-    cases: Arc<dyn CaseRepository>,
+    sink: Arc<dyn ImportSink>,
 }
 
 impl ImportRun {
-    pub fn new(runs: Arc<dyn RunSource>, exporter: Arc<dyn ChangeExporter>, cases: Arc<dyn CaseRepository>) -> Self {
-        Self { runs, exporter, cases }
+    pub fn new(runs: Arc<dyn RunSource>, exporter: Arc<dyn ChangeExporter>, sink: Arc<dyn ImportSink>) -> Self {
+        Self { runs, exporter, sink }
     }
 
     pub async fn execute(&self, run_id: i64, id: Option<String>, base_branch: &str) -> Result<ImportedCase, EvalError> {
@@ -35,15 +105,20 @@ impl ImportRun {
         let change = self.exporter.export(&run.repo_path, &run.commit, base_branch).await?;
         let paths: Vec<String> = change.base_files.iter().map(|f| f.path.clone()).collect();
         let case = build_case(&run, id, language_of(&paths))?;
-        let summary = ImportedCase {
-            id: case.id.clone(),
-            expected: case.expected.len(),
-            forbidden: case.forbidden.len(),
-            labelled_criteria: case.labelled_criteria(),
-            unlabelled_criteria: case.criteria.len() - case.labelled_criteria(),
-        };
-        self.cases.write(&NewCase { case, base_files: change.base_files, patch: change.patch })?;
-        Ok(summary)
+        let (id, expected, forbidden) = (case.id.clone(), case.expected.len(), case.forbidden.len());
+        let (labelled_criteria, unlabelled_criteria) =
+            (case.labelled_criteria(), case.criteria.len() - case.labelled_criteria());
+        let stored = self.sink.store(PreparedImport {
+            run_id,
+            repo_name: run.repo_name.clone(),
+            repo_path: run.repo_path.to_string_lossy().into_owned(),
+            base_commit: change.base_commit,
+            head_commit: change.head_commit,
+            case,
+            base_files: change.base_files,
+            patch: change.patch,
+        })?;
+        Ok(ImportedCase { id, expected, forbidden, labelled_criteria, unlabelled_criteria, stored })
     }
 }
 
@@ -129,9 +204,15 @@ mod tests {
     use futures::future::BoxFuture;
 
     use super::*;
-    use crate::eval::application::ports::{BaseFile, ExportedChange, ImportCriterion, ImportFinding, ImportTicket};
-    use crate::eval::application::test_support::FakeCases;
+    use crate::eval::application::ports::{
+        ExportedChange, ImportCriterion, ImportFinding, ImportTicket, LocalCaseStore,
+    };
+    use crate::eval::application::test_support::{FakeCases, MemoryLocalCases};
+    use crate::eval::domain::local_case::LocalCaseStatus;
     use crate::review::application::{Category, Severity};
+
+    const BASE_SHA: &str = "1111111111111111111111111111111111111111";
+    const HEAD_SHA: &str = "2222222222222222222222222222222222222222";
 
     struct FakeRuns(Result<ImportableRun, EvalError>);
 
@@ -156,6 +237,8 @@ mod tests {
             self.calls.lock().unwrap().push((repo.to_path_buf(), commit.into(), base_branch.into()));
             Box::pin(async {
                 Ok(ExportedChange {
+                    base_commit: BASE_SHA.into(),
+                    head_commit: HEAD_SHA.into(),
                     base_files: vec![BaseFile { path: "main.go".into(), bytes: b"package main".to_vec() }],
                     patch: "diff".into(),
                 })
@@ -176,6 +259,7 @@ mod tests {
     fn run(findings: Vec<ImportFinding>, criteria: Vec<ImportCriterion>) -> ImportableRun {
         ImportableRun {
             run_id: 42,
+            repo_name: "shop".into(),
             repo_path: PathBuf::from("/repos/shop"),
             commit: "abc1234".into(),
             ticket: Some(ImportTicket { key: "KAN-5".into(), title: "Fix".into() }),
@@ -194,7 +278,8 @@ mod tests {
     ) -> (Result<ImportedCase, EvalError>, Arc<FakeCases>, Arc<FakeExporter>) {
         let cases = Arc::new(FakeCases::new(&[]));
         let exporter = Arc::new(FakeExporter::default());
-        let use_case = ImportRun::new(Arc::new(FakeRuns(Ok(run))), exporter.clone(), cases.clone());
+        let sink = Arc::new(FileImportSink::new(cases.clone()));
+        let use_case = ImportRun::new(Arc::new(FakeRuns(Ok(run))), exporter.clone(), sink);
         let result = use_case.execute(42, id.map(String::from), "main").await;
         (result, cases, exporter)
     }
@@ -217,7 +302,8 @@ mod tests {
                 expected: 1,
                 forbidden: 1,
                 labelled_criteria: 0,
-                unlabelled_criteria: 0
+                unlabelled_criteria: 0,
+                stored: StoredCase::File { id: "run-42-kan-5".into() },
             }
         );
         let written = cases.written.lock().unwrap();
@@ -259,7 +345,8 @@ mod tests {
         assert!(exporter.calls.lock().unwrap().is_empty(), "nothing is exported for an invalid id");
 
         let cases = Arc::new(FakeCases::new(&[("taken", "")]));
-        let use_case = ImportRun::new(Arc::new(FakeRuns(Ok(judged()))), Arc::new(FakeExporter::default()), cases);
+        let sink = Arc::new(FileImportSink::new(cases));
+        let use_case = ImportRun::new(Arc::new(FakeRuns(Ok(judged()))), Arc::new(FakeExporter::default()), sink);
         let clash = use_case.execute(42, Some("taken".into()), "main").await;
         assert!(matches!(clash, Err(EvalError::InvalidInput(_))));
     }
@@ -269,10 +356,49 @@ mod tests {
         let use_case = ImportRun::new(
             Arc::new(FakeRuns(Err(EvalError::NotFound("run 42".into())))),
             Arc::new(FakeExporter::default()),
-            Arc::new(FakeCases::new(&[])),
+            Arc::new(FileImportSink::new(Arc::new(FakeCases::new(&[])))),
         );
 
         assert!(matches!(use_case.execute(42, None, "main").await, Err(EvalError::NotFound(_))));
+    }
+
+    #[tokio::test]
+    async fn the_local_sink_stores_an_active_imported_case_referencing_both_commits() {
+        let store = Arc::new(MemoryLocalCases::default());
+        let clock: crate::eval::application::ports::Clock = Arc::new(chrono::Utc::now);
+        let sink = Arc::new(LocalImportSink::new(AddLocalCase::new(store.clone(), clock), 20));
+        let use_case = ImportRun::new(
+            Arc::new(FakeRuns(Ok(run(vec![finding(10, Some(FindingJudgment::Accepted))], vec![])))),
+            Arc::new(FakeExporter::default()),
+            sink,
+        );
+
+        let summary = use_case.execute(42, None, "main").await.unwrap();
+
+        assert_eq!(
+            summary.stored,
+            StoredCase::Local(AddOutcome::Added { id: "run-42-kan-5".into(), archived: vec![] })
+        );
+        let stored = store.get("run-42-kan-5").unwrap().unwrap();
+        assert_eq!(stored.origin, LocalCaseOrigin::Imported { run_id: 42 });
+        assert_eq!(stored.status, LocalCaseStatus::Active);
+        assert_eq!((stored.repo_name.as_str(), stored.repo_path.as_str()), ("shop", "/repos/shop"));
+        assert_eq!((stored.base_commit.as_str(), stored.head_commit.as_str()), (BASE_SHA, HEAD_SHA));
+    }
+
+    #[tokio::test]
+    async fn importing_the_same_commit_pair_twice_reports_the_existing_case() {
+        let store = Arc::new(MemoryLocalCases::default());
+        let clock: crate::eval::application::ports::Clock = Arc::new(chrono::Utc::now);
+        let sink = Arc::new(LocalImportSink::new(AddLocalCase::new(store, clock), 20));
+        let judged = || run(vec![finding(10, Some(FindingJudgment::Accepted))], vec![]);
+        let first = ImportRun::new(Arc::new(FakeRuns(Ok(judged()))), Arc::new(FakeExporter::default()), sink.clone());
+        first.execute(42, None, "main").await.unwrap();
+
+        let again = ImportRun::new(Arc::new(FakeRuns(Ok(judged()))), Arc::new(FakeExporter::default()), sink);
+        let summary = again.execute(42, Some("other".into()), "main").await.unwrap();
+
+        assert_eq!(summary.stored, StoredCase::Local(AddOutcome::Duplicate { existing_id: "run-42-kan-5".into() }));
     }
 
     #[test]

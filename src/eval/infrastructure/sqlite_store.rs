@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use crate::eval::application::{EvalError, EvalStore};
-use crate::eval::domain::run::{AggregateMetrics, EvalRun};
+use crate::eval::domain::run::{AggregateMetrics, EvalRun, SkippedCase};
 use crate::eval::domain::scoring::CaseScore;
 use crate::history::application::RunProvenance;
 
@@ -33,11 +33,27 @@ const MIGRATIONS: &[&str] = &[
     );
 ",
     "ALTER TABLE eval_runs ADD COLUMN partial INTEGER NOT NULL DEFAULT 0;",
+    "ALTER TABLE eval_runs ADD COLUMN skipped TEXT NOT NULL DEFAULT '[]';",
+    "
+    CREATE TABLE eval_local_cases (
+        id          TEXT    PRIMARY KEY,
+        dedupe_key  TEXT    NOT NULL UNIQUE,
+        repo_name   TEXT    NOT NULL,
+        repo_path   TEXT    NOT NULL,
+        base_commit TEXT    NOT NULL,
+        head_commit TEXT    NOT NULL,
+        origin      TEXT    NOT NULL,
+        status      TEXT    NOT NULL,
+        labels      TEXT    NOT NULL,
+        created_at  TEXT    NOT NULL
+    );
+    CREATE INDEX eval_local_cases_repo_status ON eval_local_cases (repo_name, status);
+",
 ];
 
-const RUN_COLUMNS: &str = "id, created_at, provenance, runs_per_case, with_tests, metrics, partial";
+const RUN_COLUMNS: &str = "id, created_at, provenance, runs_per_case, with_tests, metrics, partial, skipped";
 
-fn storage(err: impl std::fmt::Display) -> EvalError {
+pub(super) fn storage(err: impl std::fmt::Display) -> EvalError {
     EvalError::Storage(err.to_string())
 }
 
@@ -60,7 +76,7 @@ impl SqliteEvalStore {
         Ok(Self { conn: Mutex::new(conn) })
     }
 
-    fn conn(&self) -> MutexGuard<'_, Connection> {
+    pub(super) fn conn(&self) -> MutexGuard<'_, Connection> {
         self.conn.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
@@ -82,6 +98,7 @@ struct Header {
     with_tests: bool,
     metrics: String,
     partial: bool,
+    skipped: String,
 }
 
 fn read_header(row: &Row<'_>) -> rusqlite::Result<Header> {
@@ -93,6 +110,7 @@ fn read_header(row: &Row<'_>) -> rusqlite::Result<Header> {
         with_tests: row.get::<_, i64>(4)? != 0,
         metrics: row.get(5)?,
         partial: row.get::<_, i64>(6)? != 0,
+        skipped: row.get(7)?,
     })
 }
 
@@ -115,6 +133,7 @@ fn attach_results(conn: &Connection, header: Header) -> Result<EvalRun, EvalErro
         partial: header.partial,
         metrics: serde_json::from_str::<AggregateMetrics>(&header.metrics).map_err(storage)?,
         results,
+        skipped: serde_json::from_str::<Vec<SkippedCase>>(&header.skipped).map_err(storage)?,
     })
 }
 
@@ -122,11 +141,12 @@ impl EvalStore for SqliteEvalStore {
     fn save(&self, run: &EvalRun) -> Result<i64, EvalError> {
         let provenance = serde_json::to_string(&run.provenance).map_err(storage)?;
         let metrics = serde_json::to_string(&run.metrics).map_err(storage)?;
+        let skipped = serde_json::to_string(&run.skipped).map_err(storage)?;
         let mut conn = self.conn();
         let tx = conn.transaction().map_err(storage)?;
         tx.execute(
-            "INSERT INTO eval_runs (created_at, provenance, runs_per_case, case_count, with_tests, metrics, cost_usd, partial)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO eval_runs (created_at, provenance, runs_per_case, case_count, with_tests, metrics, cost_usd, partial, skipped)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 run.created_at.to_rfc3339(),
                 provenance,
@@ -135,7 +155,8 @@ impl EvalStore for SqliteEvalStore {
                 run.with_tests,
                 metrics,
                 run.metrics.cost_usd,
-                run.partial
+                run.partial,
+                skipped
             ],
         )
         .map_err(storage)?;

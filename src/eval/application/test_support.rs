@@ -6,11 +6,12 @@ use chrono::TimeZone;
 use futures::future::BoxFuture;
 
 use super::ports::{
-    CaseRepository, CaseWorkspace, Clock, EvalError, EvalStore, LoadedCase, MaterializedRepo, NewCase, ReviewJob,
-    ReviewRunner,
+    CaseRepository, CaseWorkspace, Clock, CommitWorkspace, EvalError, EvalStore, Insertion, LoadedCase,
+    LocalCaseFilter, LocalCaseStore, MaterializedRepo, NewCase, ReviewJob, ReviewRunner,
 };
 use crate::eval::domain::case::parse_case;
 use crate::eval::domain::fixtures::score;
+use crate::eval::domain::local_case::{LocalCase, LocalCaseStatus};
 use crate::eval::domain::run::EvalRun;
 use crate::history::application::RunProvenance;
 use crate::review::application::{
@@ -182,5 +183,85 @@ impl EvalStore for MemoryStore {
 
     fn list(&self, limit: u32) -> Result<Vec<EvalRun>, EvalError> {
         Ok(self.runs.lock().unwrap().iter().rev().take(limit as usize).cloned().collect())
+    }
+}
+
+#[derive(Default)]
+pub struct MemoryLocalCases {
+    cases: Mutex<Vec<LocalCase>>,
+}
+
+impl MemoryLocalCases {
+    pub fn with(cases: Vec<LocalCase>) -> Self {
+        Self { cases: Mutex::new(cases) }
+    }
+}
+
+impl LocalCaseStore for MemoryLocalCases {
+    fn insert_if_new(&self, case: &LocalCase) -> Result<Insertion, EvalError> {
+        let mut cases = self.cases.lock().unwrap();
+        if let Some(existing) = cases.iter().find(|c| c.dedupe_key == case.dedupe_key) {
+            return Ok(Insertion::Duplicate { existing_id: existing.id.clone() });
+        }
+        if cases.iter().any(|c| c.id == case.id) {
+            return Err(EvalError::InvalidInput(format!("local case '{}' already exists", case.id)));
+        }
+        cases.push(case.clone());
+        Ok(Insertion::Inserted)
+    }
+
+    fn list(&self, filter: &LocalCaseFilter) -> Result<Vec<LocalCase>, EvalError> {
+        let cases = self.cases.lock().unwrap();
+        Ok(cases
+            .iter()
+            .filter(|c| filter.repo_name.as_ref().is_none_or(|repo| *repo == c.repo_name))
+            .filter(|c| filter.status.is_none_or(|status| status == c.status))
+            .cloned()
+            .collect())
+    }
+
+    fn get(&self, id: &str) -> Result<Option<LocalCase>, EvalError> {
+        Ok(self.cases.lock().unwrap().iter().find(|c| c.id == id).cloned())
+    }
+
+    fn set_status(&self, id: &str, status: LocalCaseStatus) -> Result<bool, EvalError> {
+        let mut cases = self.cases.lock().unwrap();
+        let Some(case) = cases.iter_mut().find(|c| c.id == id) else { return Ok(false) };
+        case.status = status;
+        Ok(true)
+    }
+
+    fn delete(&self, id: &str) -> Result<bool, EvalError> {
+        let mut cases = self.cases.lock().unwrap();
+        let before = cases.len();
+        cases.retain(|c| c.id != id);
+        Ok(cases.len() != before)
+    }
+}
+
+#[derive(Default)]
+pub struct FakeCommits {
+    unavailable: Vec<String>,
+}
+
+impl FakeCommits {
+    pub fn missing(commits: &[&str]) -> Self {
+        Self { unavailable: commits.iter().map(ToString::to_string).collect() }
+    }
+}
+
+impl CommitWorkspace for FakeCommits {
+    fn materialize<'a>(&'a self, case: &'a LocalCase) -> BoxFuture<'a, Result<MaterializedRepo, EvalError>> {
+        Box::pin(async move {
+            if self.unavailable.contains(&case.head_commit) {
+                return Err(EvalError::CommitUnavailable(format!("commit {} is gone", case.head_commit)));
+            }
+            Ok(MaterializedRepo {
+                root: PathBuf::from("/repo"),
+                base: "base-sha".into(),
+                head: "head-sha".into(),
+                lease: Box::new(()),
+            })
+        })
     }
 }

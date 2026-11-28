@@ -36,17 +36,31 @@ async fn export(repo: &Path, commit: &str, base_branch: &str) -> Result<Exported
         .await
         .map_err(|e| import_error(format!("commit {commit} is not in {}: {}", repo.display(), reason(&e))))?;
     let base = merge_base(repo, &head, base_branch).await?;
-    let base_files = read_tree(repo, &base).await?;
+    export_range(repo, &base, &head).await
+}
+
+pub(super) async fn export_range(repo: &Path, base: &str, head: &str) -> Result<ExportedChange, EvalError> {
+    let base_files = read_tree(repo, base).await?;
     let patch = git_bytes(
         repo,
-        &["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", &base, &head],
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            base,
+            head,
+            "--",
+        ],
     )
     .await?;
     if patch.is_empty() {
-        return Err(import_error(format!("commit {commit} introduces no change relative to {base}")));
+        return Err(import_error(format!("commit {head} introduces no change relative to {base}")));
     }
     let patch = String::from_utf8(patch).map_err(|_| import_error("the change is not valid UTF-8 text"))?;
-    Ok(ExportedChange { base_files, patch })
+    Ok(ExportedChange { base_commit: base.to_string(), head_commit: head.to_string(), base_files, patch })
 }
 
 fn reason(error: &EvalError) -> String {

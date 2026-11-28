@@ -9,14 +9,17 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 
-use super::args::{DEFAULT_CASES_DIR, EvalAction, EvalArgs, EvalRunArgs, IMAGE_CASES_DIR};
+use super::args::{CaseAction, CasesArgs, DEFAULT_CASES_DIR, EvalAction, EvalArgs, EvalRunArgs, IMAGE_CASES_DIR};
 use super::pipeline::{AppContext, HISTORY_DB_FILE};
 use crate::eval::application::{
-    CompareToBaseline, EvalOptions, EvalProgress, EvalStore, ImportRun, ListEvalRuns, RunEval,
+    AddLocalCase, AddOutcome, CompareToBaseline, EvalOptions, EvalProgress, FileImportSink, ImportRun, ImportSink,
+    ImportedCase, ListEvalRuns, LocalCaseFilter, LocalCaseSource, LocalImportSink, ManageLocalCases, RunEval,
+    StoredCase,
 };
+use crate::eval::domain::local_case::DEFAULT_LOCAL_CASE_CAP;
 use crate::eval::domain::scoring::CaseScore;
 use crate::eval::infrastructure::{
-    FsCaseRepository, GitChangeExporter, GitWorkspace, HistoryRunSource, SqliteEvalStore,
+    FsCaseRepository, GitChangeExporter, GitCommitWorkspace, GitWorkspace, HistoryRunSource, SqliteEvalStore,
 };
 use crate::feedback::application::{CriterionVerifications, FeedbackService};
 use crate::feedback::infrastructure::SqliteFeedbackStore;
@@ -24,7 +27,7 @@ use crate::review::application::ReviewPreflight;
 use crate::review::infrastructure::claude_preflight::ClaudePreflight;
 use crate::settings::application::Config;
 use crate::settings::infrastructure::parse_config;
-use render::{render_list, render_run};
+use render::{render_list, render_local_cases, render_run};
 use runner::CliReviewRunner;
 
 pub const EXIT_EVAL_OK: u8 = 0;
@@ -35,8 +38,9 @@ const LISTED_RUNS: u32 = 30;
 pub async fn eval(context: Arc<AppContext>, args: EvalArgs) -> ExitCode {
     let result = match args.action {
         None => run(context, args.run).await,
-        Some(EvalAction::ImportRun { run_id, out, id }) => import_run(&context, run_id, &out, id).await,
+        Some(EvalAction::ImportRun { run_id, out, id }) => import_run(&context, run_id, out.as_deref(), id).await,
         Some(EvalAction::List) => list(&context),
+        Some(EvalAction::Cases(args)) => cases(&context, args),
     };
     result.unwrap_or_else(|error| {
         eprintln!("qgate eval: error: {error:#}");
@@ -44,7 +48,7 @@ pub async fn eval(context: Arc<AppContext>, args: EvalArgs) -> ExitCode {
     })
 }
 
-fn open_store(context: &AppContext) -> Result<Arc<dyn EvalStore>> {
+fn open_store(context: &AppContext) -> Result<Arc<SqliteEvalStore>> {
     let path = context.paths.data_dir.join(HISTORY_DB_FILE);
     let store = SqliteEvalStore::open(&path).with_context(|| format!("cannot open {}", path.display()))?;
     Ok(Arc::new(store))
@@ -112,12 +116,14 @@ async fn run(context: Arc<AppContext>, args: EvalRunArgs) -> Result<ExitCode> {
     .ensure_available()
     .await?;
     let custom_cases = is_custom_cases(args.cases.as_deref());
+    let local = LocalCaseSource { store: store.clone(), workspace: Arc::new(GitCommitWorkspace) };
     let use_case = RunEval::new(
         Arc::new(FsCaseRepository::new(resolve_cases_dir(args.cases.clone()))),
         Arc::new(GitWorkspace),
         Arc::new(CliReviewRunner::new(context.clone(), config.clone())),
         store,
         Arc::new(chrono::Utc::now),
+        local,
     );
     let options = EvalOptions { only: args.only, runs: args.runs, with_tests: args.with_tests, custom_cases };
     let provenance = context.provenance(&config.llm.model).await;
@@ -133,7 +139,7 @@ async fn run(context: Arc<AppContext>, args: EvalRunArgs) -> Result<ExitCode> {
     Ok(ExitCode::from(if regressed { EXIT_EVAL_REGRESSION } else { EXIT_EVAL_OK }))
 }
 
-async fn import_run(context: &AppContext, run_id: i64, out: &std::path::Path, id: Option<String>) -> Result<ExitCode> {
+async fn import_run(context: &AppContext, run_id: i64, out: Option<&Path>, id: Option<String>) -> Result<ExitCode> {
     let db = context.paths.data_dir.join(HISTORY_DB_FILE);
     let feedback_store = Arc::new(SqliteFeedbackStore::open(&db)?);
     let source = HistoryRunSource::new(
@@ -141,31 +147,75 @@ async fn import_run(context: &AppContext, run_id: i64, out: &std::path::Path, id
         Arc::new(FeedbackService::new(feedback_store.clone())),
         Arc::new(CriterionVerifications::new(feedback_store)),
     );
-    let use_case = ImportRun::new(Arc::new(source), Arc::new(GitChangeExporter), Arc::new(FsCaseRepository::new(out)));
+    let sink: Arc<dyn ImportSink> = match out {
+        Some(dir) => Arc::new(FileImportSink::new(Arc::new(FsCaseRepository::new(dir)))),
+        None => {
+            let add = AddLocalCase::new(open_store(context)?, Arc::new(chrono::Utc::now));
+            Arc::new(LocalImportSink::new(add, DEFAULT_LOCAL_CASE_CAP))
+        }
+    };
+    let use_case = ImportRun::new(Arc::new(source), Arc::new(GitChangeExporter), sink);
     let imported = use_case.execute(run_id, id, &context.server().watch.base_branch).await?;
-    println!(
-        "Created {}/{} from run {run_id}: {} expected, {} forbidden, {} labelled criteria",
-        out.display(),
-        imported.id,
-        imported.expected,
-        imported.forbidden,
-        imported.labelled_criteria
-    );
-    if imported.unlabelled_criteria > 0 {
-        println!(
-            "{} criteria have no `expect` yet and are not scored; edit {}/{}/case.toml to set expect = \"met\" or \"not_met\".",
-            imported.unlabelled_criteria,
-            out.display(),
-            imported.id
-        );
-    }
-    println!("Review case.toml before relying on it: findings you never judged are not labelled.");
+    report_import(run_id, &imported, out);
     Ok(ExitCode::from(EXIT_EVAL_OK))
+}
+
+fn report_import(run_id: i64, imported: &ImportedCase, out: Option<&Path>) {
+    let summary = format!(
+        "{} expected, {} forbidden, {} labelled criteria",
+        imported.expected, imported.forbidden, imported.labelled_criteria
+    );
+    match &imported.stored {
+        StoredCase::File { id } => {
+            let location = out.map_or_else(|| id.clone(), |dir| format!("{}/{id}", dir.display()));
+            println!("Created {location} from run {run_id}: {summary}");
+        }
+        StoredCase::Local(AddOutcome::Added { id, archived }) => {
+            println!("Stored local case {id} from run {run_id}: {summary}");
+            if !archived.is_empty() {
+                println!(
+                    "Archived {} older local case(s) to keep at most {DEFAULT_LOCAL_CASE_CAP} per repo: {}",
+                    archived.len(),
+                    archived.join(", ")
+                );
+            }
+        }
+        StoredCase::Local(AddOutcome::Duplicate { existing_id }) => {
+            println!("Run {run_id} is already stored as local case {existing_id}; nothing was added.");
+        }
+    }
+    if imported.unlabelled_criteria > 0 {
+        println!("{} criteria have no `expect` yet and are not scored.", imported.unlabelled_criteria);
+    }
+    println!("Review the case before relying on it: findings you never judged are not labelled.");
 }
 
 fn list(context: &AppContext) -> Result<ExitCode> {
     let runs = ListEvalRuns::new(open_store(context)?).execute(LISTED_RUNS)?;
     let runs: Vec<_> = runs.into_iter().map(|entry| entry.run).collect();
     print!("{}", render_list(&runs));
+    Ok(ExitCode::from(EXIT_EVAL_OK))
+}
+
+fn cases(context: &AppContext, args: CasesArgs) -> Result<ExitCode> {
+    let manage = ManageLocalCases::new(open_store(context)?);
+    match args.action {
+        None => {
+            let filter = LocalCaseFilter { repo_name: args.repo, status: args.status.status() };
+            print!("{}", render_local_cases(&manage.list(&filter)?));
+        }
+        Some(CaseAction::Archive { id }) => {
+            manage.archive(&id)?;
+            println!("Archived local case {id}.");
+        }
+        Some(CaseAction::Activate { id }) => {
+            manage.activate(&id)?;
+            println!("Activated local case {id}.");
+        }
+        Some(CaseAction::Delete { id }) => {
+            manage.delete(&id)?;
+            println!("Deleted local case {id}.");
+        }
+    }
     Ok(ExitCode::from(EXIT_EVAL_OK))
 }

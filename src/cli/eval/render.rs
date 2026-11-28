@@ -1,6 +1,7 @@
 use std::fmt::Write;
 
 use crate::eval::domain::compare::Comparison;
+use crate::eval::domain::local_case::{LocalCase, LocalCaseOrigin};
 use crate::eval::domain::run::{CaseSummary, EvalRun};
 use crate::eval::domain::stats::Stat;
 use crate::eval::domain::test_outcome::TestsOutcome;
@@ -100,6 +101,7 @@ pub fn render_run(run: &EvalRun, comparison: Option<&Comparison>) -> String {
     }
     render_false_positives(&mut out, run);
     render_tests(&mut out, run);
+    render_skipped(&mut out, run);
     let _ = writeln!(
         out,
         "\ncost ${:.2} (this consumed Claude subscription quota) · {:.1}s of review time",
@@ -110,6 +112,16 @@ pub fn render_run(run: &EvalRun, comparison: Option<&Comparison>) -> String {
         out.push_str(&render_comparison(comparison));
     }
     out
+}
+
+fn render_skipped(out: &mut String, run: &EvalRun) {
+    if run.skipped.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\nskipped (not scored, not in the metrics)");
+    for skipped in &run.skipped {
+        let _ = writeln!(out, "  {} · {}", skipped.case_id, skipped.reason);
+    }
 }
 
 fn render_tests(out: &mut String, run: &EvalRun) {
@@ -184,6 +196,33 @@ pub fn render_comparison(c: &Comparison) -> String {
     }
     for lost in &c.lost_criteria {
         let _ = writeln!(out, "  lost criterion: {} · AC-{} · {}", lost.case_id, lost.index + 1, lost.text);
+    }
+    out
+}
+
+fn origin_label(origin: &LocalCaseOrigin) -> String {
+    match origin {
+        LocalCaseOrigin::Imported { run_id } => format!("imported from run {run_id}"),
+        LocalCaseOrigin::Merged { run_id } => format!("merged from run {run_id}"),
+        LocalCaseOrigin::Generated => "generated".into(),
+    }
+}
+
+pub fn render_local_cases(cases: &[LocalCase]) -> String {
+    if cases.is_empty() {
+        return "No local cases. Judge a run in the dashboard, then `qgate eval import-run RUN_ID`.\n".into();
+    }
+    let mut out = format!("{:<CASE_WIDTH$} {:<16} {:<28} {:<9} {}\n", "ID", "REPO", "ORIGIN", "STATUS", "CREATED");
+    for case in cases {
+        let _ = writeln!(
+            out,
+            "{:<CASE_WIDTH$} {:<16} {:<28} {:<9} {}",
+            case.id,
+            case.repo_name,
+            origin_label(&case.origin),
+            case.status.as_str(),
+            case.created_at.format("%Y-%m-%d %H:%M"),
+        );
     }
     out
 }
@@ -356,5 +395,44 @@ mod tests {
 
         assert!(text.lines().nth(1).unwrap().ends_with("partial"));
         assert!(text.lines().nth(2).unwrap().ends_with("full"));
+    }
+
+    #[test]
+    fn skipped_local_cases_are_named_with_their_reason() {
+        let skipped =
+            run(1, vec![score("a", 0, &[true], 0)], 1).with_skipped(vec![crate::eval::domain::run::SkippedCase {
+                case_id: "gone".into(),
+                reason: "commit 333 is no longer in /repos/shop".into(),
+            }]);
+
+        let report = render_run(&skipped, None);
+
+        assert!(report.contains("skipped (not scored, not in the metrics)"));
+        assert!(report.contains("gone · commit 333 is no longer in /repos/shop"));
+        assert!(!render_run(&run(2, vec![], 1), None).contains("skipped"));
+    }
+
+    #[test]
+    fn local_cases_list_origin_status_and_an_empty_hint() {
+        let case = crate::eval::domain::local_case::LocalCase::new(
+            crate::eval::domain::local_case::LocalCaseInput {
+                repo_name: "shop".into(),
+                repo_path: "/repos/shop".into(),
+                base_commit: "1".repeat(40),
+                head_commit: "2".repeat(40),
+                origin: crate::eval::domain::local_case::LocalCaseOrigin::Imported { run_id: 42 },
+                case: crate::eval::domain::case::parse_case(
+                    "id = \"run-42\"\nlanguage = \"go\"\n[[expected]]\nfile = \"a.go\"\nline = 1\ncategory = \"security\"\n",
+                )
+                .unwrap(),
+            },
+            chrono::Utc::now(),
+        )
+        .unwrap();
+
+        let listing = render_local_cases(std::slice::from_ref(&case));
+
+        assert!(listing.contains("run-42") && listing.contains("imported from run 42") && listing.contains("active"));
+        assert!(render_local_cases(&[]).starts_with("No local cases"));
     }
 }
