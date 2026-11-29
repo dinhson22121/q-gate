@@ -49,6 +49,7 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX eval_local_cases_repo_status ON eval_local_cases (repo_name, status);
 ",
+    "CREATE TABLE eval_auto_imports (run_id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, recorded_at TEXT NOT NULL);",
 ];
 
 const RUN_COLUMNS: &str = "id, created_at, provenance, runs_per_case, with_tests, metrics, partial, skipped";

@@ -122,7 +122,7 @@ impl ImportRun {
     }
 }
 
-fn build_case(run: &ImportableRun, id: String, language: String) -> Result<GoldenCase, EvalError> {
+pub(super) fn build_case(run: &ImportableRun, id: String, language: String) -> Result<GoldenCase, EvalError> {
     let judged = |wanted: FindingJudgment| run.findings.iter().filter(move |f| f.judgment == Some(wanted));
     let expected = judged(FindingJudgment::Accepted)
         .map(|f| ExpectedFinding {
@@ -150,10 +150,7 @@ fn build_case(run: &ImportableRun, id: String, language: String) -> Result<Golde
     let criteria = if ticket.is_some() {
         run.criteria
             .iter()
-            .map(|c| CaseCriterion {
-                text: c.text.clone(),
-                expect: c.human_verified_met.then_some(ExpectedStatus::Met),
-            })
+            .map(|c| CaseCriterion { text: c.text.clone(), expect: c.expect_met.then_some(ExpectedStatus::Met) })
             .collect()
     } else {
         Vec::new()
@@ -176,7 +173,7 @@ fn build_case(run: &ImportableRun, id: String, language: String) -> Result<Golde
     Ok(case)
 }
 
-fn default_id(run: &ImportableRun) -> String {
+pub(super) fn default_id(run: &ImportableRun) -> String {
     let suffix = run.ticket.as_ref().map(|t| slug(&t.key)).filter(|s| !s.is_empty());
     match suffix {
         Some(suffix) => format!("run-{}-{suffix}", run.run_id),
@@ -269,7 +266,7 @@ mod tests {
     }
 
     fn criterion(text: &str, met: bool) -> ImportCriterion {
-        ImportCriterion { text: text.into(), human_verified_met: met }
+        ImportCriterion { text: text.into(), expect_met: met }
     }
 
     async fn import(
@@ -315,7 +312,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn only_human_verified_met_criteria_are_labelled() {
+    async fn only_expect_met_criteria_are_labelled() {
         let criteria = vec![criterion("a", true), criterion("b", false)];
 
         let (result, cases, _) = import(run(vec![finding(1, Some(FindingJudgment::Accepted))], criteria), None).await;

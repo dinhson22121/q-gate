@@ -9,6 +9,7 @@ use tokio::sync::watch;
 use super::agents::{redteam_service, rulebook_service};
 use super::eval::runner::{ContextProvenance, RegisteredRepoModels};
 use super::login::{dashboard_secret, login_url};
+use super::merge_watch::{MergeWatchDeps, merge_watcher};
 use super::pipeline::{AppContext, ReviewPipeline, ReviewRequest, load_review_config};
 use super::policy::policy_service;
 use crate::access::api::{AccessState, protect};
@@ -81,6 +82,11 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     let eval_store = Arc::new(SqliteEvalStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?);
     let feedback = Arc::new(FeedbackService::new(feedback_store.clone()));
     let criteria = Arc::new(CriterionVerifications::new(feedback_store));
+    let merges = merge_watcher(
+        context.clone(),
+        repo_source(&context),
+        MergeWatchDeps { history: history.clone(), feedback: feedback.clone(), eval_store: eval_store.clone() },
+    );
     let settings_page = settings_router(SettingsApiState::new(
         settings_deps,
         hosts.clone(),
@@ -132,7 +138,8 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         watched_description(&server.repos)
     );
     println!("Dashboard: {login_link}");
-    let (dashboard_result, report) = tokio::join!(dashboard, watcher.run(stopped(stop_rx)));
+    let (dashboard_result, report, ()) =
+        tokio::join!(dashboard, watcher.run(stopped(stop_rx.clone())), merges.run(stopped(stop_rx)));
     println!("qgate: stopped after {} review(s), {} aborted", report.reviews_completed, report.reviews_aborted);
     dashboard_result.with_context(|| format!("dashboard failed on {addr}"))
 }

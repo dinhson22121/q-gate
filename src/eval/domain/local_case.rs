@@ -120,8 +120,14 @@ fn digest(parts: &[&str]) -> String {
     hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+fn is_auto_import(origin: &LocalCaseOrigin) -> bool {
+    matches!(origin, LocalCaseOrigin::Merged { .. })
+}
+
 pub fn cases_to_archive(cases: &[LocalCase], cap: usize, keep: &str) -> Vec<String> {
-    let mut active: Vec<&LocalCase> = cases.iter().filter(|c| c.status == LocalCaseStatus::Active).collect();
+    let auto = cases.iter().find(|c| c.id == keep).is_some_and(|c| is_auto_import(&c.origin));
+    let mut active: Vec<&LocalCase> =
+        cases.iter().filter(|c| c.status == LocalCaseStatus::Active && is_auto_import(&c.origin) == auto).collect();
     active.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
     let (generated, archivable): (Vec<&LocalCase>, Vec<&LocalCase>) =
         active.into_iter().partition(|case| matches!(case.origin, LocalCaseOrigin::Generated));
@@ -262,12 +268,26 @@ mod tests {
         let cases = [
             stored("c", 3, LocalCaseOrigin::Imported { run_id: 3 }),
             stored("a", 1, LocalCaseOrigin::Imported { run_id: 1 }),
-            stored("b", 2, LocalCaseOrigin::Merged { run_id: 2 }),
+            stored("b", 2, LocalCaseOrigin::Imported { run_id: 2 }),
         ];
 
         assert_eq!(cases_to_archive(&cases, 2, ""), ["a"]);
         assert_eq!(cases_to_archive(&cases, 1, ""), ["a", "b"]);
         assert!(cases_to_archive(&cases, 3, "").is_empty());
+    }
+
+    #[test]
+    fn auto_imported_cases_are_capped_apart_from_manual_ones() {
+        let cases = [
+            stored("manual-1", 1, LocalCaseOrigin::Imported { run_id: 1 }),
+            stored("manual-2", 2, LocalCaseOrigin::Imported { run_id: 2 }),
+            stored("merged-1", 3, LocalCaseOrigin::Merged { run_id: 3 }),
+            stored("merged-2", 4, LocalCaseOrigin::Merged { run_id: 4 }),
+        ];
+
+        assert_eq!(cases_to_archive(&cases, 1, "merged-2"), ["merged-1"]);
+        assert_eq!(cases_to_archive(&cases, 1, "manual-2"), ["manual-1"]);
+        assert!(cases_to_archive(&cases, 2, "merged-2").is_empty());
     }
 
     #[test]

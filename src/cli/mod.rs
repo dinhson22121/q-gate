@@ -6,6 +6,7 @@ mod doctor;
 mod eval;
 mod fingerprint;
 mod login;
+mod merge_watch;
 mod pipeline;
 mod policy;
 mod render;
