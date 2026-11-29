@@ -21,6 +21,8 @@ const DEFAULT_POLL_INTERVAL_SECS: u64 = 2;
 const MAX_POLL_INTERVAL_SECS: u64 = 3600;
 const DEFAULT_MAX_CONCURRENT_REVIEWS: usize = 2;
 const MAX_CONCURRENT_REVIEWS: usize = 16;
+const DEFAULT_LOCAL_CASE_CAP: usize = 20;
+const MAX_LOCAL_CASE_CAP: usize = 500;
 const DEFAULT_REMOTE: &str = "origin";
 const LIST_SEPARATOR: char = ',';
 
@@ -177,6 +179,25 @@ impl Default for QualityConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct EvalConfig {
+    pub auto_import: bool,
+    pub local_case_cap: usize,
+}
+
+impl Default for EvalConfig {
+    fn default() -> Self {
+        Self { auto_import: true, local_case_cap: DEFAULT_LOCAL_CASE_CAP }
+    }
+}
+
+impl EvalConfig {
+    fn validate(&self) -> ValidationResult {
+        require_range("eval.local_case_cap", self.local_case_cap, 1, MAX_LOCAL_CASE_CAP)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct RegressionConfig {
     pub enabled: bool,
 }
@@ -264,6 +285,7 @@ pub struct ServerConfig {
     pub figma: FigmaConfig,
     pub output: OutputConfig,
     pub redteam: RedteamConfig,
+    pub eval: EvalConfig,
 }
 
 impl ServerConfig {
@@ -277,7 +299,8 @@ impl ServerConfig {
         self.agents.validate()?;
         self.figma.validate()?;
         self.output.validate()?;
-        self.redteam.validate()
+        self.redteam.validate()?;
+        self.eval.validate()
     }
 
     pub fn with_env_overrides(mut self, env: impl Fn(&str) -> Option<String>) -> Self {
@@ -531,6 +554,12 @@ mod tests {
         let mut c = base.clone();
         c.jira.base_url = "http://jira.example.com".into();
         cases.push((c, "jira.base_url"));
+        let mut c = base.clone();
+        c.eval.local_case_cap = 0;
+        cases.push((c, "eval.local_case_cap"));
+        let mut c = base.clone();
+        c.eval.local_case_cap = MAX_LOCAL_CASE_CAP + 1;
+        cases.push((c, "eval.local_case_cap"));
         let mut c = base;
         c.output.path_template = "{repo}/{nope}.md".into();
         cases.push((c, "output.path_template"));

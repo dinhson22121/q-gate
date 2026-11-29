@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -6,6 +6,7 @@ use futures::future::BoxFuture;
 
 use crate::eval::domain::case::{CaseError, GoldenCase};
 use crate::eval::domain::local_case::{LocalCase, LocalCaseStatus};
+use crate::eval::domain::merge_import::{MergeEvidence, RunFacts};
 use crate::eval::domain::run::EvalRun;
 use crate::history::application::RunProvenance;
 use crate::review::application::{Category, Requirements, ReviewReport, Severity, TicketContext};
@@ -138,7 +139,7 @@ pub struct ImportFinding {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportCriterion {
     pub text: String,
-    pub human_verified_met: bool,
+    pub expect_met: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,4 +192,54 @@ pub trait RepoModels: Send + Sync {
 
 pub trait CurrentProvenance: Send + Sync {
     fn current<'a>(&'a self) -> BoxFuture<'a, RunProvenance>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeCandidate {
+    pub branch: String,
+    pub base_commit: String,
+    pub facts: RunFacts,
+    pub run: ImportableRun,
+}
+
+pub trait MergeCandidates: Send + Sync {
+    fn candidates(&self, repo_path: &Path, limit: u32) -> Result<Vec<MergeCandidate>, EvalError>;
+}
+
+pub trait MergeDetector: Send + Sync {
+    fn base_tip<'a>(&'a self, repo: &'a Path, base_ref: &'a str) -> BoxFuture<'a, Result<Option<String>, EvalError>>;
+
+    fn detect<'a>(
+        &'a self,
+        repo: &'a Path,
+        head: &'a str,
+        scan_base: &'a str,
+        base_ref: &'a str,
+    ) -> BoxFuture<'a, Result<Option<MergeEvidence>, EvalError>>;
+}
+
+pub trait AutoImportLedger: Send + Sync {
+    fn is_recorded(&self, run_id: i64) -> Result<bool, EvalError>;
+    fn record(&self, run_id: i64, case_id: &str, at: DateTime<Utc>) -> Result<(), EvalError>;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergeWatchedRepo {
+    pub path: PathBuf,
+    pub remote: String,
+    pub base_ref: String,
+}
+
+pub trait MergeWatchedRepos: Send + Sync {
+    fn list<'a>(&'a self) -> BoxFuture<'a, Vec<MergeWatchedRepo>>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoImportSettings {
+    pub enabled: bool,
+    pub retention_cap: usize,
+}
+
+pub trait AutoImportConfig: Send + Sync {
+    fn current(&self) -> AutoImportSettings;
 }

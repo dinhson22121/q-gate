@@ -32,10 +32,11 @@ const MIGRATIONS: &[&str] = &[
 ",
     "ALTER TABLE runs ADD COLUMN report_md TEXT;",
     "ALTER TABLE runs ADD COLUMN provenance_json TEXT;",
+    "ALTER TABLE runs ADD COLUMN base_commit TEXT;",
 ];
 
 const COLUMNS: &str = "id, repo_path, repo_name, commit_sha, branch, ticket_key, trigger_kind, \
-                       created_at_ms, status, error, report_json, report_md, provenance_json";
+                       created_at_ms, status, error, report_json, report_md, provenance_json, base_commit";
 const FILTER: &str = "(?1 IS NULL OR repo_name = ?1 OR repo_path = ?1) AND (?2 IS NULL OR status = ?2)";
 
 pub struct SqliteRunRepository {
@@ -123,6 +124,7 @@ fn read_row(row: &Row<'_>) -> rusqlite::Result<StoredRun> {
         repo_path: row.get(1)?,
         repo_name: row.get(2)?,
         commit: row.get(3)?,
+        base_commit: row.get(13)?,
         branch: row.get(4)?,
         ticket_key: row.get(5)?,
         trigger: trigger.parse::<Trigger>().map_err(|e| invalid_column(6, e))?,
@@ -143,8 +145,8 @@ impl RunRepository for SqliteRunRepository {
         let conn = self.lock()?;
         conn.prepare_cached(
             "INSERT INTO runs (repo_path, repo_name, commit_sha, branch, ticket_key, trigger_kind, \
-             created_at_ms, status, error, report_json, report_md, provenance_json) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             created_at_ms, status, error, report_json, report_md, provenance_json, base_commit) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )
         .and_then(|mut stmt| {
             stmt.execute(params![
@@ -160,6 +162,7 @@ impl RunRepository for SqliteRunRepository {
                 report_json,
                 run.report_md,
                 provenance_json,
+                run.base_commit,
             ])
         })
         .map_err(storage)?;
@@ -278,6 +281,16 @@ mod tests {
         assert_eq!(repo.get(without).unwrap().unwrap().provenance, None);
         repo.lock().unwrap().execute("UPDATE runs SET provenance_json = '{bad' WHERE id = ?1", [with]).unwrap();
         assert_eq!(repo.get(with).unwrap().unwrap().provenance, None);
+    }
+
+    #[test]
+    fn base_commit_round_trips_and_is_none_when_absent() {
+        let (_dir, repo) = open_temp();
+        let with =
+            repo.insert(&ReviewRun { base_commit: Some("base123".into()), ..live_run("api", at(1, 0)) }).unwrap();
+        let without = repo.insert(&ReviewRun { base_commit: None, ..live_run("api", at(2, 0)) }).unwrap();
+        assert_eq!(repo.get(with).unwrap().unwrap().base_commit.as_deref(), Some("base123"));
+        assert_eq!(repo.get(without).unwrap().unwrap().base_commit, None);
     }
 
     #[test]

@@ -11,6 +11,7 @@ use crate::feedback::application::{
     CriterionVerdict, CriterionVerifications, FeedbackService, FindingFacts, Verdict, fingerprint,
 };
 use crate::history::application::{FindingView, RunRepository};
+use crate::history::domain::{ReportView, RequirementsView};
 
 pub struct HistoryRunSource {
     runs: Arc<dyn RunRepository>,
@@ -32,7 +33,7 @@ fn import_error(message: impl Into<String>) -> EvalError {
     EvalError::Import(message.into())
 }
 
-fn facts_of(finding: &FindingView) -> FindingFacts {
+pub(super) fn facts_of(finding: &FindingView) -> FindingFacts {
     let source = match &finding.source {
         Some(source) if source.kind != "llm" => format!("tool:{}", source.name.as_deref().unwrap_or_default()),
         _ => "llm".to_string(),
@@ -43,6 +44,40 @@ fn facts_of(finding: &FindingView) -> FindingFacts {
         source,
         evidence: finding.evidence.clone(),
     }
+}
+
+pub(super) fn judged_findings(
+    feedback: &FeedbackService,
+    repo: &str,
+    report: &ReportView,
+) -> Result<Vec<ImportFinding>, EvalError> {
+    let prints: Vec<String> = report.findings.iter().map(|f| fingerprint(&facts_of(f))).collect();
+    let now = Utc::now();
+    let verdicts: HashMap<String, Verdict> = feedback
+        .judgments(repo, &prints)
+        .map_err(|e| import_error(e.to_string()))?
+        .into_iter()
+        .filter_map(|j| j.effective_verdict(now).map(|verdict| (j.fingerprint, verdict)))
+        .collect();
+    Ok(report
+        .findings
+        .iter()
+        .zip(&prints)
+        .map(|(finding, print)| ImportFinding {
+            file: finding.file.clone(),
+            line: finding.line,
+            category: finding.category,
+            severity: finding.severity,
+            judgment: verdicts.get(print).map(|verdict| match verdict {
+                Verdict::Accepted => FindingJudgment::Accepted,
+                Verdict::Dismissed => FindingJudgment::Dismissed,
+            }),
+        })
+        .collect())
+}
+
+pub(super) fn ticket_of(requirements: &RequirementsView) -> ImportTicket {
+    ImportTicket { key: requirements.requirements.key.clone(), title: requirements.requirements.title.clone() }
 }
 
 impl RunSource for HistoryRunSource {
@@ -58,31 +93,7 @@ impl RunSource for HistoryRunSource {
         let repo = run.repo_path.clone();
         let repo_name = run.repo_name.clone();
 
-        let prints: Vec<String> = report.findings.iter().map(|f| fingerprint(&facts_of(f))).collect();
-        let now = Utc::now();
-        let verdicts: HashMap<String, Verdict> = self
-            .feedback
-            .judgments(&repo, &prints)
-            .map_err(|e| import_error(e.to_string()))?
-            .into_iter()
-            .filter_map(|j| j.effective_verdict(now).map(|verdict| (j.fingerprint, verdict)))
-            .collect();
-        let findings = report
-            .findings
-            .iter()
-            .zip(&prints)
-            .map(|(finding, print)| ImportFinding {
-                file: finding.file.clone(),
-                line: finding.line,
-                category: finding.category,
-                severity: finding.severity,
-                judgment: verdicts.get(print).map(|verdict| match verdict {
-                    Verdict::Accepted => FindingJudgment::Accepted,
-                    Verdict::Dismissed => FindingJudgment::Dismissed,
-                }),
-            })
-            .collect();
-
+        let findings = judged_findings(&self.feedback, &repo, &report)?;
         let (ticket, criteria) = match &report.requirements {
             Some(requirements) => {
                 let pairs: Vec<(String, String)> =
@@ -93,14 +104,10 @@ impl RunSource for HistoryRunSource {
                     .zip(found)
                     .map(|((_, text), verification)| ImportCriterion {
                         text,
-                        human_verified_met: verification.is_some_and(|v| v.verdict == CriterionVerdict::VerifiedMet),
+                        expect_met: verification.is_some_and(|v| v.verdict == CriterionVerdict::VerifiedMet),
                     })
                     .collect();
-                let ticket = ImportTicket {
-                    key: requirements.requirements.key.clone(),
-                    title: requirements.requirements.title.clone(),
-                };
-                (Some(ticket), criteria)
+                (Some(ticket_of(requirements)), criteria)
             }
             None => (None, Vec::new()),
         };
@@ -182,12 +189,12 @@ mod tests {
     #[test]
     fn criteria_are_met_only_when_a_human_verified_them() {
         let fixture = fixture();
-        assert!(!fixture.source().load(fixture.run_id).unwrap().criteria[0].human_verified_met);
+        assert!(!fixture.source().load(fixture.run_id).unwrap().criteria[0].expect_met);
 
         fixture.criteria.verify("/src/shop", "AC1", "Users can log in", CriterionVerdict::VerifiedMet, "").unwrap();
 
         let criteria = fixture.source().load(fixture.run_id).unwrap().criteria;
-        assert_eq!(criteria, [ImportCriterion { text: "Users can log in".into(), human_verified_met: true }]);
+        assert_eq!(criteria, [ImportCriterion { text: "Users can log in".into(), expect_met: true }]);
     }
 
     #[test]
@@ -195,7 +202,7 @@ mod tests {
         let fixture = fixture();
         fixture.criteria.verify("/src/shop", "AC1", "Users can log in", CriterionVerdict::NotApplicable, "").unwrap();
 
-        assert!(!fixture.source().load(fixture.run_id).unwrap().criteria[0].human_verified_met);
+        assert!(!fixture.source().load(fixture.run_id).unwrap().criteria[0].expect_met);
     }
 
     #[test]

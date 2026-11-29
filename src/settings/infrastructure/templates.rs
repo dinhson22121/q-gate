@@ -116,6 +116,12 @@ enabled = true
 # Re-run the repository's tests on the base commit to flag newly failing tests. Env: QGATE_REGRESSION_ENABLED.
 enabled = true
 
+[eval]
+# Store a merged PR's last passing scan as a local eval case. Detected from the local clone after you fetch/pull, so it can lag behind the web merge.
+auto_import = true
+# Newest local eval cases kept active per repository (1-500); older ones are archived.
+local_case_cap = 20
+
 [llm]
 # Claude Code CLI (runs on your Claude subscription; authenticate with `claude login` or CLAUDE_CODE_OAUTH_TOKEN).
 # Server-only (admin): the binary runs with your credentials, so repositories cannot change it.

@@ -475,9 +475,43 @@ been rewritten or removed is reported under `skipped` in the run output (with th
 metrics; it is not a failure.
 
 * Dedupe: the same repository and commit pair is stored once; re-importing it reports the existing case.
-* Retention: at most 20 active local cases per repository. Storing a new one archives the oldest beyond that cap.
-  Generated cases are never archived by the cap.
+* Retention: at most `eval.local_case_cap` (default 20) active local cases per repository, counted separately for
+  hand-imported and merged cases. Storing a new one archives the oldest of its kind beyond that cap. Generated cases
+  are never archived by the cap.
 * `qgate eval cases` lists them; `archive`, `activate` and `delete` change one. Archived and draft cases are not run.
+
+#### Automatic import of merged PRs
+
+With `eval.auto_import` on (the default; Settings → Eval cases), `qgate serve` stores a merged pull request as a
+local case without any command. Only a branch's **latest** push scan counts: when it passed the gate, met every
+acceptance criterion and passed every generated test, it qualifies; a newer failed or errored scan of the same
+branch disqualifies the older passing one. Labels are cautious: every criterion is expected `met`, findings you
+accepted are expected, findings you dismissed are forbidden, and anything else the reviewer reports later is shown
+as *unlabelled* for you to judge, never counted as a false positive.
+
+The case replays exactly the diff the scan reviewed: every push scan records its base commit, and the case uses it.
+Scans recorded before this version have no base commit and are never imported.
+
+The merge is detected from the mounted clone only: qgate never fetches and needs no GitHub token. It notices the
+merge after your next `git fetch`/`git pull` moves `<remote>/<base>` (`watch.remote`, and the repository's own
+`.qgate.toml` `[watch] base_branch`, else the server `watch.base_branch`, else `main` and `master`), so the case can
+appear minutes or days after the merge on the web.
+
+| How the PR was merged | How qgate recognises it |
+| --- | --- |
+| Merge commit or fast-forward (also through an intermediate branch such as `develop`) | the scanned commit is an ancestor of `<remote>/<base>` |
+| Rebase and merge | every commit between the recorded base and the scanned commit has a patch-equivalent commit upstream (`git cherry`) |
+| Squash and merge | the scanned diff has the same patch-id as one of the 500 newest upstream commits touching those files |
+
+Not imported: a rebase that dropped or edited a commit, a squash whose conflict resolution changed the diff, and a
+squash older than those 500 commits. A commit cherry-picked upstream on its own counts as merged by rebase.
+
+Merged cases have their own retention cap (`eval.local_case_cap` per repository), so they never archive cases you
+imported by hand. Each run is imported at most once: deleting the case does not bring it back, and accepting or
+dismissing findings afterwards does not change a stored case. A scan that finishes after the fetch that moved the
+base is checked on the next move, and so is a branch whose `<remote>/<branch>` has moved past the scanned commit
+(a newer push not scanned yet). A change that landed and was reverted later still counts as merged. The watcher
+logs `qgate eval: ... stored local case merged-run-<id>-...` in `docker compose logs qgate`.
 
 ## Claude authentication and usage limits
 

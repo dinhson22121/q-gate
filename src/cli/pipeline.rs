@@ -509,6 +509,10 @@ fn build_run(request: &ReviewRequest, meta: &RunMeta, result: &Result<ReviewOutc
         repo_path: request.repo_root.display().to_string(),
         repo_name: meta.repo_name.clone(),
         commit: meta.commit.clone(),
+        base_commit: match &request.target {
+            DiffTarget::Range { base, .. } => Some(base.clone()),
+            _ => None,
+        },
         branch: meta.branch.clone(),
         ticket_key,
         trigger: request.trigger,
@@ -711,6 +715,21 @@ mod tests {
         assert!(run.report.is_none());
         assert_eq!(run.ticket_key.as_deref(), Some("SHOP-7"));
         assert_eq!(run.repo_name, "shop-api");
+    }
+
+    #[test]
+    fn build_run_records_the_range_base_only_for_range_targets() {
+        let base_of = |target: DiffTarget| {
+            let request = ReviewRequest { target, ..request() };
+            build_run(&request, &meta(), &Err(anyhow::anyhow!("boom"))).base_commit
+        };
+        assert_eq!(
+            base_of(DiffTarget::Range { base: "main111".into(), head: "feat222".into() }).as_deref(),
+            Some("main111")
+        );
+        assert_eq!(base_of(DiffTarget::Commit("abc1234".into())), None);
+        assert_eq!(base_of(DiffTarget::Base("main".into())), None);
+        assert_eq!(base_of(DiffTarget::WorkingTree), None);
     }
 
     #[test]

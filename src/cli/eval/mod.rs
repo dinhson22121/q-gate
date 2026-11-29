@@ -16,7 +16,6 @@ use crate::eval::application::{
     ImportedCase, ListEvalRuns, LocalCaseFilter, LocalCaseSource, LocalImportSink, ManageLocalCases, RunEval,
     StoredCase,
 };
-use crate::eval::domain::local_case::DEFAULT_LOCAL_CASE_CAP;
 use crate::eval::domain::scoring::CaseScore;
 use crate::eval::infrastructure::{
     FsCaseRepository, GitChangeExporter, GitCommitWorkspace, GitWorkspace, HistoryRunSource, SqliteEvalStore,
@@ -147,20 +146,22 @@ async fn import_run(context: &AppContext, run_id: i64, out: Option<&Path>, id: O
         Arc::new(FeedbackService::new(feedback_store.clone())),
         Arc::new(CriterionVerifications::new(feedback_store)),
     );
+    let server = context.server();
+    let local_case_cap = server.eval.local_case_cap;
     let sink: Arc<dyn ImportSink> = match out {
         Some(dir) => Arc::new(FileImportSink::new(Arc::new(FsCaseRepository::new(dir)))),
         None => {
             let add = AddLocalCase::new(open_store(context)?, Arc::new(chrono::Utc::now));
-            Arc::new(LocalImportSink::new(add, DEFAULT_LOCAL_CASE_CAP))
+            Arc::new(LocalImportSink::new(add, local_case_cap))
         }
     };
     let use_case = ImportRun::new(Arc::new(source), Arc::new(GitChangeExporter), sink);
-    let imported = use_case.execute(run_id, id, &context.server().watch.base_branch).await?;
-    report_import(run_id, &imported, out);
+    let imported = use_case.execute(run_id, id, &server.watch.base_branch).await?;
+    report_import(run_id, &imported, out, local_case_cap);
     Ok(ExitCode::from(EXIT_EVAL_OK))
 }
 
-fn report_import(run_id: i64, imported: &ImportedCase, out: Option<&Path>) {
+fn report_import(run_id: i64, imported: &ImportedCase, out: Option<&Path>, local_case_cap: usize) {
     let summary = format!(
         "{} expected, {} forbidden, {} labelled criteria",
         imported.expected, imported.forbidden, imported.labelled_criteria
@@ -174,7 +175,7 @@ fn report_import(run_id: i64, imported: &ImportedCase, out: Option<&Path>) {
             println!("Stored local case {id} from run {run_id}: {summary}");
             if !archived.is_empty() {
                 println!(
-                    "Archived {} older local case(s) to keep at most {DEFAULT_LOCAL_CASE_CAP} per repo: {}",
+                    "Archived {} older local case(s) to keep at most {local_case_cap} per repo: {}",
                     archived.len(),
                     archived.join(", ")
                 );

@@ -1,6 +1,7 @@
 use std::path::Path;
 use std::process::Stdio;
 
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::eval::application::EvalError;
@@ -48,22 +49,49 @@ pub(super) async fn user_repo_text(repo: &Path, args: &[&str]) -> Result<String,
     Ok(String::from_utf8_lossy(&bytes).trim().to_string())
 }
 
+pub(super) async fn user_repo_bytes_with_stdin(repo: &Path, args: &[&str], stdin: &[u8]) -> Result<Vec<u8>, EvalError> {
+    run_git_with_input(repo, &safe_directory_args(repo), args, Some(stdin)).await
+}
+
 async fn run_git(cwd: &Path, extra_config: &[String], args: &[&str]) -> Result<Vec<u8>, EvalError> {
-    let output = Command::new(GIT)
+    run_git_with_input(cwd, extra_config, args, None).await
+}
+
+async fn run_git_with_input(
+    cwd: &Path,
+    extra_config: &[String],
+    args: &[&str],
+    input: Option<&[u8]>,
+) -> Result<Vec<u8>, EvalError> {
+    let mut child = Command::new(GIT)
         .args(IDENTITY_ARGS)
         .args(extra_config)
         .args(args)
         .envs(ISOLATION_ENV.iter().copied())
         .current_dir(cwd)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .output()
-        .await
+        .spawn()
         .map_err(|e| EvalError::Workspace(format!("cannot run git: {e}")))?;
+    let writer = match (input, child.stdin.take()) {
+        (Some(bytes), Some(mut pipe)) => {
+            let bytes = bytes.to_vec();
+            Some(tokio::spawn(async move { pipe.write_all(&bytes).await }))
+        }
+        _ => None,
+    };
+    let output = child.wait_with_output().await.map_err(|e| EvalError::Workspace(format!("cannot run git: {e}")))?;
+    let written = match writer {
+        Some(writer) => writer.await.map_err(|e| EvalError::Workspace(format!("cannot feed git: {e}")))?,
+        None => Ok(()),
+    };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         return Err(EvalError::Workspace(format!("git {} failed: {}", args.join(" "), stderr.trim())));
     }
+    written.map_err(|e| EvalError::Workspace(format!("cannot feed git: {e}")))?;
     Ok(output.stdout)
 }
 

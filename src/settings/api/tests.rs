@@ -464,6 +464,14 @@ async fn quality_and_regression_toggles_default_on_save_over_http_and_lock_to_en
     assert!(settings["locked"].as_array().unwrap().iter().any(|l| l["field"] == "regression.enabled"), "{settings}");
 }
 
+#[test]
+fn settings_html_has_the_eval_cases_section() {
+    let html = include_str!("assets/settings.html");
+    for needle in ["id: \"eval\"", "f(\"eval.auto_import\"", "f(\"eval.local_case_cap\"", "\"int\""] {
+        assert!(html.contains(needle), "settings page must contain {needle}");
+    }
+}
+
 #[tokio::test]
 async fn jira_oauth_status_is_not_connected_initially() {
     let server = TestServer::start(&[]).await;

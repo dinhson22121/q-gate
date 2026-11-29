@@ -1,3 +1,4 @@
+pub mod auto_import;
 pub mod baseline;
 pub mod import;
 pub mod local_cases;
@@ -11,14 +12,16 @@ pub(crate) mod test_support;
 pub use crate::eval::domain::case::{GoldenCase, parse_case, render_case};
 pub use crate::eval::domain::compare::{Comparison, DEFAULT_MAX_DROP, compare};
 pub use crate::eval::domain::run::EvalRun;
+pub use auto_import::{AutoImportMerged, AutoImported, RepoScan, WatchMerges};
 pub use baseline::{BaselineRef, CompareToBaseline};
 pub use import::{FileImportSink, ImportRun, ImportSink, ImportedCase, LocalImportSink, StoredCase};
 pub use local_cases::{AddLocalCase, AddOutcome, ManageLocalCases};
 pub use ports::{
-    BaseFile, CaseRepository, CaseWorkspace, ChangeExporter, Clock, CommitWorkspace, CurrentProvenance, EvalError,
-    EvalStore, ExportedChange, FindingJudgment, ImportCriterion, ImportFinding, ImportTicket, ImportableRun, Insertion,
-    LoadedCase, LocalCaseFilter, LocalCaseStore, MaterializedRepo, NewCase, RepoModel, RepoModels, ReviewJob,
-    ReviewRunner, RunSource,
+    AutoImportConfig, AutoImportLedger, AutoImportSettings, BaseFile, CaseRepository, CaseWorkspace, ChangeExporter,
+    Clock, CommitWorkspace, CurrentProvenance, EvalError, EvalStore, ExportedChange, FindingJudgment, ImportCriterion,
+    ImportFinding, ImportTicket, ImportableRun, Insertion, LoadedCase, LocalCaseFilter, LocalCaseStore,
+    MaterializedRepo, MergeCandidate, MergeCandidates, MergeDetector, MergeWatchedRepo, MergeWatchedRepos, NewCase,
+    RepoModel, RepoModels, ReviewJob, ReviewRunner, RunSource,
 };
 pub use queries::{EvalStatus, GetEvalRun, ListEvalRuns, ModelCoverage, RunDetail, RunEntry, StatusView};
 pub use run_eval::{EvalOptions, EvalProgress, LocalCaseSource, MAX_RUNS, NoEvalProgress, RunEval};

@@ -77,6 +77,7 @@ pub struct ReviewRun<R = ReviewReport> {
     pub repo_path: String,
     pub repo_name: String,
     pub commit: Option<String>,
+    pub base_commit: Option<String>,
     pub branch: Option<String>,
     pub ticket_key: Option<String>,
     pub trigger: Trigger,
