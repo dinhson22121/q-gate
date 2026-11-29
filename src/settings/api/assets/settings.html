@@ -373,6 +373,11 @@ p { margin: 4px 0; }
       f("watch.poll_interval_secs", "Poll interval (seconds)", "int"),
       f("watch.max_concurrent_reviews", "Reviews running at the same time (1-16)", "int"),
     ] },
+    { id: "eval", title: "Eval cases", blocks: [
+      { intro: "When a PR whose last scan passed (gate passed, every acceptance criterion met, every generated test passed) is merged, qgate stores it as a local eval case. The case references the commits; no code is copied. It is noticed after the next fetch or pull of the local clone." },
+      f("eval.auto_import", "Store merged, passing PRs as local eval cases", "bool"),
+      f("eval.local_case_cap", "Local cases kept per repository (1-500)", "int"),
+    ] },
     { id: "notify", title: "Notifications", blocks: [{ webhook: true }] },
     { id: "dashboard", title: "Dashboard & repositories", blocks: [
       f("dashboard.bind", "Listen address (IP:port)", "text"),
