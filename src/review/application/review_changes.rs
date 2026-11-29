@@ -24,6 +24,7 @@ use crate::review::domain::gate::{GateInput, GatePolicy};
 use crate::review::domain::report::{ReviewReport, SkipReason, SkippedFile, TokenUsage};
 use crate::review::domain::reproduce::demote_unproven;
 use crate::review::domain::requirements::{CriterionAssessment, Requirements, apply_human_marks, verify_assessments};
+use crate::review::domain::test_corroboration::corroborate_with_tests;
 use crate::review::domain::unverifiable::{UnverifiableReason, collect_unverifiable};
 use crate::review::domain::verification::{Verification, apply_audit, verify_findings};
 
@@ -298,6 +299,7 @@ where
             report.notes.extend(callers.notes.iter().cloned());
             report
         });
+        let requirements_report = requirements_report.map(|r| corroborate_with_tests(r, agent_report.as_ref()));
         let gate = policy.decide(GateInput {
             findings: &verification.accepted,
             requirements: requirements_report.as_ref(),
