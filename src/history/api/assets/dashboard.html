@@ -268,9 +268,16 @@ button.small { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 10
   const SEVERITIES = ["critical", "major", "minor", "info"];
   const SEVERITY_CLASS = { critical: "bad", major: "warn", minor: "info", info: "neutral" };
   const STATUS_CLASS = { passed: "ok", failed: "bad", error: "warn" };
-  const TRIGGER_LABELS = { push: "Push", commit: "Commit", manual: "Manual", pre_push: "Pre-push" };
-  const triggerLabel = (trigger) => TRIGGER_LABELS[trigger]
-    || String(trigger || "").replace(/_/g, "-").replace(/^./, (c) => c.toUpperCase());
+  const TRIGGERS = {
+    push: { label: "Auto scan on git push", hint: "qgate saw this branch pushed to the remote and scanned it automatically" },
+    commit: { label: "Single-commit scan", hint: "Scanned one commit rather than a whole branch" },
+    manual: { label: "Manual scan", hint: "Started by hand: the Scan button in the dashboard or the qgate review command" },
+    pre_push: { label: "Pre-push hook scan", hint: "Started by the git pre-push hook before the push left your machine" },
+  };
+  const triggerOf = (trigger) => TRIGGERS[trigger] || {
+    label: "Scan: " + String(trigger || "unknown").replace(/_/g, " "),
+    hint: "What started this run",
+  };
   const CRITERION_CLASS = { met: "ok", not_met: "bad", unclear: "warn" };
   const CRITERION_LABEL = { met: "Met", not_met: "Not met", unclear: "Unclear" };
   const TICKET_KEY = /^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,11}$/;
@@ -455,7 +462,7 @@ button.small { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 10
         el("span", { class: "mono", title: run.commit || "" }, shortSha(run.commit)),
         run.ticket_key ? el("span", {}, "ticket ", ticketLink(run.ticket_key)) : null,
         el("span", {}, fmtTime(run.created_at)),
-        el("span", { class: "chip info", title: "What started this run" }, triggerLabel(run.trigger)),
+        el("span", { class: "chip info", title: triggerOf(run.trigger).hint }, triggerOf(run.trigger).label),
         run.provenance ? el("span", { class: "mono", title: "model, Claude CLI and prompt version of this run" },
           [run.provenance.model, "cli " + run.provenance.claude_cli_version, "prompt " + String(run.provenance.prompt_hash).slice(0, 12)].filter(Boolean).join(" · ")) : null),
     ];
