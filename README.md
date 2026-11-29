@@ -25,6 +25,15 @@ usage limit is reached (see "Claude authentication and usage limits").
 **Which repositories are watched.** Only repositories you import on the `/repos` page of the dashboard (admin-only)
 are watched. Scanning `repos.roots` automatically (`repos.auto_scan`) is off by default.
 
+**Manual scan (ticket picker).** "Scan now" on the `/repos` page opens a picker built only from the history of the
+repository's base branch (`main`, or the base branch from settings or `.qgate.toml`). It lists the tickets that landed
+on that branch, newest first, from the 20 most recent first-parent commits. Search by ticket key, branch or subject
+to reach any of the 500 most recent commits. Picking a ticket reviews exactly the change it brought into the base
+branch: the merge-base to the merged branch tip for merge commits, or the parent to the commit for direct commits.
+The working tree (including untracked files) is never reviewed.
+Limitation: for an octopus merge (more than two parents) only the first two parents are used, so the review covers
+the first merged branch only.
+
 ## When a review runs
 
 qgate watches `refs/remotes/<remote>/*` of every repository. A review is triggered when the reflog of a remote-tracking

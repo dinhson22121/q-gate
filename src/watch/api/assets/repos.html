@@ -156,6 +156,20 @@ p { margin: 4px 0; }
 .spin { flex: 0 0 auto; width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--primary-dark); animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .scan-link { font-size: 13px; font-weight: 600; margin-left: auto; }
+.picker { flex: 1 1 100%; display: flex; flex-direction: column; gap: 10px; background: var(--sub); border: 1px solid var(--line); border-radius: 14px; padding: 12px; box-shadow: var(--shadow-sm); margin: 0 0 2px; }
+.picker-head { display: flex; gap: 8px; align-items: center; }
+.picker-head input { flex: 1 1 auto; min-width: 0; }
+.picker-status { margin: 0; font-size: 13px; color: var(--muted); }
+.picker-status.bad { color: var(--bad-fg); font-weight: 500; }
+.ticket-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ticket-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; transition: background .15s var(--ease); }
+.ticket-row:hover { background: var(--selected); }
+.ticket-main { flex: 1 1 auto; min-width: 0; display: grid; gap: 2px; }
+.ticket-title { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
+.ticket-subject { font-weight: 500; overflow-wrap: anywhere; }
+.ticket-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: center; font-size: 12.5px; }
+.ticket-row button { flex: 0 0 auto; }
+@media (max-width: 480px) { .ticket-row { flex-direction: column; align-items: stretch; } }
 @media (prefers-reduced-motion: reduce) {
   .scan-bar::after { animation: none; width: 100%; opacity: .5; }
   .spin { animation: none; }
@@ -210,8 +224,11 @@ p { margin: 4px 0; }
   const TOKEN = document.querySelector('meta[name="qgate-token"]').content;
   const RELOAD_HINT = "qgate restarted or the page is stale: reload the page.";
   const HEADERS = { "Content-Type": "application/json", "X-Qgate-Request": "repos", "X-Qgate-Token": TOKEN, Accept: "application/json" };
-  const state = { path: "", imported: [], base: "", hostBase: "", scans: {} };
+  const state = { path: "", imported: [], base: "", hostBase: "", scans: {}, pickers: {} };
   const SCAN_TIMEOUT_SECS = 240;
+  const PICKER_DEBOUNCE_MS = 250;
+  const PICKER_QUERY_MAX = 100;
+  const RECENT_COMMITS = 20;
   const $ = (id) => document.getElementById(id);
 
   const toHost = (p) => {
@@ -274,35 +291,45 @@ p { margin: 4px 0; }
   };
 
   function renderImported() {
+    const focused = Object.values(state.pickers).find((picker) => picker.input === document.activeElement);
+    const caret = focused ? [focused.input.selectionStart, focused.input.selectionEnd] : null;
     const rows = state.imported.map((repo) => {
       const scan = state.scans[repo.path];
       const scanning = scan && scan.phase === "running";
+      const picker = state.pickers[repo.path];
+      const open = Boolean(picker && picker.open);
       return el("li", {},
         el("span", { class: "imp-name" }, el("strong", {}, repo.name), " ", el("span", { class: "mono muted" }, toHost(repo.path))),
         el("span", { class: "row-actions" },
           !repo.exists && chip("missing on disk", "warn"),
-          el("button", { type: "button", class: "primary", disabled: !repo.exists || scanning, onclick: () => startScan(repo) },
+          el("button", { type: "button", class: "primary", disabled: !repo.exists || scanning, "aria-expanded": open ? "true" : "false", onclick: () => togglePicker(repo) },
             scanning ? "Scanning…" : "Scan now"),
           el("button", { type: "button", disabled: scanning, onclick: guarded(async () => {
             await call("DELETE", "/api/repos", { path: repo.path });
             await loadImported();
           }) }, "Remove")),
-        scanBlock(repo));
+        scanBlock(repo),
+        open ? picker.node : null);
     });
     replace($("imported"), rows.length
       ? el("ul", { class: "browse-list" }, rows)
       : el("p", { class: "empty" }, "No repository imported yet — browse below and import one."));
+    if (focused) {
+      focused.input.focus();
+      focused.input.setSelectionRange(caret[0], caret[1]);
+    }
   }
 
   function scanBlock(repo) {
     const sc = state.scans[repo.path];
     if (!sc) return null;
     if (sc.phase === "running") {
+      sc.elapsedNode = el("span", { class: "muted" }, sc.elapsed + "s");
       return el("div", { class: "scan-wrap" },
         el("div", { class: "scan-head" },
           el("span", { class: "spin" }),
-          el("span", {}, "Scanning changes in ", el("strong", {}, repo.name), " "),
-          el("span", { class: "muted" }, sc.elapsed + "s")),
+          el("span", {}, "Scanning ", el("strong", {}, sc.ticket), " in ", el("strong", {}, repo.name)),
+          sc.elapsedNode),
         el("div", { class: "scan-bar", role: "progressbar", "aria-label": "Scanning" }));
     }
     if (sc.phase === "done") {
@@ -347,29 +374,36 @@ p { margin: 4px 0; }
     if (sc.timer) { clearInterval(sc.timer); sc.timer = null; }
   }
 
-  async function startScan(repo) {
+  async function startScan(repo, ticket) {
     showError("");
     showNotice("");
     const existing = state.scans[repo.path];
+    if (existing && existing.phase === "running") return;
     if (existing) stopScan(existing);
-    const sinceId = await latestRunId(repo.name);
-    const sc = { phase: "running", sinceId, startedAt: Date.now(), elapsed: 0, busy: false, timer: null };
+    const picker = pickerFor(repo);
+    const sc = { phase: "running", ticket, sinceId: 0, startedAt: Date.now(), elapsed: 0, busy: false, timer: null, elapsedNode: null };
     state.scans[repo.path] = sc;
+    picker.error = "";
     renderImported();
+    renderPicker(repo, picker);
+    sc.sinceId = await latestRunId(repo.name);
     try {
-      await call("POST", "/api/repos/scan", { path: repo.path });
+      await call("POST", "/api/repos/scan", { path: repo.path, ticket });
     } catch (err) {
-      sc.phase = "error";
-      sc.error = err.message;
+      if (state.scans[repo.path] === sc) delete state.scans[repo.path];
+      picker.error = err.message;
       renderImported();
+      renderPicker(repo, picker);
       return;
     }
+    closePicker(repo);
     sc.timer = setInterval(() => pollScan(repo, sc), 1500);
   }
 
   async function pollScan(repo, sc) {
     sc.elapsed = Math.round((Date.now() - sc.startedAt) / 1000);
-    if (sc.phase !== "running" || sc.busy) { renderImported(); return; }
+    if (sc.elapsedNode && sc.elapsedNode.isConnected) sc.elapsedNode.textContent = sc.elapsed + "s";
+    if (sc.phase !== "running" || sc.busy) return;
     sc.busy = true;
     try {
       const { items } = await call("GET", "/api/runs?limit=10&repo=" + encodeURIComponent(repo.name));
@@ -386,8 +420,110 @@ p { margin: 4px 0; }
       if (sc.elapsed >= SCAN_TIMEOUT_SECS) { sc.phase = "timeout"; stopScan(sc); }
     } finally {
       sc.busy = false;
-      renderImported();
+      if (sc.phase !== "running") renderImported();
     }
+  }
+
+  function pickerFor(repo) {
+    if (state.pickers[repo.path]) return state.pickers[repo.path];
+    const picker = { open: false, timer: null, seq: 0, data: null, error: "", query: "" };
+    const schedule = () => {
+      clearTimeout(picker.timer);
+      picker.timer = setTimeout(() => loadTickets(repo, picker), PICKER_DEBOUNCE_MS);
+    };
+    picker.input = el("input", {
+      type: "search", maxlength: String(PICKER_QUERY_MAX), placeholder: "Search ticket, branch or commit",
+      "aria-label": "Search tickets", autocomplete: "off", spellcheck: "false", oninput: schedule,
+    });
+    picker.status = el("p", { class: "picker-status" });
+    picker.results = el("div", {});
+    picker.node = el("div", { class: "picker", role: "region", "aria-label": "Pick a ticket to scan" },
+      el("div", { class: "picker-head" }, picker.input,
+        el("button", { type: "button", class: "ghost", onclick: () => closePicker(repo) }, "Close")),
+      picker.status,
+      picker.results);
+    state.pickers[repo.path] = picker;
+    return picker;
+  }
+
+  function closePicker(repo) {
+    const picker = pickerFor(repo);
+    picker.open = false;
+    clearTimeout(picker.timer);
+    renderImported();
+  }
+
+  function togglePicker(repo) {
+    const picker = pickerFor(repo);
+    if (picker.open) {
+      closePicker(repo);
+      return;
+    }
+    picker.open = true;
+    picker.error = "";
+    renderImported();
+    picker.input.focus();
+    loadTickets(repo, picker);
+  }
+
+  async function loadTickets(repo, picker) {
+    const seq = ++picker.seq;
+    const query = picker.input.value.trim();
+    replace(picker.status, "Loading tickets…");
+    try {
+      const data = await call("GET", "/api/repos/tickets?path=" + encodeURIComponent(repo.path) + "&q=" + encodeURIComponent(query));
+      if (seq !== picker.seq) return;
+      picker.data = data;
+      picker.query = query;
+      picker.error = "";
+    } catch (err) {
+      if (seq !== picker.seq) return;
+      picker.data = null;
+      picker.error = err.message;
+    }
+    renderPicker(repo, picker);
+  }
+
+  function renderPicker(repo, picker) {
+    const base = picker.data ? picker.data.base_ref : "";
+    picker.status.className = picker.error ? "picker-status bad" : "picker-status";
+    const normal = picker.data ? (picker.query ? "Matches in " + base : "Tickets merged into " + base) : "";
+    replace(picker.status, picker.error || normal);
+    if (!picker.data) {
+      replace(picker.results);
+      return;
+    }
+    const tickets = picker.data.tickets;
+    if (!tickets.length) {
+      const empty = picker.query
+        ? "No ticket matches \u201c" + picker.query + "\u201d"
+        : "No ticket found in the latest " + RECENT_COMMITS + " commits on " + base;
+      replace(picker.results, el("p", { class: "empty" }, empty));
+      return;
+    }
+    const scan = state.scans[repo.path];
+    const scanning = Boolean(scan && scan.phase === "running");
+    replace(picker.results, el("ul", { class: "ticket-list" }, tickets.map((ticket) => ticketRow(repo, ticket, scanning))));
+  }
+
+  function ticketRow(repo, ticket, scanning) {
+    return el("li", { class: "ticket-row" },
+      el("div", { class: "ticket-main" },
+        el("div", { class: "ticket-title" }, el("strong", {}, ticket.key), ticket.branch && el("span", { class: "mono muted" }, ticket.branch)),
+        el("div", { class: "ticket-subject" }, ticket.subject),
+        el("div", { class: "ticket-meta" },
+          el("span", { class: "mono muted" }, ticket.short_sha),
+          chip(ticket.style === "merge" ? "merge commit" : "direct commit", "info"),
+          el("span", { class: "muted" }, ticket.author + " · " + relativeTime(ticket.committed_at)))),
+      el("button", { type: "button", class: "primary", disabled: scanning, onclick: () => startScan(repo, ticket.key) }, "Scan"));
+  }
+
+  function relativeTime(unixSeconds) {
+    const formatter = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+    const diff = Math.round(unixSeconds - Date.now() / 1000);
+    const units = [["year", 31536000], ["month", 2592000], ["week", 604800], ["day", 86400], ["hour", 3600], ["minute", 60]];
+    const match = units.find(([, size]) => Math.abs(diff) >= size);
+    return match ? formatter.format(Math.round(diff / match[1]), match[0]) : formatter.format(diff, "second");
   }
 
   function renderListing(listing) {
