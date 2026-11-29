@@ -13,11 +13,10 @@ use crate::eval::infrastructure::merge_candidates::HistoryMergeCandidates;
 use crate::eval::infrastructure::merge_detector::GitMergeDetector;
 use crate::feedback::application::FeedbackService;
 use crate::history::application::RunRepository;
-use crate::watch::application::ports::{RepoInspector, RepoSource};
-use crate::watch::infrastructure::git_inspector::GitRepoInspector;
+use crate::watch::application::ports::RepoSource;
+use crate::watch::infrastructure::base_branch::watched_base_refs;
 
 const MERGE_POLL_INTERVAL: Duration = Duration::from_secs(15);
-const FALLBACK_BASE_BRANCHES: [&str; 2] = ["main", "master"];
 
 pub struct MergeWatchDeps {
     pub history: Arc<dyn RunRepository>,
@@ -52,27 +51,15 @@ impl<S: RepoSource> MergeWatchedRepos for RegisteredMergeRepos<S> {
         Box::pin(async move {
             let Ok(repos) = self.repos.list().await else { return Vec::new() };
             let watch = self.context.server().watch;
-            let defaults = base_refs(&watch.remote, &watch.base_branch);
-            let inspector = GitRepoInspector::new();
             let mut watched = Vec::new();
             for repo in repos {
-                for default in &defaults {
-                    let own = inspector.repo_base_branch(&repo.path, default).await;
-                    let base_ref = own.map_or_else(|| default.clone(), |branch| format!("{}/{branch}", watch.remote));
+                for base_ref in watched_base_refs(&repo.path, &watch.remote, &watch.base_branch).await {
                     watched.push(MergeWatchedRepo { path: repo.path.clone(), remote: watch.remote.clone(), base_ref });
                 }
             }
             watched.dedup();
             watched
         })
-    }
-}
-
-fn base_refs(remote: &str, configured: &str) -> Vec<String> {
-    if configured.is_empty() {
-        FALLBACK_BASE_BRANCHES.iter().map(|branch| format!("{remote}/{branch}")).collect()
-    } else {
-        vec![format!("{remote}/{configured}")]
     }
 }
 
@@ -84,20 +71,5 @@ impl AutoImportConfig for ServerAutoImportConfig {
     fn current(&self) -> AutoImportSettings {
         let eval = self.context.server().eval;
         AutoImportSettings { enabled: eval.auto_import, retention_cap: eval.local_case_cap }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_configured_base_branch_is_the_only_ref_watched() {
-        assert_eq!(base_refs("origin", "develop"), vec!["origin/develop".to_string()]);
-    }
-
-    #[test]
-    fn without_a_configured_base_main_and_master_are_watched() {
-        assert_eq!(base_refs("upstream", ""), vec!["upstream/main".to_string(), "upstream/master".to_string()]);
     }
 }

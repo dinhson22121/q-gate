@@ -1,7 +1,8 @@
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use futures::future::BoxFuture;
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_TYPE, ORIGIN};
 use serde_json::{Value, json};
@@ -12,15 +13,57 @@ use super::*;
 use crate::history::api::{DashboardState, serve_on_with};
 use crate::history::infrastructure::SqliteRunRepository;
 use crate::watch::application::manage_repos::MAX_IMPORTED_REPOS;
+use crate::watch::application::pick_ticket::{MainTicketList, PickError, TicketScan};
 use crate::watch::application::ports::RepoSource;
+use crate::watch::domain::main_tickets::{LandedTicket, LandingStyle};
 use crate::watch::infrastructure::git::test_support::init_repo;
 use crate::watch::infrastructure::toml_registry::TomlRepoRegistry;
 use crate::web::{REQUEST_HEADER, TOKEN_HEADER};
 
-struct RecordingScanner(Arc<std::sync::Mutex<Vec<PathBuf>>>);
-impl crate::watch::application::ports::ManualScanner for RecordingScanner {
-    fn scan(&self, repo_root: PathBuf) {
-        self.0.lock().unwrap().push(repo_root);
+type Scans = Arc<std::sync::Mutex<Vec<(PathBuf, String)>>>;
+
+const TICKET_QUERY_FAILURE: &str = "boom";
+const GIT_QUERY_FAILURE: &str = "git-boom";
+
+struct RecordingScanner(Scans);
+
+impl crate::watch::application::pick_ticket::ManualScanner for RecordingScanner {
+    fn tickets<'a>(&'a self, _repo: &'a Path, query: &'a str) -> BoxFuture<'a, Result<MainTicketList, PickError>> {
+        Box::pin(async move {
+            if query == TICKET_QUERY_FAILURE {
+                return Err(PickError::NoBaseBranch("origin/main".into()));
+            }
+            if query == GIT_QUERY_FAILURE {
+                return Err(PickError::Git("fatal: secret detail".into()));
+            }
+            let ticket = LandedTicket {
+                key: "KAN-12".into(),
+                branch: Some("KAN-12-login".into()),
+                sha: "0123456789abcdef".into(),
+                subject: "Merge branch 'KAN-12-login'".into(),
+                author: "Dev".into(),
+                committed_at: 1_700_000_000,
+                style: LandingStyle::Merge,
+                parents: vec!["main1".into(), "tip".into()],
+            };
+            Ok(MainTicketList { base_ref: "origin/main".into(), tickets: vec![ticket] })
+        })
+    }
+
+    fn scan<'a>(&'a self, repo: &'a Path, key: &'a str) -> BoxFuture<'a, Result<TicketScan, PickError>> {
+        Box::pin(async move {
+            if key == "NOPE-1" {
+                return Err(PickError::NotOnMain { key: key.into(), base_ref: "origin/main".into() });
+            }
+            self.0.lock().unwrap().push((repo.to_path_buf(), key.to_owned()));
+            Ok(TicketScan {
+                key: key.to_owned(),
+                branch: None,
+                base: "base1".into(),
+                head: "head1".into(),
+                base_ref: "origin/main".into(),
+            })
+        })
     }
 }
 
@@ -30,7 +73,7 @@ struct TestServer {
     registry: TomlRepoRegistry,
     base: PathBuf,
     token: ApiToken,
-    scans: Arc<std::sync::Mutex<Vec<PathBuf>>>,
+    scans: Scans,
     _stop: oneshot::Sender<()>,
     _dir: tempfile::TempDir,
 }
@@ -48,7 +91,7 @@ impl TestServer {
         let runs = Arc::new(SqliteRunRepository::open(dir.path().join("qgate.db")).unwrap());
         let hosts = vec!["localhost".to_string(), "127.0.0.1".to_string()];
         let token = ApiToken::generate().unwrap();
-        let scans = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let scans: Scans = Arc::new(std::sync::Mutex::new(Vec::new()));
         let extra = router(
             ReposApiState::new(registry.clone(), base.clone(), hosts.clone(), token.clone())
                 .with_scanner(Arc::new(RecordingScanner(scans.clone()))),
@@ -91,6 +134,15 @@ impl TestServer {
 
     async fn get_json(&self, path: &str) -> (StatusCode, Value) {
         Self::send(self.client.get(self.url(path))).await
+    }
+
+    async fn tickets(&self, repo: &Path, query: &str) -> (StatusCode, Value) {
+        let url = reqwest::Url::parse_with_params(
+            &self.url("/api/repos/tickets"),
+            [("path", repo.to_string_lossy().as_ref()), ("q", query)],
+        )
+        .unwrap();
+        Self::send(self.client.get(url)).await
     }
 }
 
@@ -235,7 +287,7 @@ async fn mutations_require_header_host_and_token() {
 async fn scan_triggers_only_for_imported_repos() {
     let server = TestServer::start().await;
     let path = server.base.join("one");
-    let body = json!({ "path": path });
+    let body = json!({ "path": path, "ticket": "KAN-12" });
 
     let (status, _) = TestServer::send(server.mutate(reqwest::Method::POST, "/api/repos/scan", body.clone())).await;
     assert_eq!(status, StatusCode::NOT_FOUND, "a repository that is not imported cannot be scanned");
@@ -244,6 +296,102 @@ async fn scan_triggers_only_for_imported_repos() {
     server.import("one").await;
     let (status, reply) = TestServer::send(server.mutate(reqwest::Method::POST, "/api/repos/scan", body)).await;
     assert_eq!(status, StatusCode::ACCEPTED);
-    assert_eq!(reply["started"], json!(true));
-    assert_eq!(server.scans.lock().unwrap().as_slice(), &[path]);
+    assert_eq!(
+        reply,
+        json!({ "started": true, "ticket": "KAN-12", "base": "base1", "head": "head1", "base_ref": "origin/main" })
+    );
+    assert_eq!(server.scans.lock().unwrap().as_slice(), &[(path, "KAN-12".to_string())]);
+}
+
+#[tokio::test]
+async fn scan_validates_the_ticket_key_and_body_shape() {
+    let server = TestServer::start().await;
+    server.import("one").await;
+    let path = server.base.join("one");
+    let long_key = "K".repeat(65);
+    let bodies = [
+        json!({ "path": path }),
+        json!({ "path": path, "ticket": "" }),
+        json!({ "path": path, "ticket": "KAN 12" }),
+        json!({ "path": path, "ticket": "KAN/12" }),
+        json!({ "path": path, "ticket": long_key }),
+        json!({ "path": path, "ticket": "KAN-12", "extra": true }),
+    ];
+    for body in bodies {
+        let (status, reply) =
+            TestServer::send(server.mutate(reqwest::Method::POST, "/api/repos/scan", body.clone())).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+        assert_eq!(reply["error"], json!(r#"body must be {"path": "<folder>", "ticket": "<KEY>"}"#));
+    }
+    assert!(server.scans.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn scan_reports_a_ticket_not_on_main_as_conflict() {
+    let server = TestServer::start().await;
+    server.import("one").await;
+    let body = json!({ "path": server.base.join("one"), "ticket": "NOPE-1" });
+
+    let (status, reply) = TestServer::send(server.mutate(reqwest::Method::POST, "/api/repos/scan", body)).await;
+
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(reply["error"], json!("NOPE-1 is not on origin/main"));
+    assert!(server.scans.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn tickets_lists_the_main_tickets_of_an_imported_repo() {
+    let server = TestServer::start().await;
+    let path = server.base.join("one");
+    let (status, _) = server.tickets(&path, "").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "only imported repositories can be picked from");
+
+    server.import("one").await;
+    let (status, reply) = server.tickets(&path, "").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reply["base_ref"], "origin/main");
+    let ticket = &reply["tickets"][0];
+    assert_eq!(ticket["key"], "KAN-12");
+    assert_eq!(ticket["branch"], "KAN-12-login");
+    assert_eq!(ticket["sha"], "0123456789abcdef");
+    assert_eq!(ticket["short_sha"], "0123456");
+    assert_eq!(ticket["style"], "merge");
+    assert_eq!(ticket["author"], "Dev");
+    assert_eq!(ticket["committed_at"], 1_700_000_000);
+}
+
+#[tokio::test]
+async fn tickets_rejects_long_queries_and_reports_picker_failures_as_conflict() {
+    let server = TestServer::start().await;
+    server.import("one").await;
+    let path = server.base.join("one");
+
+    let (status, _) = server.tickets(&path, &"q".repeat(101)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, reply) = server.tickets(&path, TICKET_QUERY_FAILURE).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(reply["error"], json!("no main branch found (tried origin/main)"));
+}
+
+#[tokio::test]
+async fn tickets_hides_git_failure_details_behind_a_500() {
+    let server = TestServer::start().await;
+    server.import("one").await;
+    let path = server.base.join("one");
+
+    let (status, reply) = server.tickets(&path, GIT_QUERY_FAILURE).await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(reply["error"], json!("internal error"));
+}
+
+#[tokio::test]
+async fn tickets_requires_a_path() {
+    let server = TestServer::start().await;
+
+    let (status, _) = server.get_json("/api/repos/tickets?q=kan").await;
+
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }

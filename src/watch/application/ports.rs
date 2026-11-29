@@ -1,7 +1,10 @@
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+
+use futures::future::BoxFuture;
 
 pub use crate::watch::domain::freshness::ReflogHead;
+use crate::watch::domain::main_tickets::MainCommit;
 pub use crate::watch::domain::repo::{CommitEvent, CommitVerdict, WatchedRepo};
 
 #[derive(Debug, thiserror::Error)]
@@ -51,8 +54,30 @@ pub trait CommitReviewer: Send + Sync + 'static {
     fn review_commit(&self, event: &CommitEvent) -> impl Future<Output = Result<CommitVerdict, WatchError>> + Send;
 }
 
-pub trait ManualScanner: Send + Sync + 'static {
-    fn scan(&self, repo_root: PathBuf);
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaseCandidate {
+    pub rev: String,
+    pub branch: String,
+}
+
+pub trait MainHistory: Send + Sync + 'static {
+    fn base_candidates<'a>(&'a self, repo: &'a Path) -> BoxFuture<'a, Vec<BaseCandidate>>;
+
+    fn resolves<'a>(&'a self, repo: &'a Path, rev: &'a str) -> BoxFuture<'a, bool>;
+
+    fn first_parent_log<'a>(
+        &'a self,
+        repo: &'a Path,
+        base_ref: &'a str,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<Vec<MainCommit>, WatchError>>;
+
+    fn merge_base<'a>(
+        &'a self,
+        repo: &'a Path,
+        a: &'a str,
+        b: &'a str,
+    ) -> BoxFuture<'a, Result<Option<String>, WatchError>>;
 }
 
 pub trait Notifier: Send + Sync + 'static {

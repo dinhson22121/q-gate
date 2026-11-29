@@ -1,7 +1,9 @@
 mod handlers;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+use futures::future::BoxFuture;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -9,7 +11,8 @@ use axum::middleware;
 use axum::routing::{get, post};
 
 use crate::watch::application::manage_repos::{ManageRepos, RepoBrowser};
-use crate::watch::application::ports::{ManualScanner, RepoRegistry};
+use crate::watch::application::pick_ticket::{MainTicketList, ManualScanner, PickError, TicketScan};
+use crate::watch::application::ports::RepoRegistry;
 use crate::watch::infrastructure::fs_browser::FsRepoBrowser;
 use crate::web::{ApiToken, MutationGuard};
 
@@ -19,7 +22,13 @@ pub const MAX_BODY_BYTES: usize = 8 * 1024;
 
 struct NoopScanner;
 impl ManualScanner for NoopScanner {
-    fn scan(&self, _repo_root: PathBuf) {}
+    fn tickets<'a>(&'a self, _repo: &'a Path, _query: &'a str) -> BoxFuture<'a, Result<MainTicketList, PickError>> {
+        Box::pin(async { Err(PickError::NoBaseBranch(String::new())) })
+    }
+
+    fn scan<'a>(&'a self, _repo: &'a Path, _key: &'a str) -> BoxFuture<'a, Result<TicketScan, PickError>> {
+        Box::pin(async { Err(PickError::NoBaseBranch(String::new())) })
+    }
 }
 
 pub struct ReposApiState<R, B = FsRepoBrowser> {
@@ -61,6 +70,7 @@ where
         .route("/repos", get(handlers::page::<R, B>))
         .route("/api/repos", get(handlers::list::<R, B>).delete(handlers::remove::<R, B>))
         .route("/api/repos/browse", get(handlers::browse::<R, B>))
+        .route("/api/repos/tickets", get(handlers::tickets::<R, B>))
         .route("/api/repos/import", post(handlers::import::<R, B>))
         .route("/api/repos/scan", post(handlers::scan::<R, B>))
         .route_layer(middleware::from_fn_with_state(state.clone(), handlers::protect_mutations::<R, B>))

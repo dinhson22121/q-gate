@@ -11,11 +11,17 @@ use serde_json::{Value, json};
 
 use super::ReposApiState;
 use crate::watch::application::manage_repos::{MAX_IMPORTED_REPOS, ManageError, RepoBrowser};
+use crate::watch::application::pick_ticket::PickError;
 use crate::watch::application::ports::{RepoRegistry, WatchError, WatchedRepo};
 use crate::watch::domain::browse::Listing;
+use crate::watch::domain::main_tickets::LandedTicket;
 
 const REPOS_HTML: &str = include_str!("assets/repos.html");
 const PATH_HINT: &str = "body must be {\"path\": \"<folder>\"}";
+const SCAN_HINT: &str = "body must be {\"path\": \"<folder>\", \"ticket\": \"<KEY>\"}";
+const MAX_TICKET_LEN: usize = 64;
+const MAX_QUERY_CHARS: usize = 100;
+const SHORT_SHA_CHARS: usize = 7;
 
 fn error_response(status: StatusCode, message: &str) -> Response<Body> {
     (status, Json(json!({ "error": message }))).into_response()
@@ -132,17 +138,101 @@ pub(super) async fn import<R: RepoRegistry, B: RepoBrowser>(
     Ok((StatusCode::CREATED, Json(json!({ "repo": repo_json(&repo) }))).into_response())
 }
 
+#[derive(Deserialize)]
+pub(super) struct TicketsQuery {
+    path: Option<String>,
+    q: Option<String>,
+}
+
+pub(super) async fn tickets<R: RepoRegistry, B: RepoBrowser>(
+    State(state): State<ReposApiState<R, B>>,
+    Query(query): Query<TicketsQuery>,
+) -> ApiResult {
+    let search = query.q.unwrap_or_default();
+    if search.chars().count() > MAX_QUERY_CHARS {
+        return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "q must be at most 100 characters"));
+    }
+    let Some(path) = query.path else {
+        return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "query must be ?path=<folder>&q=<text>"));
+    };
+    let path = require_imported(&state, &path).await?;
+    let list = state.scanner.tickets(&path, &search).await.map_err(pick_error)?;
+    let tickets: Vec<Value> = list.tickets.iter().map(ticket_json).collect();
+    Ok(Json(json!({ "base_ref": list.base_ref, "tickets": tickets })).into_response())
+}
+
+fn ticket_json(ticket: &LandedTicket) -> Value {
+    json!({
+        "key": ticket.key,
+        "branch": ticket.branch,
+        "sha": ticket.sha,
+        "short_sha": ticket.sha.chars().take(SHORT_SHA_CHARS).collect::<String>(),
+        "subject": ticket.subject,
+        "author": ticket.author,
+        "committed_at": ticket.committed_at,
+        "style": ticket.style.as_str(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScanBody {
+    path: String,
+    ticket: String,
+}
+
+fn parse_scan(request: &Bytes) -> Result<ScanBody, ApiError> {
+    let body: ScanBody = serde_json::from_slice(request).map_err(|_| scan_hint())?;
+    if is_ticket_key(&body.ticket) { Ok(body) } else { Err(scan_hint()) }
+}
+
+fn scan_hint() -> ApiError {
+    ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, SCAN_HINT)
+}
+
+fn is_ticket_key(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_TICKET_LEN
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 pub(super) async fn scan<R: RepoRegistry, B: RepoBrowser>(
     State(state): State<ReposApiState<R, B>>,
-    body: Bytes,
+    request: Bytes,
 ) -> ApiResult {
-    let path = parse_path(&body)?;
+    let body = parse_scan(&request)?;
+    let path = require_imported(&state, &body.path).await?;
+    let started = state.scanner.scan(&path, &body.ticket).await.map_err(pick_error)?;
+    let reply = json!({
+        "started": true,
+        "ticket": started.key,
+        "base": started.base,
+        "head": started.head,
+        "base_ref": started.base_ref,
+    });
+    Ok((StatusCode::ACCEPTED, Json(reply)).into_response())
+}
+
+async fn require_imported<R: RepoRegistry, B: RepoBrowser>(
+    state: &ReposApiState<R, B>,
+    path: &str,
+) -> Result<PathBuf, ApiError> {
     let repos = state.service.list().await.map_err(manage_error)?;
-    if !repos.iter().any(|r| r.path == Path::new(&path)) {
-        return Err(ApiError::new(StatusCode::NOT_FOUND, "that repository is not imported"));
+    if repos.iter().any(|r| r.path == Path::new(path)) {
+        Ok(PathBuf::from(path))
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, "that repository is not imported"))
     }
-    state.scanner.scan(PathBuf::from(&path));
-    Ok((StatusCode::ACCEPTED, Json(json!({ "started": true }))).into_response())
+}
+
+fn pick_error(err: PickError) -> ApiError {
+    match err {
+        PickError::Git(detail) => {
+            eprintln!("qgate repos: ticket picker git failure: {detail}");
+            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        }
+        other => ApiError::new(StatusCode::CONFLICT, &other.to_string()),
+    }
 }
 
 pub(super) async fn remove<R: RepoRegistry, B: RepoBrowser>(

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use futures::future::BoxFuture;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -31,15 +32,17 @@ use crate::settings::api::{SettingsApiState, router as settings_router};
 use crate::settings::domain::ReposConfig;
 use crate::tickets::infrastructure::JiraOauthClient;
 use crate::watch::api::{ReposApiState, router as repos_router};
-use crate::watch::application::ports::{
-    CommitEvent, CommitReviewer, CommitVerdict, ManualScanner, Notifier, WatchError,
+use crate::watch::application::pick_ticket::{
+    ListMainTickets, MainTicketList, ManualScanner, PickError, ResolveTicketScan, TicketScan,
 };
+use crate::watch::application::ports::{CommitEvent, CommitReviewer, CommitVerdict, Notifier, WatchError};
 use crate::watch::application::watch_commits::{WatchCommits, WatchConfig};
 use crate::watch::infrastructure::composite_registry::CompositeRegistry;
 use crate::watch::infrastructure::fs_browser::repos_root_from_env;
 use crate::watch::infrastructure::git_inspector::GitRepoInspector;
 use crate::watch::infrastructure::instance_guard::InstanceGuard;
 use crate::watch::infrastructure::log_notifier::{LogNotifier, TeeNotifier};
+use crate::watch::infrastructure::main_history::GitMainHistory;
 use crate::watch::infrastructure::scan_registry::ScanRepoRegistry;
 use crate::watch::infrastructure::toml_registry::TomlRepoRegistry;
 use crate::watch::infrastructure::webhook_notifier::WebhookNotifier;
@@ -211,24 +214,48 @@ struct PipelineScanner {
     history: Arc<dyn RunRepository>,
 }
 
+impl PipelineScanner {
+    fn main_history(&self) -> (Arc<GitMainHistory>, Vec<String>) {
+        let server = self.context.server();
+        let history = GitMainHistory::new(server.watch.remote, server.watch.base_branch);
+        (Arc::new(history), server.jira.key_pattern_projects)
+    }
+}
+
+fn manual_scan_request(repo: &Path, resolved: &TicketScan) -> ReviewRequest {
+    ReviewRequest {
+        repo_root: repo.to_path_buf(),
+        target: DiffTarget::Range { base: resolved.base.clone(), head: resolved.head.clone() },
+        trigger: Trigger::Manual,
+        explicit_ticket: Some(resolved.key.clone()),
+        branch: resolved.branch.clone(),
+        ticket_in_progress: false,
+    }
+}
+
 impl ManualScanner for PipelineScanner {
-    fn scan(&self, repo_root: PathBuf) {
-        let context = self.context.clone();
-        let history = self.history.clone();
-        tokio::spawn(async move {
-            let target = resolve_base_target(&repo_root, &context).await;
-            let request = ReviewRequest {
-                repo_root,
-                target,
-                trigger: Trigger::Manual,
-                explicit_ticket: None,
-                branch: None,
-                ticket_in_progress: false,
-            };
-            if let Err(e) = ReviewPipeline::new(context, Some(history)).run(&request, &NoProgress).await {
-                eprintln!("qgate: manual scan failed: {e:#}");
-            }
-        });
+    fn tickets<'a>(&'a self, repo: &'a Path, query: &'a str) -> BoxFuture<'a, Result<MainTicketList, PickError>> {
+        Box::pin(async move {
+            let (history, projects) = self.main_history();
+            ListMainTickets::new(history, projects).execute(repo, query).await
+        })
+    }
+
+    fn scan<'a>(&'a self, repo: &'a Path, key: &'a str) -> BoxFuture<'a, Result<TicketScan, PickError>> {
+        Box::pin(async move {
+            let (history, projects) = self.main_history();
+            let resolved = ResolveTicketScan::new(history, projects).execute(repo, key).await?;
+            let request = manual_scan_request(repo, &resolved);
+            let context = self.context.clone();
+            let history = self.history.clone();
+            let ticket = resolved.key.clone();
+            tokio::spawn(async move {
+                if let Err(e) = ReviewPipeline::new(context, Some(history)).run(&request, &NoProgress).await {
+                    eprintln!("qgate: manual scan of {ticket} failed: {e:#}");
+                }
+            });
+            Ok(resolved)
+        })
     }
 }
 
@@ -376,6 +403,26 @@ mod tests {
         assert_eq!(review_target(&event), DiffTarget::Range { base: "c1".into(), head: "c4".into() });
         event.base = None;
         assert_eq!(review_target(&event), DiffTarget::Commit("c4".into()));
+    }
+
+    #[test]
+    fn manual_scan_reviews_the_landed_range_for_the_ticket() {
+        let resolved = TicketScan {
+            key: "KAN-12".into(),
+            branch: Some("KAN-12-login".into()),
+            base: "fork".into(),
+            head: "tip".into(),
+            base_ref: "origin/main".into(),
+        };
+
+        let request = manual_scan_request(Path::new("/repos/shop"), &resolved);
+
+        assert_eq!(request.repo_root, PathBuf::from("/repos/shop"));
+        assert_eq!(request.target, DiffTarget::Range { base: "fork".into(), head: "tip".into() });
+        assert!(matches!(request.trigger, Trigger::Manual));
+        assert_eq!(request.explicit_ticket.as_deref(), Some("KAN-12"));
+        assert_eq!(request.branch.as_deref(), Some("KAN-12-login"));
+        assert!(!request.ticket_in_progress);
     }
 
     #[test]
