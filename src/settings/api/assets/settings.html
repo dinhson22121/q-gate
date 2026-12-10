@@ -334,7 +334,7 @@ p { margin: 4px 0; }
 
   const SECTIONS = [
     { id: "model", title: "Review model", blocks: [
-      f("llm.model", "Model", "text"),
+      f("llm.model", "Model", "select", { options: MODELS }),
       f("llm.effort", "Effort", "select", { options: EFFORTS }),
       f("llm.concurrency", "Reviews run in parallel (1-16)", "int"),
       f("llm.audit_findings", "Audit findings before they are reported", "bool"),
