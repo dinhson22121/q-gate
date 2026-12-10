@@ -238,7 +238,7 @@ details.howto p { margin: 0; font-weight: 500; }
       const select = $("repo");
       replace(select, repos.map((r) => el("option", { value: r }, r)));
       if (!repos.length) {
-        replace($("groups"), el("p", { class: "empty" }, "No rulebook yet. One is built on the first reviewed commit of each repository."));
+        replace($("groups"), el("div", { class: "empty-state" }, el("div", { class: "art rulebook", role: "img", "aria-label": "An open blank book with a pen" }), el("p", { class: "title" }, "No rulebook yet"), el("p", { class: "text" }, "One is built on the first reviewed commit of each repository.")));
         return;
       }
       const wanted = new URLSearchParams(location.search).get("repo");

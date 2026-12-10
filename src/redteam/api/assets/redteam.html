@@ -175,7 +175,8 @@
       chip(s.status, s.status === "completed" ? "ok" : s.status === "timed_out" ? "warn" : "bad"), " ",
       el("span", { class: "muted" }, s.findings.length + " finding(s)"), " ",
       el("button", { type: "button", onclick: guarded(async () => renderResult(await call("GET", "/api/redteam/scans/" + s.id))) }, "View")));
-    replace($("recent"), rows.length ? el("ul", { class: "list" }, rows) : el("p", { class: "empty" }, "No scans yet."));
+    replace($("recent"), rows.length ? el("ul", { class: "list" }, rows)
+      : el("div", { class: "empty-state" }, el("div", { class: "art redteam", role: "img", "aria-label": "A shield and an archery target" }), el("p", { class: "title" }, "No scans yet"), el("p", { class: "text" }, "Start a pentest above against a running dev or isolated app.")));
   }
 
   async function loadRecent() {

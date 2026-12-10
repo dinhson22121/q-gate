@@ -249,7 +249,9 @@ button.small { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 10
     state.total = page.total;
     const body = $("runs-body");
     if (!page.items.length) {
-      replace(body, el("tr", {}, el("td", { colspan: 8 }, empty("No runs recorded yet."))));
+      const filtered = Boolean($("f-repo").value || $("f-status").value);
+      replace(body, el("tr", {}, el("td", { colspan: 8 }, filtered ? empty("No runs match these filters.")
+        : el("div", { class: "empty-state" }, el("div", { class: "art runs", role: "img", "aria-label": "A quiet garden path to a closed door" }), el("p", { class: "title" }, "No review runs yet"), el("p", { class: "text" }, "Runs appear here once qgate reviews a commit in an imported repository.")))));
     } else {
       replace(body, page.items.map(runRow));
     }
