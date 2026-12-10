@@ -15,6 +15,7 @@ use crate::watch::application::pick_ticket::PickError;
 use crate::watch::application::ports::{RepoRegistry, WatchError, WatchedRepo};
 use crate::watch::domain::browse::Listing;
 use crate::watch::domain::main_tickets::LandedTicket;
+use crate::web::ui::{self, Nav};
 
 const REPOS_HTML: &str = include_str!("assets/repos.html");
 const PATH_HINT: &str = "body must be {\"path\": \"<folder>\"}";
@@ -70,7 +71,7 @@ pub(super) async fn protect_mutations<R: RepoRegistry, B: RepoBrowser>(
 }
 
 pub(super) async fn page<R: RepoRegistry, B: RepoBrowser>(State(state): State<ReposApiState<R, B>>) -> Html<String> {
-    Html(state.guard.token().inject(REPOS_HTML))
+    Html(state.guard.token().inject(&ui::render(REPOS_HTML, Nav::Repositories)))
 }
 
 fn text(path: &Path) -> String {

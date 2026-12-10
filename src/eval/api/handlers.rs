@@ -10,12 +10,13 @@ use serde_json::json;
 use super::EvalApiState;
 use super::views::{RunDetailView, RunItem, StatusBody};
 use crate::eval::application::EvalError;
+use crate::web::ui::{self, Nav};
 
 const DEFAULT_LIMIT: u32 = 30;
 const EVAL_HTML: &str = include_str!("assets/eval.html");
 
-pub(super) async fn page() -> Html<&'static str> {
-    Html(EVAL_HTML)
+pub(super) async fn page() -> Html<String> {
+    Html(ui::render(EVAL_HTML, Nav::Eval))
 }
 
 pub(super) enum ApiError {

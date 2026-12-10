@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::RulebookApiState;
 use crate::conventions::application::ConventionsError;
 use crate::conventions::domain::rulebook::{RuleRef, RuleStatus, Rulebook, TeamRule};
+use crate::web::ui::{self, Nav};
 
 const RULEBOOK_HTML: &str = include_str!("assets/rulebook.html");
 const DECISION_HINT: &str = "body must be {\"status\": \"approved\" | \"rejected\" | \"proposed\"}";
@@ -52,7 +53,7 @@ fn to_json(rulebook: &Rulebook) -> Result<Value, ApiError> {
 }
 
 pub(super) async fn page(State(state): State<RulebookApiState>) -> Html<String> {
-    Html(state.guard.token().inject(RULEBOOK_HTML))
+    Html(state.guard.token().inject(&ui::render(RULEBOOK_HTML, Nav::Rulebook)))
 }
 
 pub(super) async fn repos(State(state): State<RulebookApiState>) -> ApiResult {

@@ -11,6 +11,7 @@ use crate::settings::application::server_settings::{
     ClearSecret, GetSettings, RollbackSettings, SetSecret, SettingsHistory, UpdateSettings, WebhookChange,
 };
 use crate::settings::application::{CredentialName, ServerConfig, SettingsDeps, SettingsError};
+use crate::web::ui::{self, Nav};
 
 const SETTINGS_HTML: &str = include_str!("assets/settings.html");
 const HISTORY_LIMIT: u32 = 20;
@@ -130,7 +131,7 @@ fn applied_with_view(deps: &SettingsDeps, applied: impl serde::Serialize) -> Res
 }
 
 pub(super) async fn page(State(state): State<SettingsApiState>) -> Html<String> {
-    Html(state.guard.token().inject(SETTINGS_HTML))
+    Html(state.guard.token().inject(&ui::render(SETTINGS_HTML, Nav::Settings)))
 }
 
 pub(super) async fn get_settings(State(state): State<SettingsApiState>) -> ApiResult {

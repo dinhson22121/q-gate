@@ -11,6 +11,7 @@ use super::DashboardState;
 use crate::history::application::{
     DashboardSummary, GetRun, HistoryError, ListRuns, RecurringIssues, RunStatus, TicketHistory,
 };
+use crate::web::ui::{self, Nav};
 
 const DASHBOARD_HTML: &str = include_str!("assets/dashboard.html");
 
@@ -71,9 +72,10 @@ fn parse_param<T: std::str::FromStr>(params: &HashMap<String, String>, name: &st
 }
 
 pub(super) async fn index(State(state): State<DashboardState>) -> Html<String> {
+    let html = ui::render(DASHBOARD_HTML, Nav::Dashboard);
     Html(match &state.token {
-        Some(token) => token.inject(DASHBOARD_HTML),
-        None => DASHBOARD_HTML.to_string(),
+        Some(token) => token.inject(&html),
+        None => html,
     })
 }
 
