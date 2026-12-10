@@ -37,6 +37,8 @@ pub enum SettingsError {
     SecretFromEnv { name: &'static str, env_var: &'static str },
     #[error("invalid secret: {0}")]
     InvalidSecret(&'static str),
+    #[error("this change loosens the quality gate and needs confirmation: {}", .0.join("; "))]
+    LooseningUnconfirmed(Vec<String>),
     #[error("settings version {0} does not exist")]
     VersionNotFound(i64),
     #[error("{0}")]

@@ -9,7 +9,7 @@ Docker) as **two containers**: `qgate` (holds the secrets, talks to Claude/Jira/
 API key. It reviews on **`git push`**, not on every local commit: when a watched repository pushes a
 branch, qgate reviews the whole branch (`merge-base(<base-branch>, head)..head`) and:
 
-- reviews the change with Claude (bugs, security, maintainability, your repo's own guidelines),
+- reviews the change with Claude (bugs, security, maintainability, your guidelines from the Settings page),
 - checks the Jira ticket's acceptance criteria when a ticket key is in the branch name or commit message,
 - runs deterministic checks you configure (tests, linters) with the toolchains you chose,
 - runs a deterministic quality gate (dependency CVEs, secret leaks, architecture boundaries) and a regression
@@ -26,7 +26,7 @@ usage limit is reached (see "Claude authentication and usage limits").
 are watched. Scanning `repos.roots` automatically (`repos.auto_scan`) is off by default.
 
 **Manual scan (ticket picker).** "Scan now" on the `/repos` page opens a picker built only from the history of the
-repository's base branch (`main`, or the base branch from settings or `.qgate.toml`). It lists the tickets that landed
+repository's base branch (`main`, or `watch.base_branch` from the Settings page). It lists the tickets that landed
 on that branch, newest first, from the 20 most recent first-parent commits. Search by ticket key, branch or subject
 to reach any of the 500 most recent commits. Picking a ticket reviews exactly the change it brought into the base
 branch: the merge-base to the merged branch tip for merge commits, or the parent to the commit for direct commits.
@@ -41,8 +41,7 @@ ref shows `update by push` or `forced-update`; `fetch` and `pull` are ignored. T
 `merge-base(<base-branch>, head)..head`, so the whole branch is judged, not only the last commit.
 
 - **Base branch:** admin setting `watch.base_branch` (env `QGATE_WATCH_BASE_BRANCH`; default: `origin/main`, else
-  `origin/master`). A repository can override it in `.qgate.toml`. Pushes to the base branch itself (main/master)
-  are not reviewed.
+  `origin/master`). Pushes to the base branch itself (main/master) are not reviewed.
 - **`[WIP]`:** if the last commit subject contains `[WIP]`, acceptance criteria show progress only and never block
   the gate.
 - **Cache:** results are content-addressed (keyed by git tree/blob hashes plus model, prompt and toolchain), so the
@@ -55,12 +54,7 @@ The report splits work into **Critical: must fix (blocking)** and **Major: can d
 model, decides the tier: confirmed regressions, failed must-pass tests, unmet acceptance criteria, blocking
 deterministic checks (secrets, high CVEs, approved architecture rules) and model findings that are critical **with
 concrete reproduce steps** (input, expected, actual) block. A model finding that claims critical without reproduce
-steps is demoted to major and marked as such. A repository can turn the demotion off in `.qgate.toml`:
-
-```toml
-[gate]
-require_reproduce_for_critical = false
-```
+steps is demoted to major and marked as such. Turn the demotion off on the Settings page (`gate.require_reproduce_for_critical`).
 
 ### Feedback
 
@@ -136,19 +130,84 @@ new one, so switching back is instant.
 
 ## Configuration
 
-qgate has three layers of configuration:
+Configuration comes from two sources only: the built-in code defaults, and **one global settings set** stored in
+qgate's database. Edit it on the Settings page (<http://localhost:8080/settings>). It overrides the defaults for **all**
+imported repositories; there are no per-repository settings. qgate does not read, create or require any file in the
+repositories it reviews, and a reviewed repository cannot change any qgate setting.
+
+> **BREAKING:** the per-repository `.qgate.toml` file and the `qgate init` command are removed. Existing `.qgate.toml`
+> files are ignored and nothing is imported from them. Enter the values you need on the Settings page.
 
 | File | Scope | Contents |
 |---|---|---|
-| `qgate.env` (from `qgate.env.example`) | Docker setup | Claude subscription token, repo folder, port, toolchains, Jira credentials, webhook, base branch, runner limits/network, container uid/gid |
-| Settings page (<http://localhost:8080/settings>), stored in the `qgate-data` volume | Server | dashboard, repo scanning depth, poll interval, concurrency, base branch, Claude CLI binary/timeout, Jira connection and defaults, agents, Figma, review files. Seeded once from `config/qgate.toml` |
-| `.qgate.toml` in each repository | Repository | model (a full pinned id such as `claude-opus-5-5`; aliases like `opus`/`sonnet`/`haiku`, `-latest` and `[1m]` are rejected), effort, gate policy, base branch, ignored paths, checks (`[[checks]]`), Jira `enabled`/`ac_field`/`key_pattern_projects` |
+| `qgate.env` (from `qgate.env.example`) | Docker setup | Claude subscription token, repo folder, port, toolchains, Jira credentials, webhook, runner limits/network, container uid/gid |
+| Settings page, stored in the `qgate-data` volume | All repositories | Models, gate policy, checks, base branch, review files, Jira, Figma, watcher, notifications, dashboard, repo scanning |
+| `config/qgate.toml` (from `config/qgate.toml.example`) | First start only | Seeds the database once; never read again |
 
-**Server settings live in qgate's database** (`/data/qgate.db`, tables `server_settings` and
-`settings_schema_version`). On the very first start, `config/qgate.toml` (created from `config/qgate.toml.example`)
-is imported once as version 1; after that the file is **no longer read**. Change settings on the Settings page:
-every save is kept as a new version (who/when/which fields), and the History section can roll back to any of the
-last 20 versions (a rollback is saved as a new version too).
+### Settings page and versions
+
+Every save is a new version that records who changed it (`changed_by`) and when. The History section keeps the last
+20 versions and rolls back to any of them; a rollback is saved as a new version too.
+
+Loosening the quality gate asks for a confirmation and is recorded in the history: a higher `fail_on`, fewer
+`categories`, a higher `min_confidence`, turning off a `fail_*` or `require_*` switch, or `unverifiable` from strict
+to advisory. On the Policy page, "Approve" applies a proposal to the global settings the same way (a new version, with
+the same confirmation); "Export settings" stays.
+
+Checks are part of the settings (`name`, `command`, `required`, `timeout_secs`). A check with
+`when_files = ["go.mod"]` runs only when the checked-out tree contains one of those files. Checks still run only inside
+the `qgate-runner` sandbox.
+
+### Save vs Save & restart
+
+- **Save** applies most settings to the next review. Each review takes a snapshot of the settings version when it
+  starts; its report records the settings version id and the effective gate.
+- Settings that re-initialise qgate's watcher and dispatcher are marked **requires restart** and use **Save & restart**:
+  `watch.poll_interval_secs`, `watch.max_concurrent_reviews`, `watch.remote`, `watch.base_branch`, `repos.roots`,
+  `repos.scan_depth`. qgate re-initialises these components in-process from the database, using the same queue and
+  drain as an import (see below), then waits a cooldown (`changeover.restart_cooldown_secs`, default 30 s). It never
+  exits the process, stops the container or needs `docker.sock`.
+- `dashboard.bind` and `dashboard.allowed_hosts` cannot be re-initialised in-process. Set `QGATE_BIND` in `qgate.env`
+  for the bind address and restart the container yourself with `docker compose up -d`.
+
+### Export, import and trusted keys
+
+- **Export** downloads a signed JSON file with `schema_version`, `qgate_version`, `exported_at`, `instance_id`, `key_id`,
+  `settings` and `signature`. It holds only review and policy settings: no secrets, credentials, repo roots,
+  `claude_bin`, ports or dashboard settings. The signature is Ed25519 over the canonical JSON (sorted keys, compact) of
+  everything except `signature`.
+- Each instance generates its keypair on first start and stores it in the database; the private key is never exposed.
+  An instance always trusts its own key. Add or remove other instances' public keys under **Trusted keys** on the
+  Settings page.
+- **Import** rejects a bad signature, an untrusted key, an unknown `schema_version`, unknown fields, invalid values and
+  files over 256 KiB. The preview shows a diff and flags gate loosening. A confirmed import overwrites the global
+  settings as a new version with `changed_by = "import:<file name>"`.
+
+### Import queue
+
+A confirmed import becomes a pending job stored in the database, so it survives a restart.
+
+- While it is pending, qgate starts no new reviews. Push events are queued, not dropped, and running reviews finish on
+  their own snapshot.
+- When no review is running, the import is applied atomically.
+- The drain timeout is 10 minutes (`changeover.drain_timeout_secs`). On timeout the import fails, the old settings stay
+  and the queue resumes. Running reviews are never cancelled.
+- You can cancel a pending import. The banner shows Pending (running, queued, time waited, Cancel), Applying, Success
+  (when, who, file, version), Failed (reason) or Cancelled.
+- Notifications use the existing webhook (`notify.webhook_url`); there is no new egress.
+
+Save & restart uses the same queue and timeout.
+
+### Backup
+
+The whole configuration lives in the `qgate-data` volume (`qgate.db`, with the signing key and the dashboard token).
+Back up that volume:
+
+```sh
+docker compose stop qgate
+docker run --rm -v qgate_qgate-data:/data -v "$PWD":/backup alpine tar czf /backup/qgate-data.tgz -C /data .
+docker compose start qgate
+```
 
 Environment variables win over the stored settings: `QGATE_BIND`, `QGATE_REPOS_ROOT`, `QGATE_WEBHOOK_URL`,
 `QGATE_CLAUDE_BIN`, `QGATE_CLI_TIMEOUT_SECS`, `JIRA_BASE_URL`, `JIRA_EMAIL`, `QGATE_JIRA_ENABLED`, `QGATE_OUTPUT_DIR`,
@@ -162,10 +221,8 @@ that can reach the dashboard could otherwise run another program with your Claud
 `notify.webhook_url`, `watch.base_branch` and turning `watch.run_repo_checks` on. Set them with the environment variables above in
 `qgate.env` (or in `config/qgate.toml` before the first start) and restart qgate. Clearing the webhook and turning
 repository checks off stay possible on the Settings page. Every change made through the dashboard also needs a
-per-start API token that the pages carry; after a restart, reload open pages. Most settings apply immediately; the
-listen address, allowed hosts, repository folders, scan depth, poll interval, review concurrency and the
-review-file folder need
-`docker compose restart qgate` (the page tells you after saving).
+per-start API token that the pages carry; after a restart, reload open pages. Settings that need a restart are
+marked on the Settings page (see "Save vs Save & restart").
 
 Secrets (Jira API token, Figma token; the Claude token is only read from the environment) are **not** stored in the settings database: they come
 from the environment variable, its `*_FILE` variant, or the credential store (0600 file in the config dir, or the
@@ -241,9 +298,8 @@ docker build --build-arg QGATE_PREINSTALL=go,java,node -t qgate:full .
 4. `docker compose up -d`.
 
 qgate finds the ticket key (e.g. `PROJ-123`) in the branch name or commit message and checks the change against
-the ticket's acceptance criteria. A repository can override `enabled`, `ac_field` and `key_pattern_projects` in
-the `[jira]` section of its `.qgate.toml`; the connection (`base_url`, `email`, `provider`, `[jira.mcp]`) is
-server-only (see "Security notes"). To use an MCP server instead of the REST API, choose provider "MCP" on the
+the ticket's acceptance criteria. `enabled`, `ac_field` and `key_pattern_projects` are set on the Settings page (global, for all repositories); the
+connection (`base_url`, `email`, `provider`, `[jira.mcp]`) is admin-only (see "Security notes"). To use an MCP server instead of the REST API, choose provider "MCP" on the
 Settings page; the default command (`uvx mcp-atlassian`) needs the `python` toolchain.
 
 Acceptance criteria come from the acceptance-criteria field when set (every item), otherwise from the description:
@@ -345,8 +401,8 @@ that only logged-in pages carry, so a process that can reach the port (e.g. test
 
 `qgate eval` measures how good qgate's own reviews are, so a prompt, model or CLI change can be checked against a
 fixed set of cases before it ships. It reviews each **golden case** in a throwaway git repository with the same
-reviewer, auditor and acceptance-criteria assessment as a real review (no cache, no recorded feedback, no
-`.qgate.toml`, so results do not depend on your own history), scores the result against the labels in the case, and
+reviewer, auditor and acceptance-criteria assessment as a real review (no cache, no recorded feedback, only the
+global settings, so results do not depend on your own history), scores the result against the labels in the case, and
 stores the run in `qgate.db` together with its provenance (model, Claude CLI version, prompt hash).
 
 **Every eval run calls Claude and consumes your subscription quota.** The output prints the cost per case and in
@@ -423,7 +479,7 @@ applies every `change.patch` to its `base/` so a broken case fails the build.
 ```
 qgate eval [--cases DIR] [--only CASE_ID]... [--runs 1..10] [--with-tests]
            [--baseline latest|ID] [--max-drop 0.05] [--json]
-           [--model ID] [--effort low|medium|high|xhigh|max] [--config PATH/.qgate.toml]
+           [--model ID] [--effort low|medium|high|xhigh|max]
 qgate eval list                                   past eval runs
 qgate eval import-run RUN_ID [--out DIR] [--id CASE_ID]
 qgate eval cases [--repo NAME] [--status active|draft|archived|all]
@@ -435,8 +491,8 @@ considerably slower and costlier; by default no agents run. `--json` prints `{ "
 The dashboard shows the runs at `/eval` and exposes them read-only at `GET /api/eval/runs`, `/api/eval/runs/{id}`
 and `/api/eval/status`.
 
-The reviewer model, effort and gate come from `--config` (a `.qgate.toml`; defaults when omitted), and `--model`
-(a pinned model id) and `--effort` override it. The model actually used is recorded as the run's provenance.
+The reviewer model, effort and gate come from the global settings, and `--model` (a pinned model id) and `--effort`
+override the model and effort for that run. The model actually used is recorded as the run's provenance.
 
 `--cases` defaults to `./eval/cases` when that folder exists and otherwise to `/usr/share/qgate/eval/cases`, the copy
 of the golden set baked into the Docker image. Inside the container:
@@ -502,8 +558,8 @@ The case replays exactly the diff the scan reviewed: every push scan records its
 Scans recorded before this version have no base commit and are never imported.
 
 The merge is detected from the mounted clone only: qgate never fetches and needs no GitHub token. It notices the
-merge after your next `git fetch`/`git pull` moves `<remote>/<base>` (`watch.remote`, and the repository's own
-`.qgate.toml` `[watch] base_branch`, else the server `watch.base_branch`, else `main` and `master`), so the case can
+merge after your next `git fetch`/`git pull` moves `<remote>/<base>` (`watch.remote`, and `watch.base_branch` from the
+settings, else `main` and `master`), so the case can
 appear minutes or days after the merge on the web.
 
 | How the PR was merged | How qgate recognises it |
@@ -562,20 +618,20 @@ best-effort estimate ("estimated ~N input tokens for this review") in `docker co
   `CLAUDE_CODE_OAUTH_TOKEN_FILE=/run/secrets/claude_oauth_token`. `JIRA_API_TOKEN_FILE` and `FIGMA_TOKEN_FILE`
   work the same way. The Claude token (like everything in `qgate.env`) is never passed to `qgate-runner`.
 - **Code leaves your machine:** diffs and relevant file contents are sent to Claude (through the Claude Code CLI on your subscription) for review (and
-  ticket keys to your Jira site). Exclude sensitive paths with `review.ignore` in `.qgate.toml`.
-- **Trust boundary:** a repository's `.qgate.toml` is controlled by anyone who can push a commit.
-  - It may choose the model, effort, gate policy, ignored paths, Jira `ac_field`/`key_pattern_projects` and checks.
-  - It can never choose endpoints or commands that receive credentials: `[llm] claude_bin`, `[jira] base_url`,
-    `email`, `provider` and `[jira.mcp]` are server settings only (Settings page); a `.qgate.toml` setting them
-    fails to load. HTTP redirects from the Jira API are never followed.
-  - `[[checks]]` and the generated tests execute repository code (tests, linters, build scripts). In Docker they
+  ticket keys to your Jira site). Exclude sensitive paths with `review.ignore` on the Settings page.
+- **Trust boundary:** reviewed repositories cannot change any qgate setting. qgate never reads configuration from
+  them, so a pushed commit cannot change the model, gate policy, checks, ignored paths or any endpoint or command.
+  - Settings are changed only through the dashboard (logged in) or by whoever controls `qgate.env` and the server
+    config. `[llm] claude_bin`, the Jira and Figma endpoints, `[jira.mcp]` and the webhook are admin-only (see
+    "Configuration"). HTTP redirects from the Jira API are never followed.
+  - `checks` and the generated tests execute repository code (tests, linters, build scripts). In Docker they
     run in the separate `qgate-runner` container: no secrets, no access to qgate's database, config, review
     files or your repositories (only a per-commit snapshot; each test scenario gets its own), read-only
     toolchains, and no login token for the dashboard (it can reach the published port via `host.docker.internal`
     on Docker Desktop/colima, but every route needs the login cookie; `QGATE_RUNNER_NETWORK=none` makes it fully
     offline).
     Natively (`qgate review` without `QGATE_RUNNER_SOCKET`) they run as your user. Only watch repositories you
-    trust, or turn off "Run the [[checks]] commands" in the Watcher section of the Settings page.
+    trust, or turn off `watch.run_repo_checks` on the Settings page.
 - **Container hardening (docker-compose.yml):** non-root user, read-only root filesystem (`/tmp` is a tmpfs),
   all capabilities dropped, `no-new-privileges`, repositories mounted read-only, dashboard bound to localhost.
   The only writable host folder is `REVIEWS_PATH` (`/reviews`, review files).

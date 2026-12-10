@@ -1,6 +1,7 @@
 pub mod config_file;
 pub mod fallback_store;
 pub mod file_store;
+pub mod key_ring;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub mod keyring_store;
 pub mod paths;
@@ -8,17 +9,16 @@ pub mod seed_file;
 pub mod sqlite_store;
 pub mod templates;
 
-pub use config_file::{
-    CONFIG_FILE_NAME, ConfigError, load_config, load_server_config, parse_config, write_server_template, write_template,
-};
+pub use config_file::{ConfigError, load_server_config, write_server_template};
 pub use fallback_store::FallbackStore;
 pub use file_store::FileStore;
+pub use key_ring::SqliteKeyRing;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use keyring_store::KeyringStore;
 pub use paths::{AppPaths, AppPathsError};
 pub use seed_file::{SEED_ORIGIN, TomlSeedSource, process_env};
 pub use sqlite_store::SqliteServerConfigStore;
-pub use templates::{CONFIG_TEMPLATE, SERVER_CONFIG_TEMPLATE};
+pub use templates::SERVER_CONFIG_TEMPLATE;
 
 use crate::settings::application::credentials::{self, CredentialError, CredentialStore};
 use crate::settings::domain::credentials::{CredentialName, Secret};

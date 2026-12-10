@@ -5,7 +5,7 @@ use serde::Serialize;
 use super::agent_results::{AgentReport, TicketContext};
 use super::checks::CheckResult;
 use super::finding::Finding;
-use super::gate::GateDecision;
+use super::gate::{GateDecision, GateStamp};
 use super::requirements::RequirementsReport;
 use super::unverifiable::Unverifiable;
 use super::verification::RejectedFinding;
@@ -57,6 +57,12 @@ pub struct SkippedFile {
     pub reason: SkipReason,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SettingsStamp {
+    pub version: i64,
+    pub gate: GateStamp,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ReviewReport {
     pub files_reviewed: Vec<String>,
@@ -75,6 +81,8 @@ pub struct ReviewReport {
     pub notes: Vec<String>,
     #[serde(default)]
     pub unverifiable: Vec<Unverifiable>,
+    #[serde(default)]
+    pub settings: Option<SettingsStamp>,
 }
 
 impl ReviewReport {
@@ -122,6 +130,7 @@ mod tests {
             audited: false,
             notes: vec![],
             unverifiable: vec![],
+            settings: None,
         };
         assert!(!report.is_incomplete());
         report.skipped.push(SkippedFile { path: "b".into(), reason: SkipReason::ReviewFailed("x".into()) });

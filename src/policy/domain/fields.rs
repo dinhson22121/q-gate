@@ -11,6 +11,7 @@ pub enum Sensitivity {
     RepoChecks,
     Webhook,
     GateLoosening,
+    CheckCommands,
 }
 
 impl Sensitivity {
@@ -20,7 +21,10 @@ impl Sensitivity {
             Self::McpCommand => "changes the program qgate runs with your Jira credentials",
             Self::RepoChecks => "changes whether qgate runs commands from repository files",
             Self::Webhook => "changes where review results are posted",
-            Self::GateLoosening => "loosens the gate: fewer problems will block a commit",
+            Self::GateLoosening => {
+                "loosens the gate or review coverage: fewer problems will be examined or block a commit"
+            }
+            Self::CheckCommands => "changes the commands qgate runs in its sandbox on every reviewed repository",
         }
     }
 }
@@ -35,6 +39,25 @@ pub enum FieldAccess {
 
 const SETTABLE_FIELDS: &[(&str, Option<Sensitivity>)] = &[
     ("llm.audit_findings", None),
+    ("llm.model", None),
+    ("llm.effort", None),
+    ("llm.concurrency", None),
+    ("gate.fail_on", None),
+    ("gate.categories", None),
+    ("gate.min_confidence", None),
+    ("gate.fail_on_unmet_criteria", None),
+    ("gate.fail_on_incomplete", None),
+    ("gate.require_reproduce_for_critical", None),
+    ("gate.unverifiable", None),
+    ("report.min_severity", None),
+    ("report.min_confidence", None),
+    ("review.ignore", None),
+    ("review.guidelines", None),
+    ("review.guideline_files", None),
+    ("review.max_file_kb", None),
+    ("checks", Some(Sensitivity::CheckCommands)),
+    ("watch.enabled", None),
+    ("watch.review_on_push", None),
     ("agents.enabled", None),
     ("agents.model", None),
     ("agents.effort", None),
@@ -68,6 +91,8 @@ const SETTABLE_FIELDS: &[(&str, Option<Sensitivity>)] = &[
 const ADMIN_ONLY_FIELDS: &[&str] =
     &["llm.claude_bin", "llm.timeout_secs", "jira.base_url", "figma.api_base_url", "figma.mcp_url"];
 
+pub const GATE_PREFIX: &str = "gate.";
+pub const CHECKS_FIELD: &str = "checks";
 pub const RUN_REPO_CHECKS_FIELD: &str = "watch.run_repo_checks";
 pub const ADMIN_ONLY_REASON: &str =
     "admin-only: set via environment (qgate.env) and restart qgate; it cannot be changed over HTTP";
@@ -130,6 +155,7 @@ mod tests {
             Sensitivity::RepoChecks,
             Sensitivity::Webhook,
             Sensitivity::GateLoosening,
+            Sensitivity::CheckCommands,
         ] {
             assert!(!s.warning().is_empty());
         }

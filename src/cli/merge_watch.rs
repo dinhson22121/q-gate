@@ -4,6 +4,7 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 
 use super::pipeline::AppContext;
+use super::runtime::{LiveRepoSource, WatchRuntime};
 use crate::eval::application::{
     AddLocalCase, AutoImportConfig, AutoImportMerged, AutoImportSettings, MergeWatchedRepo, MergeWatchedRepos,
     WatchMerges,
@@ -24,7 +25,7 @@ pub struct MergeWatchDeps {
     pub eval_store: Arc<SqliteEvalStore>,
 }
 
-pub fn merge_watcher<S: RepoSource>(context: Arc<AppContext>, repos: S, deps: MergeWatchDeps) -> WatchMerges {
+pub fn merge_watcher(context: Arc<AppContext>, runtime: Arc<WatchRuntime>, deps: MergeWatchDeps) -> WatchMerges {
     let clock = Arc::new(chrono::Utc::now);
     let importer = AutoImportMerged::new(
         Arc::new(HistoryMergeCandidates::new(deps.history, deps.feedback)),
@@ -35,25 +36,25 @@ pub fn merge_watcher<S: RepoSource>(context: Arc<AppContext>, repos: S, deps: Me
     );
     WatchMerges::new(
         importer,
-        Arc::new(RegisteredMergeRepos { repos, context: context.clone() }),
+        Arc::new(RegisteredMergeRepos { repos: LiveRepoSource(runtime.clone()), runtime }),
         Arc::new(ServerAutoImportConfig { context }),
         MERGE_POLL_INTERVAL,
     )
 }
 
-struct RegisteredMergeRepos<S> {
-    repos: S,
-    context: Arc<AppContext>,
+struct RegisteredMergeRepos {
+    repos: LiveRepoSource,
+    runtime: Arc<WatchRuntime>,
 }
 
-impl<S: RepoSource> MergeWatchedRepos for RegisteredMergeRepos<S> {
+impl MergeWatchedRepos for RegisteredMergeRepos {
     fn list<'a>(&'a self) -> BoxFuture<'a, Vec<MergeWatchedRepo>> {
         Box::pin(async move {
             let Ok(repos) = self.repos.list().await else { return Vec::new() };
-            let watch = self.context.server().watch;
+            let watch = self.runtime.watch();
             let mut watched = Vec::new();
             for repo in repos {
-                for base_ref in watched_base_refs(&repo.path, &watch.remote, &watch.base_branch).await {
+                for base_ref in watched_base_refs(&watch.remote, &watch.base_branch) {
                     watched.push(MergeWatchedRepo { path: repo.path.clone(), remote: watch.remote.clone(), base_ref });
                 }
             }

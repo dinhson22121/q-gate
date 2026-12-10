@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use tokio::sync::Semaphore;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::{MissedTickBehavior, interval, timeout};
 
@@ -44,6 +44,27 @@ impl Default for WatchConfig {
     }
 }
 
+#[derive(Clone)]
+pub struct LiveWatchConfig {
+    current: Arc<Mutex<WatchConfig>>,
+    changed: Arc<Notify>,
+}
+
+impl LiveWatchConfig {
+    pub fn new(config: WatchConfig) -> Self {
+        Self { current: Arc::new(Mutex::new(config)), changed: Arc::new(Notify::new()) }
+    }
+
+    pub fn snapshot(&self) -> WatchConfig {
+        self.current.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    pub fn reinit(&self, config: WatchConfig) {
+        *self.current.lock().unwrap_or_else(PoisonError::into_inner) = config;
+        self.changed.notify_one();
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct WatchReport {
     pub reviews_completed: usize,
@@ -55,7 +76,7 @@ pub struct WatchCommits<I, C, N, S> {
     reviewer: Arc<C>,
     notifier: Arc<N>,
     source: S,
-    config: WatchConfig,
+    live: LiveWatchConfig,
 }
 
 type Slots = Mutex<HashMap<RefId, Option<CommitEvent>>>;
@@ -65,6 +86,7 @@ struct Shared<C, N> {
     notifier: Arc<N>,
     slots: Slots,
     permits: Semaphore,
+    capacity: AtomicUsize,
     stopping: AtomicBool,
     completed: AtomicUsize,
 }
@@ -92,16 +114,28 @@ where
             reviewer: Arc::new(reviewer),
             notifier: Arc::new(notifier),
             source,
-            config,
+            live: LiveWatchConfig::new(config),
         }
     }
 
+    pub fn with_live(mut self, live: LiveWatchConfig) -> Self {
+        self.live = live;
+        self
+    }
+
+    pub fn live_config(&self) -> LiveWatchConfig {
+        self.live.clone()
+    }
+
     pub async fn run(&self, shutdown: impl Future<Output = ()>) -> WatchReport {
+        let config = self.live.snapshot();
+        let capacity = config.max_concurrent_reviews.max(1);
         let shared = Arc::new(Shared {
             reviewer: Arc::clone(&self.reviewer),
             notifier: Arc::clone(&self.notifier),
             slots: Mutex::new(HashMap::new()),
-            permits: Semaphore::new(self.config.max_concurrent_reviews.max(1)),
+            permits: Semaphore::new(capacity),
+            capacity: AtomicUsize::new(capacity),
             stopping: AtomicBool::new(false),
             completed: AtomicUsize::new(0),
         });
@@ -110,19 +144,23 @@ where
             repos: Vec::new(),
             baseline: HashMap::new(),
             observed_repos: HashSet::new(),
-            recent: RecentCommits::new(self.config.dedup_capacity),
+            recent: RecentCommits::new(config.dedup_capacity),
             last_errors: HashMap::new(),
         };
-        let mut ticker = interval(self.config.poll_interval);
-        ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut ticker = poll_ticker(config.poll_interval);
         tokio::pin!(shutdown);
 
         loop {
             tokio::select! {
                 biased;
                 () = &mut shutdown => break,
+                () = self.live.changed.notified() => {
+                    ticker = poll_ticker(self.live.snapshot().poll_interval);
+                    continue;
+                }
                 _ = ticker.tick() => {}
             }
+            rebalance(&shared, self.live.snapshot().max_concurrent_reviews);
             let events = tokio::select! {
                 biased;
                 () = &mut shutdown => break,
@@ -134,10 +172,11 @@ where
             while tasks.try_join_next().is_some() {}
         }
 
-        drain(&shared, tasks, self.config.shutdown_grace).await
+        drain(&shared, tasks, self.live.snapshot().shutdown_grace).await
     }
 
     async fn poll_once(&self, state: &mut PollState) -> Vec<CommitEvent> {
+        let config = self.live.snapshot();
         match self.source.list().await {
             Ok(repos) => {
                 clear_error(state, "registry");
@@ -153,7 +192,7 @@ where
         let mut listed: Vec<PathBuf> = Vec::new();
         for repo in state.repos.clone() {
             let subject = repo.path.display().to_string();
-            match self.inspector.remote_refs(&repo.path, &self.config.remote).await {
+            match self.inspector.remote_refs(&repo.path, &config.remote).await {
                 Ok(refs) => {
                     clear_error(state, &subject);
                     for (branch, sha) in &refs {
@@ -186,7 +225,7 @@ where
             }
             let Some(repo) = by_path.get(&id.0).cloned() else { continue };
             let Some(refs) = repo_refs.get(&id.0) else { continue };
-            match self.examine_push(state, repo, &id.1, &sha, refs).await {
+            match self.examine_push(state, &config, repo, &id.1, &sha, refs).await {
                 Move::Review(event) => events.push(event),
                 Move::Skip => {}
                 Move::Retry => match old {
@@ -204,19 +243,10 @@ where
         events
     }
 
-    async fn repo_override(
-        &self,
-        repo: &WatchedRepo,
-        default_base: Option<&str>,
-        refs: &[(String, String)],
-    ) -> Option<String> {
-        let trusted_tip = refs.iter().find(|(b, _)| Some(b.as_str()) == default_base).map(|(_, sha)| sha)?;
-        self.inspector.repo_base_branch(&repo.path, trusted_tip).await
-    }
-
     async fn examine_push(
         &self,
         state: &mut PollState,
+        config: &WatchConfig,
         repo: WatchedRepo,
         branch: &str,
         sha: &str,
@@ -227,21 +257,13 @@ where
         }
         let label = format!("{} {branch}", repo.path.display());
         let branch_names: Vec<String> = refs.iter().map(|(b, _)| b.clone()).collect();
-        let default_base = resolve_base_branch(&branch_names, &self.config.base_branch);
-        if default_base.as_deref() == Some(branch) {
-            state.recent.insert(repo.path, branch.to_owned(), sha.to_owned());
-            return Move::Skip;
-        }
-        let base_branch = match self.repo_override(&repo, default_base.as_deref(), refs).await {
-            Some(own) => Some(own),
-            None => default_base,
-        };
+        let base_branch = resolve_base_branch(&branch_names, &config.base_branch);
         if base_branch.as_deref() == Some(branch) {
             state.recent.insert(repo.path, branch.to_owned(), sha.to_owned());
             return Move::Skip;
         }
 
-        let full_ref = format!("refs/remotes/{}/{branch}", self.config.remote);
+        let full_ref = format!("refs/remotes/{}/{branch}", config.remote);
         let reflog_subject = format!("{label} (reflog)");
         let entry = match self.inspector.ref_reflog(&repo.path, &full_ref).await {
             Ok(entry) => {
@@ -254,7 +276,7 @@ where
             }
         };
         let mut notes = Vec::new();
-        match classify_ref_move(entry.as_ref(), unix_now(), self.config.max_commit_age) {
+        match classify_ref_move(entry.as_ref(), unix_now(), config.max_commit_age) {
             RefMove::NoReflog => notes.push(NO_REFLOG_NOTE.to_owned()),
             mv if mv.is_push() => {}
             mv => {
@@ -303,6 +325,24 @@ enum Move {
     Review(CommitEvent),
     Skip,
     Retry,
+}
+
+fn poll_ticker(period: Duration) -> tokio::time::Interval {
+    let mut ticker = interval(period);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    ticker
+}
+
+fn rebalance<C, N>(shared: &Shared<C, N>, wanted: usize) {
+    let wanted = wanted.max(1);
+    let current = shared.capacity.load(Ordering::SeqCst);
+    if wanted > current {
+        shared.permits.add_permits(wanted - current);
+        shared.capacity.store(wanted, Ordering::SeqCst);
+    } else if wanted < current {
+        let removed = shared.permits.forget_permits(current - wanted);
+        shared.capacity.store(current - removed, Ordering::SeqCst);
+    }
 }
 
 fn unix_now() -> i64 {

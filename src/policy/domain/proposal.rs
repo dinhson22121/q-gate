@@ -2,10 +2,12 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::fields::{ADMIN_ONLY_REASON, FieldAccess, RUN_REPO_CHECKS_FIELD, Sensitivity, WEBHOOK_FIELD, classify};
-use super::gate::{GateField, gate_value, loosens_gate, loosens_setting, with_gate_value};
+use super::fields::{
+    ADMIN_ONLY_REASON, CHECKS_FIELD, FieldAccess, GATE_PREFIX, RUN_REPO_CHECKS_FIELD, Sensitivity, WEBHOOK_FIELD,
+    classify,
+};
+use super::gate::loosens_setting;
 use super::json::{get, same_kind};
-use crate::review::application::GatePolicy;
 
 pub const MAX_DESCRIPTION_CHARS: usize = 8_000;
 pub const MAX_ITEMS: usize = 20;
@@ -106,24 +108,6 @@ pub struct RuleChange {
     pub reason: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GateChange {
-    pub field: GateField,
-    pub old: Value,
-    pub new: Value,
-    pub reason: String,
-    pub loosening: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CheckSuggestion {
-    pub name: String,
-    pub command: Vec<String>,
-    pub required: bool,
-    pub timeout_secs: u64,
-    pub reason: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RejectedItem {
     pub kind: String,
@@ -142,15 +126,13 @@ pub struct ProposalContent {
     pub summary: String,
     pub settings: Vec<SettingChange>,
     pub rules: Vec<RuleChange>,
-    pub gate: Vec<GateChange>,
-    pub checks: Vec<CheckSuggestion>,
     pub rejected: Vec<RejectedItem>,
     pub unsupported: Vec<String>,
 }
 
 impl ProposalContent {
     pub fn is_empty(&self) -> bool {
-        self.settings.is_empty() && self.rules.is_empty() && self.gate.is_empty() && self.checks.is_empty()
+        self.settings.is_empty() && self.rules.is_empty()
     }
 }
 
@@ -160,8 +142,6 @@ pub struct ProposalContext<'a> {
     pub restart_required: &'a [String],
     pub repo: Option<&'a str>,
     pub rules: &'a [ExistingRule],
-    pub repo_gate: Option<&'a GatePolicy>,
-    pub existing_checks: &'a [String],
 }
 
 pub(crate) fn clip(text: &str, max: usize) -> String {
@@ -178,36 +158,57 @@ fn parse_json(raw: &str) -> Result<Value, String> {
 
 pub fn validate_draft(draft: &ProposalDraft, ctx: &ProposalContext<'_>) -> ProposalContent {
     let mut rejected = Vec::new();
-    let settings = validate_settings(&draft.settings_changes, ctx, &mut rejected);
-    let (rules, gate, checks) = match ctx.repo {
-        Some(_) => (
-            validate_rules(&draft.rule_changes, ctx.rules, &mut rejected),
-            validate_gate(&draft.gate_changes, ctx.repo_gate.cloned().unwrap_or_default(), &mut rejected),
-            validate_checks(&draft.check_suggestions, ctx.existing_checks, &mut rejected),
-        ),
+    too_many("gate", draft.gate_changes.len(), &mut rejected);
+    let gate_drafts: Vec<DraftSetting> = draft
+        .gate_changes
+        .iter()
+        .take(MAX_ITEMS)
+        .map(|g| DraftSetting {
+            path: format!("{GATE_PREFIX}{}", g.field.trim()),
+            value_json: g.value_json.clone(),
+            reason: g.reason.clone(),
+        })
+        .collect();
+    let mut settings = validate_settings(&draft.settings_changes, ctx, &mut rejected);
+    settings.extend(validate_gate_settings(&gate_drafts, ctx, &settings, &mut rejected));
+    settings.extend(validate_checks(&draft.check_suggestions, ctx, &mut rejected));
+    let rules = match ctx.repo {
+        Some(_) => validate_rules(&draft.rule_changes, ctx.rules, &mut rejected),
         None => {
-            let need_repo = "pick a repository to change its rules, gate or checks";
             for rule in &draft.rule_changes {
-                rejected.push(RejectedItem::new("rule", &rule.title, need_repo));
+                rejected.push(RejectedItem::new("rule", &rule.title, "pick a repository to change its rules"));
             }
-            for gate in &draft.gate_changes {
-                rejected.push(RejectedItem::new("gate", &gate.field, need_repo));
-            }
-            for check in &draft.check_suggestions {
-                rejected.push(RejectedItem::new("check", &check.name, need_repo));
-            }
-            (Vec::new(), Vec::new(), Vec::new())
+            Vec::new()
         }
     };
     ProposalContent {
         summary: clip(&draft.summary, MAX_TEXT_CHARS),
         settings,
         rules,
-        gate,
-        checks,
         rejected,
         unsupported: draft.unsupported.iter().take(MAX_ITEMS).map(|u| clip(u, MAX_TEXT_CHARS)).collect(),
     }
+}
+
+fn validate_gate_settings(
+    drafts: &[DraftSetting],
+    ctx: &ProposalContext<'_>,
+    accepted: &[SettingChange],
+    rejected: &mut Vec<RejectedItem>,
+) -> Vec<SettingChange> {
+    let mut out: Vec<SettingChange> = Vec::new();
+    for draft in drafts {
+        let known = matches!(classify(&draft.path), FieldAccess::Settable(_));
+        let all: Vec<SettingChange> = accepted.iter().chain(out.iter()).cloned().collect();
+        let result =
+            if known { validate_setting(&draft.path, draft, ctx, &all) } else { Err("unknown gate field".to_string()) };
+        match result {
+            Ok(Some(change)) => out.push(change),
+            Ok(None) => {}
+            Err(reason) => rejected.push(RejectedItem::new("gate", &draft.path, reason)),
+        }
+    }
+    out
 }
 
 fn too_many(kind: &str, count: usize, rejected: &mut Vec<RejectedItem>) {
@@ -340,45 +341,26 @@ fn validate_rule(draft: &DraftRule, existing: &[ExistingRule], accepted: &[RuleC
     })
 }
 
-fn validate_gate(drafts: &[DraftGate], current: GatePolicy, rejected: &mut Vec<RejectedItem>) -> Vec<GateChange> {
-    too_many("gate", drafts.len(), rejected);
-    let mut out: Vec<GateChange> = Vec::new();
-    for draft in drafts.iter().take(MAX_ITEMS) {
-        let result =
-            GateField::parse(draft.field.trim()).ok_or_else(|| "unknown [gate] field".to_string()).and_then(|field| {
-                if out.iter().any(|c| c.field == field) {
-                    return Err("changed twice in one proposal".into());
-                }
-                let value = parse_json(&draft.value_json)?;
-                let next = with_gate_value(&current, field, &value)?;
-                Ok((field, next))
-            });
-        match result {
-            Ok((field, next)) => {
-                let (old, new) = (gate_value(&current, field), gate_value(&next, field));
-                if old != new {
-                    let loosening = loosens_gate(field, &current, &next);
-                    out.push(GateChange { field, old, new, reason: clip(&draft.reason, MAX_TEXT_CHARS), loosening });
-                }
-            }
-            Err(reason) => rejected.push(RejectedItem::new("gate", &draft.field, reason)),
-        }
-    }
-    out
+fn existing_checks(settings: &Value) -> Vec<Value> {
+    get(settings, CHECKS_FIELD).and_then(Value::as_array).cloned().unwrap_or_default()
 }
 
 fn validate_checks(
     drafts: &[DraftCheck],
-    existing: &[String],
+    ctx: &ProposalContext<'_>,
     rejected: &mut Vec<RejectedItem>,
-) -> Vec<CheckSuggestion> {
+) -> Option<SettingChange> {
     too_many("check", drafts.len(), rejected);
-    let mut out: Vec<CheckSuggestion> = Vec::new();
+    let current = existing_checks(ctx.settings);
+    let mut names: Vec<String> =
+        current.iter().filter_map(|c| c.get("name").and_then(Value::as_str)).map(String::from).collect();
+    let mut next = current.clone();
+    let mut reasons = Vec::new();
     for draft in drafts.iter().take(MAX_ITEMS) {
         let name = draft.name.trim();
         let reason = if name.is_empty() {
             Some("a check needs a name".to_string())
-        } else if existing.iter().chain(out.iter().map(|c| &c.name)).any(|n| n == name) {
+        } else if names.iter().any(|n| n == name) {
             Some("a check with this name already exists".into())
         } else if draft.command.first().is_none_or(|program| program.trim().is_empty()) {
             Some("a check needs a command (program and arguments, no shell)".into())
@@ -389,16 +371,30 @@ fn validate_checks(
         };
         match reason {
             Some(reason) => rejected.push(RejectedItem::new("check", name, reason)),
-            None => out.push(CheckSuggestion {
-                name: name.to_string(),
-                command: draft.command.clone(),
-                required: draft.required,
-                timeout_secs: draft.timeout_secs,
-                reason: clip(&draft.reason, MAX_TEXT_CHARS),
-            }),
+            None => {
+                names.push(name.to_string());
+                next.push(serde_json::json!({
+                    "name": name,
+                    "command": draft.command,
+                    "required": draft.required,
+                    "timeout_secs": draft.timeout_secs,
+                    "when_files": [],
+                }));
+                reasons.push(clip(&draft.reason, MAX_TEXT_CHARS));
+            }
         }
     }
-    out
+    if next.len() == current.len() || ctx.locked.iter().any(|l| l == CHECKS_FIELD) {
+        return None;
+    }
+    Some(SettingChange {
+        path: CHECKS_FIELD.into(),
+        old: Value::Array(current),
+        new: Value::Array(next),
+        reason: reasons.into_iter().filter(|r| !r.is_empty()).collect::<Vec<_>>().join("; "),
+        sensitivity: vec![Sensitivity::CheckCommands],
+        restart_required: false,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

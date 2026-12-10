@@ -25,7 +25,6 @@ use crate::feedback::infrastructure::SqliteFeedbackStore;
 use crate::review::application::ReviewPreflight;
 use crate::review::infrastructure::claude_preflight::ClaudePreflight;
 use crate::settings::application::Config;
-use crate::settings::infrastructure::parse_config;
 use render::{render_list, render_local_cases, render_run};
 use runner::CliReviewRunner;
 
@@ -87,14 +86,8 @@ fn resolve_cases_dir(explicit: Option<PathBuf>) -> PathBuf {
     explicit.unwrap_or_else(|| default_cases_dir(Path::new(DEFAULT_CASES_DIR).is_dir()))
 }
 
-fn resolve_config(args: &EvalRunArgs) -> Result<Config> {
-    let mut config = match &args.config {
-        Some(path) => {
-            let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
-            parse_config(&text, &path.display().to_string())?
-        }
-        None => Config::default(),
-    };
+fn resolve_config(context: &AppContext, args: &EvalRunArgs) -> Result<Config> {
+    let mut config = context.effective()?.review;
     if let Some(model) = &args.model {
         config.llm.model.clone_from(model);
     }
@@ -105,7 +98,7 @@ fn resolve_config(args: &EvalRunArgs) -> Result<Config> {
 }
 
 async fn run(context: Arc<AppContext>, args: EvalRunArgs) -> Result<ExitCode> {
-    let config = resolve_config(&args)?;
+    let config = resolve_config(&context, &args)?;
     let store = open_store(&context)?;
     let comparer = CompareToBaseline::new(store.clone());
     let baseline = args.baseline.map(|reference| comparer.resolve(reference)).transpose()?;

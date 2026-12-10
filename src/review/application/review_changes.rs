@@ -326,6 +326,7 @@ where
             audited: audit.performed,
             notes,
             unverifiable,
+            settings: None,
         })
     }
 
@@ -360,6 +361,7 @@ where
             audited: false,
             notes: Vec::new(),
             unverifiable,
+            settings: None,
         }
     }
 

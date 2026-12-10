@@ -7,7 +7,7 @@ pub(crate) mod fakes;
 mod tests;
 
 pub use ports::{
-    FindingContext, GatePolicySource, PolicyError, PolicyModel, PolicyPrompt, ProposalStore, RepoGate, RuleWrite,
+    FindingContext, GatePolicySource, PolicyError, PolicyModel, PolicyPrompt, ProposalStore, RuleWrite,
     RulebookGateway, RunHistory, SettingsApplied, SettingsGateway, SettingsSnapshot,
 };
 pub use service::{

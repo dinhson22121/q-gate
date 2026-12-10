@@ -12,6 +12,7 @@ mod policy;
 mod render;
 #[cfg(unix)]
 mod runner;
+mod runtime;
 mod serve;
 mod tickets;
 
@@ -26,9 +27,22 @@ pub const EXIT_OK: u8 = 0;
 pub const EXIT_GATE_FAILED: u8 = 1;
 pub const EXIT_ERROR: u8 = 2;
 
+const INIT_REMOVED: &str = "qgate init was removed: settings now live in the dashboard (Settings → Export/Import)";
+const EVAL_CONFIG_REMOVED: &str =
+    "qgate eval --config was removed: settings now live in the dashboard (Settings → Export/Import)";
+
+pub(crate) fn removed_notice(command: &Command) -> Option<&'static str> {
+    match command {
+        Command::Init(_) => Some(INIT_REMOVED),
+        Command::Eval(args) if args.action.is_none() && args.run.config.is_some() => Some(EVAL_CONFIG_REMOVED),
+        _ => None,
+    }
+}
+
 pub async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
-    if let Command::Init { repo } = &cli.command {
-        return commands::init(repo).await;
+    if let Some(notice) = removed_notice(&cli.command) {
+        eprintln!("{notice}");
+        return Ok(ExitCode::from(EXIT_ERROR));
     }
     if let Command::Runner(args) = &cli.command {
         #[cfg(unix)]
@@ -46,6 +60,33 @@ pub async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::LoginUrl => login::print_login_url(&context),
         Command::Ticket { key } => commands::fetch_ticket(context, key).await,
         Command::Eval(args) => Ok(eval::eval(context, args).await),
-        Command::Init { .. } | Command::Runner(_) => unreachable!("handled above"),
+        Command::Init(_) | Command::Runner(_) => unreachable!("handled above"),
+    }
+}
+
+#[cfg(test)]
+mod removed_tests {
+    use clap::Parser;
+
+    use super::*;
+
+    fn notice(args: &[&str]) -> Option<&'static str> {
+        let cli = Cli::try_parse_from(std::iter::once("qgate").chain(args.iter().copied())).unwrap();
+        removed_notice(&cli.command)
+    }
+
+    #[test]
+    fn removed_commands_parse_and_explain_where_settings_went() {
+        assert_eq!(notice(&["init"]), Some(INIT_REMOVED));
+        assert_eq!(notice(&["init", "--repo", "."]), Some(INIT_REMOVED));
+        assert_eq!(notice(&["eval", "--config", "x.toml"]), Some(EVAL_CONFIG_REMOVED));
+        assert!(INIT_REMOVED.contains("Settings → Export/Import"));
+    }
+
+    #[test]
+    fn live_commands_are_not_reported_as_removed() {
+        assert_eq!(notice(&["doctor"]), None);
+        assert_eq!(notice(&["eval", "--runs", "2"]), None);
+        assert_eq!(notice(&["eval", "list"]), None);
     }
 }

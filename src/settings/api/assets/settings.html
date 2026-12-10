@@ -65,6 +65,7 @@
   --banner-info-bg: rgba(89,166,255,.1); --banner-bad-bg: rgba(253,152,145,.12); --banner-warn-bg: rgba(245,205,71,.1);
 }
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body { margin: 0; font: 300 15px/1.6 var(--sans); background: var(--main); color: rgb(var(--ink)); overflow-wrap: anywhere; }
 a { color: var(--primary-dark); text-decoration: none; }
 a:hover { text-decoration: underline; }
@@ -124,6 +125,7 @@ pre.quote { font-family: var(--mono); font-size: 12.5px; background: var(--main)
 .banner.bad { background: var(--banner-bad-bg); color: var(--error); font-weight: 500; }
 .banner.ok { background: var(--ok-bg); color: var(--ok-fg); font-weight: 500; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .banner.warn { background: var(--banner-warn-bg); color: var(--warn-fg); font-weight: 500; }
+#change-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
 nav.toc { display: flex; flex-wrap: wrap; gap: 8px; font-size: 13px; margin-top: 14px; }
 nav.toc .nav-link { font-size: 13px; padding: 6px 12px; background: var(--main); border: 0; border-radius: 12px; }
 nav.toc .nav-link:hover { background: var(--selected); color: var(--primary-dark); }
@@ -132,6 +134,7 @@ main { padding-bottom: 96px; margin: 0 auto; width: 100%; }
 section.panel { scroll-margin-top: 12px; }
 input[type="text"], input[type="number"], input[type="password"], select, textarea { width: 100%; max-width: 100%; }
 input[type="checkbox"] { width: auto; padding: 0; accent-color: var(--primary-dark); }
+input[type="file"] { padding: 6px 0; border: 0; background: none; }
 textarea { font-family: var(--mono); font-size: 12.5px; min-height: 64px; }
 input:disabled, select:disabled, textarea:disabled { background: var(--main); color: var(--muted); }
 h3.sub { font-size: 14px; font-weight: 700; margin: 18px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -162,6 +165,8 @@ fieldset > legend { font-size: 12px; color: var(--muted); font-weight: 600; padd
 .banner code, .card code { font-family: var(--mono); font-size: 12.5px; }
 .card { background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
 .card ul { margin: 4px 0; padding-left: 20px; }
+.check-list { display: flex; flex-direction: column; gap: 12px; }
+.check-row { display: flex; flex-direction: column; gap: 4px; }
 .secret { background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 0; display: flex; flex-direction: column; gap: 6px; }
 .secret-head { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
 .secret-head label { margin: 0; }
@@ -170,6 +175,11 @@ table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; }
 td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: grid; place-items: center; padding: 16px; z-index: 20; }
+.modal { background: var(--sub); border-radius: 16px; box-shadow: var(--shadow-lg); padding: 20px 22px; max-width: 520px; width: 100%; display: flex; flex-direction: column; gap: 12px; }
+.modal h2 { font-size: 16px; font-weight: 700; margin: 0; }
+.modal ul { margin: 0; padding-left: 20px; }
+.modal-actions { justify-content: flex-end; }
 .savebar { position: fixed; left: 12px; right: 12px; bottom: 12px; background: var(--sub); border: 0; border-radius: 16px; box-shadow: var(--shadow-lg); padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: flex-end; z-index: 10; transition: transform .25s ease, opacity .25s ease; }
 .savebar.qg-hidden { transform: translateY(160%); opacity: 0; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .page-head, .savebar { transition: none; } }
@@ -200,21 +210,22 @@ p { margin: 4px 0; }
 </aside>
 <div class="content">
 <header class="page-head">
-  <h1>Settings</h1><p class="sub">Configure review behaviour, triggers and integrations.</p>
+  <h1>Settings</h1><p class="sub">These settings apply to every repository qgate reviews. They live in the qgate database, not in your repositories.</p>
   <nav class="toc" aria-label="Sections" id="toc"></nav>
 </header>
 <main id="main">
-  <p class="banner info">Server settings are stored in qgate's database; changes are saved as a new version (see History).
-    Per-repository settings (model, gate policy, checks, Jira overrides) live in each repository's <span class="mono">.qgate.toml</span>,
-    which is mounted read-only and cannot be edited here.</p>
+  <p class="banner info">Saving stores a new version (see History). Fields set by an environment variable or marked admin-only are read-only here.</p>
+  <div id="change-banner" class="banner info" role="status" hidden></div>
   <div id="error" class="banner bad" role="alert" hidden></div>
   <div id="jira-connected" class="banner ok" role="status" hidden></div>
   <div id="restart" class="banner warn" role="status" hidden></div>
   <div id="sections"><p class="empty">Loading settings…</p></div>
+  <div id="extra" style="display: grid; gap: 16px"></div>
 </main>
 <div class="savebar">
   <span class="status" id="save-status" aria-live="polite"></span>
   <button type="button" id="reload">Discard changes</button>
+  <button type="button" id="save-restart">Save &amp; restart</button>
   <button type="button" class="primary" id="save">Save settings</button>
 </div>
 </div>
@@ -239,11 +250,25 @@ p { margin: 4px 0; }
   const TOKEN = document.querySelector('meta[name="qgate-token"]').content;
   const RELOAD_HINT = "qgate restarted or the page is stale: reload the page (your unsaved edits will be lost).";
   const HEADERS = { "Content-Type": "application/json", "X-Qgate-Request": "settings", "X-Qgate-Token": TOKEN, Accept: "application/json" };
+  const READ_HEADERS = { "X-Qgate-Token": TOKEN, Accept: "application/json" };
   const EFFORTS = ["low", "medium", "high", "xhigh", "max"].map((v) => [v, v]);
   const MODELS = [["claude-opus-5-5", "Opus 5.5"], ["claude-sonnet-5-5", "Sonnet 5.5"], ["claude-haiku-5-5", "Haiku 5.5"], ["claude-fable-5-2", "Fable 5.2"]];
   const ACTIONS = [["warn", "Warn (show on dashboard, gate unaffected)"], ["block", "Block (fail the gate)"]];
+  const SEVERITIES = [["info", "Info"], ["minor", "Minor"], ["major", "Major"], ["critical", "Critical"]];
+  const CONFIDENCE = [["low", "Low"], ["medium", "Medium"], ["high", "High"]];
+  const UNVERIFIABLE = [["strict", "Strict: an unverifiable finding blocks the gate"], ["advisory", "Advisory: never blocks"]];
+  const GATE_CATEGORIES = ["security", "correctness", "concurrency", "data_loss", "performance", "error_handling", "maintainability", "testing", "architecture"]
+    .map((v) => ({ value: v, label: v.replace(/_/g, " ") }));
   const SOURCE_LABEL = { env: "environment variable", env_file: "secret file", store: "credential store", missing: "" };
-  const state = { view: null, chips: {} };
+  const KIND_LABEL = { import: "Import", restart: "Restart" };
+  const JOB_TONE = { pending: "info", applying: "info", succeeded: "ok", failed: "bad", cancelled: "warn" };
+  const TERMINAL = ["succeeded", "failed", "cancelled"];
+  const EXTRA_NAV = [["history", "History"], ["changes", "Change activity"], ["keys", "Trusted keys"], ["transfer", "Export & import"]];
+  const CHANGE_POLL_MS = 2000;
+  const REVOKE_DELAY_MS = 1000;
+  const MS_PER_SECOND = 1000;
+  const JSON_INDENT = 2;
+  const state = { view: null, history: [], chips: {}, status: null, polled: false, dismissed: new Set(), importDraft: null };
   const $ = (id) => document.getElementById(id);
 
   function el(tag, attrs, ...children) {
@@ -272,6 +297,18 @@ p { margin: 4px 0; }
     const last = keys.pop();
     keys.reduce((o, k) => o[k], obj)[last] = value;
   }
+  const lines = (text) => text.split("\n").map((s) => s.trim()).filter(Boolean);
+  const showValue = (value) => (typeof value === "string" ? value : JSON.stringify(value));
+  function when(value) {
+    if (value === null || value === undefined || value === "") return "unknown";
+    const date = typeof value === "number" ? new Date(value * MS_PER_SECOND) : new Date(value);
+    return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
+  }
+  function dateStamp() {
+    const d = new Date();
+    const part = (n) => String(n).padStart(2, "0");
+    return "" + d.getFullYear() + part(d.getMonth() + 1) + part(d.getDate());
+  }
 
   const f = (path, label, kind, extra) => Object.assign({ path, label, kind }, extra || {});
   const sub = (title, intro) => ({ sub: title, intro });
@@ -296,14 +333,53 @@ p { margin: 4px 0; }
   ];
 
   const SECTIONS = [
-    { id: "claude", title: "Claude", blocks: [
+    { id: "team", title: "Review team", blocks: [
+      { intro: "The lead reviews the diff and decides the gate. Sub-agents analyse the ticket, write and run tests, reproduce critical findings and check the architecture. Each side has its own model so you can balance quality and cost." },
+      sub("Lead (reviewer)", "Reads the diff once per review; its findings drive the gate."),
+      f("llm.model", "Model", "select", { options: MODELS }),
+      f("llm.effort", "Effort", "select", { options: EFFORTS }),
+      f("llm.concurrency", "Reviews run in parallel (1-16)", "int"),
+      f("llm.audit_findings", "Audit findings before they are reported", "bool"),
       f("llm.claude_bin", "Claude CLI binary (llm.claude_bin)", "text", { hint: "Path of the `claude` executable (Claude Code, on your subscription). Admin-only: set QGATE_CLAUDE_BIN. Log in with `claude login` or CLAUDE_CODE_OAUTH_TOKEN." }),
       f("llm.timeout_secs", "CLI timeout (llm.timeout_secs)", "int", { hint: "Seconds one `claude -p` run may take. Admin-only: set QGATE_CLI_TIMEOUT_SECS." }),
+      sub("Sub-agents", "Called many times per review, so a lighter model saves cost. Configure each task under Sub-agent tasks."),
+      f("agents.enabled", "Run the sub-agents", "bool"),
+      f("agents.model", "Model", "select", { options: MODELS }),
+      f("agents.effort", "Effort", "select", { options: EFFORTS }),
+      f("agents.max_parallel", "Sub-agents running in parallel (1-8)", "int"),
+    ] },
+    { id: "gate", title: "Quality gate", blocks: [
+      f("gate.fail_on", "Fail the gate at severity", "select", { options: SEVERITIES }),
+      f("gate.categories", "Categories that can fail the gate", "set", { options: GATE_CATEGORIES }),
+      f("gate.min_confidence", "Minimum confidence to fail the gate", "select", { options: CONFIDENCE }),
+      f("gate.fail_on_unmet_criteria", "Fail when an acceptance criterion is not met", "bool"),
+      f("gate.fail_on_incomplete", "Fail when a review is incomplete", "bool"),
+      f("gate.require_reproduce_for_critical", "Critical findings need a reproduction", "bool"),
+      f("gate.unverifiable", "Findings that cannot be verified", "select", { options: UNVERIFIABLE }),
+    ] },
+    { id: "report", title: "Report", blocks: [
+      f("report.min_severity", "Lowest severity in the report", "select", { options: SEVERITIES }),
+      f("report.min_confidence", "Lowest confidence in the report", "select", { options: CONFIDENCE }),
+    ] },
+    { id: "scope", title: "Review scope", blocks: [
+      f("review.ignore", "Ignored paths (one per line)", "lines"),
+      f("review.guideline_files", "Guideline files (one per line)", "lines"),
+      f("review.guidelines", "Guidelines for the reviewer", "textarea"),
+      f("review.max_file_kb", "Largest file reviewed (KB)", "int"),
+    ] },
+    { id: "checks", title: "Checks", blocks: [
+      { intro: "Commands run in the checked-out tree of every repository qgate reviews. Under Watcher & checks, Run the checks switches them all off." },
+      f("checks", "Commands run for every review", "checks"),
+    ] },
+    { id: "changeover", title: "Changes", blocks: [
+      f("changeover.drain_timeout_secs", "Wait for running reviews before an import or restart (seconds)", "int"),
+      f("changeover.restart_cooldown_secs", "Minimum gap between restarts (seconds)", "int"),
     ] },
     { id: "jira", title: "Jira", blocks: [
       f("jira.enabled", "Check commits against the Jira ticket's acceptance criteria", "bool"),
       f("jira.base_url", "Jira site (jira.base_url)", "text", { hint: "Your Jira Cloud site over https, e.g. yourcompany.atlassian.net." }),
       sub("Provider: Atlassian Remote MCP (OAuth)", "Connect your Atlassian account below."),
+      f("jira.ac_field", "Acceptance criteria field", "text", { hint: "Jira field id or name that holds the acceptance criteria." }),
       f("jira.key_pattern_projects", "Allowed project keys", "chips", { hint: "Only ticket keys of these projects are recognised (e.g. PROJ). Empty: any project." }),
       { jiraOauth: true },
     ] },
@@ -319,11 +395,7 @@ p { margin: 4px 0; }
         disabled: v === "states" ? "States are judged by the model from code alone, so they can never block." : null })),
         hint: "A blocking check must also be enabled under Checks." }),
     ] },
-    { id: "agents", title: "Agents", blocks: [
-      f("agents.enabled", "Run the multi-agent ticket review", "bool"),
-      f("agents.model", "Model", "select", { options: MODELS }),
-      f("agents.effort", "Effort", "select", { options: EFFORTS }),
-      f("agents.max_parallel", "Agents running in parallel (1-8)", "int"),
+    { id: "agents", title: "Sub-agent tasks", blocks: [
       sub("Ticket analyst"),
       f("agents.ticket_analyst.enabled", "Analyse the ticket before reviewing", "bool"),
       f("agents.ticket_analyst.include_parent_story", "Include the parent Story and Epic (criteria and design links)", "bool"),
@@ -364,7 +436,9 @@ p { margin: 4px 0; }
       f("output.rules_max", "Rules kept per repository (1-1000)", "int", { hint: "When full, the least severe, least recently seen rules are dropped first." }),
     ] },
     { id: "watch", title: "Watcher & checks", blocks: [
-      f("watch.run_repo_checks", "Run the [[checks]] commands from each repository's .qgate.toml", "bool", {
+      f("watch.enabled", "Watch repositories for new commits", "bool"),
+      f("watch.review_on_push", "Review every push (not only Jira status changes)", "bool"),
+      f("watch.run_repo_checks", "Run the checks (see Checks) on every review", "bool", {
         warn: "These are commands chosen by whoever can push to the repository, executed inside the container. Turn this off if the mounted folder contains code you do not trust." }),
       f("quality.enabled", "Run quality tools (secret scan, dependency vulnerabilities, linters, import boundaries)", "bool", {
         hint: "Best effort: a missing tool becomes a note, never a failed review." }),
@@ -390,11 +464,16 @@ p { margin: 4px 0; }
 
   const lockOf = (path) => state.view.locked.find((l) => l.field === path);
   const needsRestart = (path) => state.view.restart_required_fields.includes(path);
+  const isContainerRestart = (path) => state.view.container_restart_fields.includes(path);
   const adminOf = (path) => state.view.admin_only.find((a) => a.field === path);
   const RUN_REPO_CHECKS = "watch.run_repo_checks";
   const isReadOnly = (path, value) => Boolean(lockOf(path)) || (Boolean(adminOf(path)) && !(path === RUN_REPO_CHECKS && value));
   const adminNote = (admin) => el("p", { class: "note muted" }, "Read-only here for security: set " + admin.env_var +
     " in qgate.env (or config/qgate.toml before the first start) and restart qgate.");
+  function restartBadge(path) {
+    if (isContainerRestart(path)) return chip("needs a container restart (cannot be applied in-process)", "bad");
+    return needsRestart(path) ? chip("requires restart", "warn") : null;
+  }
 
   const secretFromEnv = (name) => {
     const s = state.view.secrets.find((x) => x.name === name);
@@ -425,15 +504,15 @@ p { margin: 4px 0; }
     return out;
   }
 
-  function fieldShell(def, control, opts) {
+  function fieldShell(def, control) {
     const lock = lockOf(def.path);
-    const restart = needsRestart(def.path);
-    const label = opts.legend ? null : el("label", { for: fieldId(def.path) }, def.label, restart ? " *" : null);
-    return el("div", { class: "field" + (def.kind === "bool" ? " check" : ""), "data-field": def.path },
-      def.kind === "bool" ? [control, label] : [label, control],
+    const label = el("label", { for: fieldId(def.path) }, def.label);
+    const badge = restartBadge(def.path);
+    const isCheck = def.kind === "bool";
+    return el("div", { class: "field" + (isCheck ? " check" : ""), "data-field": def.path },
+      isCheck ? [control, label, badge] : [el("div", { class: "secret-head" }, label, badge), control],
       def.hint ? el("p", { class: "hint" }, def.hint) : null,
       def.warn ? el("p", { class: "note chip warn", style: "white-space: normal" }, def.warn) : null,
-      restart ? el("p", { class: "hint" }, "* Applies after restart (docker compose restart qgate).") : null,
       lock ? el("p", { class: "note muted" }, "Set by " + lock.env_var + " in qgate.env; change it there.") : null,
       !lock && adminOf(def.path) ? adminNote(adminOf(def.path)) : null,
       el("p", { class: "field-error", id: fieldId(def.path) + "-err", hidden: true }));
@@ -447,29 +526,35 @@ p { margin: 4px 0; }
       case "bool": {
         const input = el("input", Object.assign({ type: "checkbox" }, common));
         input.checked = Boolean(value);
-        return fieldShell(def, input, {});
+        return fieldShell(def, input);
       }
       case "int": case "float":
         return fieldShell(def, el("input", Object.assign({ type: "number", inputmode: def.kind === "int" ? "numeric" : "decimal",
-          step: def.kind === "int" ? "1" : "0.01", value: value }, common)), {});
+          step: def.kind === "int" ? "1" : "0.01", value: value }, common)));
       case "text":
-        return fieldShell(def, el("input", Object.assign({ type: "text", value: value, autocomplete: "off", spellcheck: "false" }, common)), {});
+        return fieldShell(def, el("input", Object.assign({ type: "text", value: value, autocomplete: "off", spellcheck: "false" }, common)));
       case "select": {
         const known = def.options.some(([v]) => v === value);
         const options = known || !value ? def.options : [[value, value + " (current)"], ...def.options];
         const select = el("select", common, options.map(([v, l]) => el("option", { value: v }, l)));
         select.value = value;
-        return fieldShell(def, select, {});
+        return fieldShell(def, select);
       }
       case "lines": {
         const area = el("textarea", Object.assign({ rows: Math.max(2, value.length + 1), spellcheck: "false" }, common));
         area.value = value.join("\n");
-        return fieldShell(def, area, {});
+        return fieldShell(def, area);
+      }
+      case "textarea": {
+        const area = el("textarea", Object.assign({ rows: 4, spellcheck: "false" }, common));
+        area.value = value || "";
+        return fieldShell(def, area);
       }
       case "readonly":
-        return fieldShell(def, el("input", Object.assign({}, common, { type: "text", value: value, readonly: true, disabled: false })), {});
+        return fieldShell(def, el("input", Object.assign({}, common, { type: "text", value: value, readonly: true, disabled: false })));
       case "chips": return renderChips(def, value, disabled);
       case "set": return renderSet(def, value, disabled);
+      case "checks": return renderChecks(def, value || [], disabled);
       default: return null;
     }
   }
@@ -492,7 +577,7 @@ p { margin: 4px 0; }
     input.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === ",") { e.preventDefault(); add(); } });
     draw();
     return fieldShell(def, el("div", {}, list, el("div", { class: "row" }, input,
-      el("button", { type: "button", disabled, onclick: add }, "Add"))), {});
+      el("button", { type: "button", disabled, onclick: add }, "Add"))));
   }
 
   function renderSet(def, values, disabled) {
@@ -507,10 +592,63 @@ p { margin: 4px 0; }
     });
     const lock = lockOf(def.path);
     return el("div", { class: "field", "data-field": def.path },
-      el("fieldset", { id: fieldId(def.path), "aria-describedby": fieldId(def.path) + "-err" }, el("legend", {}, def.label), options),
+      el("fieldset", { id: fieldId(def.path), "aria-describedby": fieldId(def.path) + "-err" }, el("legend", {}, def.label, restartBadge(def.path)), options),
       def.hint ? el("p", { class: "hint" }, def.hint) : null,
       lock ? el("p", { class: "note muted" }, "Set by " + lock.env_var + " in qgate.env.") : null,
       el("p", { class: "field-error", id: fieldId(def.path) + "-err", hidden: true }));
+  }
+
+  function reindexChecks(list) {
+    list.querySelectorAll("[data-check]").forEach((row, index) => row.setAttribute("data-field", "checks." + index));
+  }
+
+  function checkRow(check, disabled, list) {
+    const name = el("input", { type: "text", "data-role": "name", value: check.name, autocomplete: "off", spellcheck: "false", disabled });
+    const command = el("textarea", { "data-role": "command", rows: 3, spellcheck: "false", disabled });
+    command.value = (check.command || []).join("\n");
+    const timeout = el("input", { type: "number", "data-role": "timeout", inputmode: "numeric", step: "1", value: check.timeout_secs, disabled });
+    const required = el("input", { type: "checkbox", "data-role": "required", disabled });
+    required.checked = Boolean(check.required);
+    const whenFiles = el("textarea", { "data-role": "when", rows: 2, spellcheck: "false", disabled });
+    whenFiles.value = (check.when_files || []).join("\n");
+    const remove = el("button", { type: "button", disabled, onclick: () => { row.remove(); reindexChecks(list); } }, "Remove check");
+    const row = el("div", { class: "card check-row", "data-check": "" },
+      el("label", {}, "Name", name),
+      el("label", {}, "Command (one argument per line)", command),
+      el("label", {}, "Timeout (seconds)", timeout),
+      el("label", {}, required, "Required: a failing run blocks the gate"),
+      el("label", {}, "Run only if the checked-out tree contains one of these files (one per line)", whenFiles),
+      el("p", { class: "note muted" }, "Runs only if the checked-out tree contains one of these files; empty = always."),
+      el("div", { class: "row" }, remove),
+      el("p", { class: "field-error", hidden: true }));
+    return row;
+  }
+
+  function renderChecks(def, checks, disabled) {
+    const list = el("div", { class: "check-list" });
+    const addRow = (check) => { list.append(checkRow(check, disabled, list)); reindexChecks(list); };
+    checks.forEach(addRow);
+    const lock = lockOf(def.path);
+    return el("div", { class: "field", "data-field": def.path },
+      el("div", { class: "secret-head" }, el("strong", {}, def.label), restartBadge(def.path)),
+      lock ? el("p", { class: "note muted" }, "Set by " + lock.env_var + " in qgate.env; change it there.") : null,
+      list,
+      el("div", { class: "row" }, el("button", { type: "button", disabled, onclick: () => addRow({}) }, "Add check")),
+      el("p", { class: "field-error", hidden: true }));
+  }
+
+  function readChecks() {
+    return Array.from(document.querySelectorAll("[data-check]"), (row, index) => {
+      const read = (role) => row.querySelector('[data-role="' + role + '"]');
+      const name = read("name").value.trim();
+      const command = lines(read("command").value);
+      const timeout = read("timeout").value.trim();
+      const where = "checks." + index;
+      if (!name) throw Object.assign(new Error("name is required"), { field: where + ".name" });
+      if (!command.length) throw Object.assign(new Error("needs at least one command argument"), { field: where + ".command" });
+      if (!/^\d+$/.test(timeout)) throw Object.assign(new Error("must be a whole number of seconds"), { field: where + ".timeout_secs" });
+      return { name, command, required: read("required").checked, timeout_secs: Number(timeout), when_files: lines(read("when").value) };
+    });
   }
 
   function renderSecret(name, label) {
@@ -529,8 +667,8 @@ p { margin: 4px 0; }
       fromEnv ? el("p", { class: "note muted" }, "Set by " + status.env_var + " in qgate.env; change or remove it there and restart qgate.") : null,
       el("div", { class: "row" }, input,
         el("button", { type: "button", disabled: fromEnv, onclick: save }, status.configured ? "Replace" : "Save"),
-        el("button", { type: "button", disabled: fromEnv || !status.configured, onclick: () => {
-          if (confirm("Remove the stored " + label + "?")) secretRequest(name, "DELETE", null, input);
+        el("button", { type: "button", disabled: fromEnv || !status.configured, onclick: async () => {
+          if (await askConfirm("Remove the stored " + label + "?", [], "Remove", true)) secretRequest(name, "DELETE", null, input);
         } }, "Remove")),
       el("p", { class: "hint" }, "Write-only: the value is never shown again. Stored in qgate's credential store, not in the settings database."),
       el("p", { class: "field-error", id: id + "-err", hidden: true }));
@@ -681,7 +819,7 @@ p { margin: 4px 0; }
         flush();
         body.push(el("h3", { class: "sub" }, block.sub));
         if (block.intro) body.push(el("p", { class: "muted" }, block.intro));
-      } else if (block.secret || block.evidence || block.webhook || block.jiraOauth || block.preview || block.intro || block.kind === "set" || block.kind === "bool") {
+      } else if (block.secret || block.evidence || block.webhook || block.jiraOauth || block.preview || block.intro || block.kind === "set" || block.kind === "bool" || block.kind === "checks") {
         flush();
         body.push(renderBlock(block));
       } else {
@@ -694,13 +832,17 @@ p { margin: 4px 0; }
   }
 
   function renderHistory(entries) {
-    const rows = entries.map((entry, index) => el("tr", {},
-      el("td", { class: "num" }, "v" + entry.version),
-      el("td", { class: "num" }, new Date(entry.created_at).toLocaleString()),
-      el("td", {}, entry.changed_by),
-      el("td", { class: "mono" }, entry.changed_fields.length ? entry.changed_fields.join(", ") : "no changes"),
-      el("td", {}, index === 0 ? chip("current", "ok") : el("button", { type: "button",
-        "aria-label": "Roll back to version " + entry.version, onclick: () => rollback(entry.version) }, "Roll back"))));
+    const rows = entries.map((entry, index) => {
+      const loosened = entry.loosened || [];
+      return el("tr", {},
+        el("td", { class: "num" }, "v" + entry.version),
+        el("td", { class: "num" }, when(entry.created_at)),
+        el("td", {}, entry.changed_by),
+        el("td", {}, el("span", { class: "mono" }, entry.changed_fields.length ? entry.changed_fields.join(", ") : "no changes"),
+          loosened.length ? el("span", { class: "chip warn", title: loosened.join("; ") }, "loosened gate") : null),
+        el("td", {}, index === 0 ? chip("current", "ok") : el("button", { type: "button",
+          "aria-label": "Roll back to version " + entry.version, onclick: () => rollback(entry.version) }, "Roll back")));
+    });
     return el("section", { class: "panel", id: "s-history", "aria-labelledby": "h-history" },
       el("h2", { id: "h-history" }, "History"),
       el("p", { class: "muted" }, "The last 20 saved versions. Rolling back saves that version again as a new version; secrets are not affected."),
@@ -709,21 +851,25 @@ p { margin: 4px 0; }
         el("tbody", {}, rows))) : el("p", { class: "empty" }, "No versions saved yet."));
   }
 
-  function render(history) {
+  function render() {
     const visible = SECTIONS.filter((s) => visibleBlocks(s).length);
-    replace($("toc"), visible.map((s) => el("a", { class: "nav-link", href: "#s-" + s.id }, s.title)), el("a", { class: "nav-link", href: "#s-history" }, "History"));
-    replace($("sections"), el("div", { style: "display: grid; gap: 16px" }, visible.map(renderSection), renderHistory(history)));
-    showRestart(state.view.pending_restart, false);
+    const navs = [...visible.map((s) => [s.id, s.title]), ...EXTRA_NAV];
+    replace($("toc"), navs.map(([id, title]) => el("a", { class: "nav-link", href: "#s-" + id }, title)));
+    replace($("sections"), el("div", { style: "display: grid; gap: 16px" }, visible.map(renderSection), renderHistory(state.history)));
+    showRestart();
     wirePreview();
   }
 
   function showError(message) { $("error").textContent = message || ""; $("error").hidden = !message; }
   function setStatus(message) { $("save-status").textContent = message || ""; }
-  function showRestart(fields, justSaved) {
+  function showRestart() {
     const banner = $("restart");
-    if (!fields || !fields.length) { banner.hidden = true; return; }
-    replace(banner, justSaved ? "Saved. " : "", "These saved settings take effect after a restart: ",
-      el("strong", {}, fields.join(", ")), ". Run ", el("code", {}, "docker compose restart qgate"), ".");
+    const pending = state.view.pending_restart || [];
+    if (!pending.length) { banner.hidden = true; return; }
+    const containerOnly = pending.filter(isContainerRestart);
+    replace(banner, "Saved settings take effect after a restart: ", el("strong", {}, pending.join(", ")),
+      ". Use ", el("strong", {}, "Save & restart"), " to apply them in-process where possible.",
+      containerOnly.length ? el("span", {}, " Needs a container restart (docker compose restart qgate): " + containerOnly.join(", ") + ".") : null);
     banner.hidden = false;
   }
   function clearFieldErrors() {
@@ -734,7 +880,7 @@ p { margin: 4px 0; }
     let key = path || "";
     while (key) {
       const box = document.querySelector('[data-field="' + CSS.escape(key) + '"]');
-      const err = box && box.querySelector(".field-error");
+      const err = box && box.querySelector(":scope > .field-error");
       if (err) {
         err.textContent = message;
         err.hidden = false;
@@ -749,23 +895,68 @@ p { margin: 4px 0; }
     showError((path ? path + ": " : "") + message);
   }
 
-  async function request(method, path, body) {
-    const response = await fetch(path, { method, credentials: "same-origin",
-      headers: method === "GET" ? { Accept: "application/json" } : HEADERS, body: body === undefined ? undefined : JSON.stringify(body) });
+  function askConfirm(title, items, confirmLabel, danger) {
+    return new Promise((resolve) => {
+      const close = (answer) => {
+        backdrop.remove();
+        document.removeEventListener("keydown", onKey);
+        resolve(answer);
+      };
+      const onKey = (event) => { if (event.key === "Escape") close(false); };
+      const backdrop = el("div", { class: "modal-backdrop" },
+        el("div", { class: "modal", role: "dialog", "aria-modal": "true", "aria-labelledby": "modal-title" },
+          el("h2", { id: "modal-title" }, title),
+          items.length ? el("ul", {}, items.map((item) => el("li", {}, item))) : null,
+          el("div", { class: "row modal-actions" },
+            el("button", { type: "button", onclick: () => close(false) }, "Cancel"),
+            el("button", { type: "button", class: danger ? "danger" : "primary", onclick: () => close(true) }, confirmLabel))));
+      document.addEventListener("keydown", onKey);
+      document.body.append(backdrop);
+      backdrop.querySelector("button").focus();
+    });
+  }
+
+  async function withLoosening(send, preConfirmed = false) {
+    try {
+      return await send(preConfirmed);
+    } catch (err) {
+      if (preConfirmed || err.code !== "loosening_unconfirmed") throw err;
+      const confirmed = await askConfirm("This change loosens the quality gate or review coverage", err.loosening || [], "Confirm", true);
+      return confirmed ? send(true) : null;
+    }
+  }
+
+  async function parseResponse(response) {
     const data = await response.json().catch(() => ({}));
     if (!response.ok) {
       const error = new Error(response.status === 401 ? RELOAD_HINT : (data && data.error) || ("HTTP " + response.status));
       error.field = data && data.field;
+      error.code = data && data.code;
+      error.loosening = data && data.loosening;
       throw error;
     }
     return data;
   }
 
+  async function request(method, path, body) {
+    const response = await fetch(path, { method, credentials: "same-origin",
+      headers: method === "GET" ? READ_HEADERS : HEADERS, body: body === undefined ? undefined : JSON.stringify(body) });
+    return parseResponse(response);
+  }
+
+  async function sendRaw(path, text) {
+    const response = await fetch(path, { method: "POST", credentials: "same-origin", headers: HEADERS, body: text });
+    return parseResponse(response);
+  }
+
   async function load() {
     try {
-      const [view, history] = await Promise.all([request("GET", "/api/settings"), request("GET", "/api/settings/history")]);
+      const [view, history, changes] = await Promise.all([request("GET", "/api/settings"), request("GET", "/api/settings/history"),
+        request("GET", "/api/settings/changes/history")]);
       state.view = view;
-      render(history);
+      state.history = history;
+      render();
+      showChangeRows(changes);
       showError("");
       setStatus("");
     } catch (err) {
@@ -773,7 +964,7 @@ p { margin: 4px 0; }
     }
   }
 
-  function readField(def, config) {
+  function readField(def) {
     const node = $(fieldId(def.path));
     switch (def.kind) {
       case "bool": return node.checked;
@@ -786,13 +977,14 @@ p { margin: 4px 0; }
         if (node.value.trim() === "" || !Number.isFinite(n)) throw Object.assign(new Error("must be a number"), { field: def.path });
         return n;
       }
-      case "lines": return node.value.split("\n").map((s) => s.trim()).filter(Boolean);
+      case "lines": return lines(node.value);
       case "chips": return state.chips[def.path].slice();
+      case "checks": return readChecks();
       case "set": return Array.from(document.querySelectorAll('input[data-set="' + def.path + '"]'))
         .filter((box) => box.checked && box.value).map((box) => box.value);
-      case "text": return node.value.trim();
+      case "text": case "textarea": return node.value.trim();
       case "select": return node.value;
-      default: return getPath(config, def.path);
+      default: return getPath(state.view.config, def.path);
     }
   }
 
@@ -805,45 +997,63 @@ p { margin: 4px 0; }
   }
 
   async function save() {
-    if (!state.view) return;
+    if (!state.view) return false;
     clearFieldErrors();
     showError("");
     const config = structuredClone(state.view.config);
     try {
       for (const def of FIELDS) {
         if (!document.querySelector('[data-field="' + def.path + '"]')) continue;
-        setPath(config, def.path, readField(def, config));
+        setPath(config, def.path, readField(def));
       }
     } catch (err) {
       showFieldError(err.field, err.message);
-      return;
+      return false;
     }
     setButtons(true);
     setStatus("Saving…");
     try {
-      const result = await request("PUT", "/api/settings", { config, webhook: webhookChange() });
+      const webhook = webhookChange();
+      const result = await withLoosening((confirmed) => request("PUT", "/api/settings", { config, webhook, confirm_loosening: confirmed }));
+      if (!result) { setStatus("Not saved."); return false; }
       state.view = result.settings;
-      render(await request("GET", "/api/settings/history"));
-      const applied = result.applied;
-      setStatus(applied.version ? "Saved as version " + applied.version + "." : "No changes to save.");
-      showRestart(applied.restart_required, Boolean(applied.version));
+      state.history = await request("GET", "/api/settings/history");
+      render();
+      setStatus(result.applied.version ? "Saved as version " + result.applied.version + "." : "No changes to save.");
+      return true;
     } catch (err) {
       setStatus("Not saved.");
       showFieldError(err.field, err.message);
+      return false;
     } finally {
       setButtons(false);
     }
   }
 
+  async function saveAndRestart() {
+    if (await save()) await restartQgate();
+  }
+
+  async function restartQgate() {
+    try {
+      await request("POST", "/api/settings/restart");
+      setStatus("Restart queued: it waits for running reviews to finish.");
+    } catch (err) {
+      showError("Restart not queued: " + err.message);
+    }
+  }
+
   async function rollback(version) {
-    if (!confirm("Save version " + version + " again as the current settings?")) return;
+    if (!(await askConfirm("Save version " + version + " again as the current settings?", [], "Roll back", false))) return;
     clearFieldErrors();
     try {
-      const result = await request("POST", "/api/settings/rollback/" + encodeURIComponent(version), {});
+      const result = await withLoosening((confirmed) => request("POST",
+        "/api/settings/rollback/" + encodeURIComponent(version) + "?confirm_loosening=" + confirmed));
+      if (!result) return;
       state.view = result.settings;
-      render(await request("GET", "/api/settings/history"));
+      state.history = await request("GET", "/api/settings/history");
+      render();
       setStatus("Rolled back: saved as version " + result.applied.version + ".");
-      showRestart(result.applied.restart_required, true);
     } catch (err) {
       showFieldError(err.field, err.message);
     }
@@ -868,12 +1078,309 @@ p { margin: 4px 0; }
   }
 
   function setButtons(busy) {
-    for (const button of document.querySelectorAll("button.primary")) button.disabled = busy;
+    for (const button of document.querySelectorAll(".savebar button")) button.disabled = busy;
+  }
+
+  function renderChangesPanel() {
+    return el("section", { class: "panel", id: "s-changes", "aria-labelledby": "h-changes" },
+      el("h2", { id: "h-changes" }, "Change activity"),
+      el("p", { class: "muted" }, "Imports and restarts, newest first. Both wait for running reviews to finish; reviews started meanwhile are queued."),
+      el("div", { id: "changes-slot" }));
+  }
+
+  function renderChangeRows(jobs) {
+    if (!jobs.length) return el("p", { class: "empty" }, "No imports or restarts yet.");
+    return el("div", { class: "table-wrap" }, el("table", {},
+      el("thead", {}, el("tr", {}, ["Kind", "Status", "Who", "File", "When", "Reason"].map((h) => el("th", { scope: "col" }, h)))),
+      el("tbody", {}, jobs.map((job) => el("tr", {},
+        el("td", {}, KIND_LABEL[job.kind] || job.kind),
+        el("td", {}, chip(job.status, JOB_TONE[job.status])),
+        el("td", {}, job.requested_by || "unknown"),
+        el("td", { class: "mono" }, job.label || ""),
+        el("td", { class: "num" }, when(job.finished_at || job.created_at)),
+        el("td", {}, job.reason || ""))))));
+  }
+
+  function showChangeRows(jobs) { replace($("changes-slot"), renderChangeRows(jobs)); }
+
+  async function refreshChangeHistory() {
+    try {
+      showChangeRows(await request("GET", "/api/settings/changes/history"));
+    } catch (err) {
+      replace($("changes-slot"), el("p", { class: "field-error" }, "Could not load change history: " + err.message));
+    }
+  }
+
+  function jobSummary(job, status) {
+    const kind = KIND_LABEL[job.kind] || job.kind;
+    if (job.status === "pending") return kind + " pending: " + status.running + " review(s) running, " + status.queued +
+      " queued, waited " + status.waited_secs + "s (times out in " + status.remaining_secs + "s)";
+    if (job.status === "applying") return kind + " applying now.";
+    if (job.status === "succeeded") return kind + " succeeded at " + when(job.finished_at) + " by " + (job.requested_by || "unknown") +
+      (job.label ? ", file " + job.label : "") + ", settings version " + job.applied_version + ".";
+    if (job.status === "failed") return kind + " failed: " + (job.reason || "unknown reason") + ".";
+    return kind + " cancelled.";
+  }
+
+  function renderChangeBanner(status) {
+    const banner = $("change-banner");
+    const job = status && status.job;
+    if (!job || state.dismissed.has(job.id)) { banner.hidden = true; return; }
+    const actions = [];
+    if (job.status === "pending") actions.push(el("button", { type: "button", onclick: cancelChange }, "Cancel"));
+    if (TERMINAL.includes(job.status)) {
+      actions.push(el("button", { type: "button", "aria-label": "Dismiss change message", onclick: () => {
+        state.dismissed.add(job.id);
+        renderChangeBanner(state.status);
+      } }, "Dismiss"));
+    }
+    banner.className = "banner " + JOB_TONE[job.status];
+    replace(banner, el("span", {}, jobSummary(job, status)), el("span", { class: "row" }, actions));
+    banner.hidden = false;
+  }
+
+  async function cancelChange() {
+    try {
+      await request("POST", "/api/settings/changes/cancel", {});
+    } catch (err) {
+      showError("Cancel failed: " + err.message);
+    }
+  }
+
+  async function onJobFinished(job) {
+    if (job.status !== "succeeded") { refreshChangeHistory(); return; }
+    await load();
+    setStatus((KIND_LABEL[job.kind] || job.kind) + " applied as settings version " + job.applied_version + ".");
+  }
+
+  function handleChangeStatus(status) {
+    const job = status.job;
+    const previous = state.status ? state.status.job : null;
+    const firstPoll = !state.polled;
+    state.polled = true;
+    state.status = status;
+    const terminal = Boolean(job) && TERMINAL.includes(job.status);
+    if (terminal && firstPoll) state.dismissed.add(job.id);
+    const justFinished = terminal && !(previous && previous.id === job.id && TERMINAL.includes(previous.status));
+    if (justFinished && !firstPoll) onJobFinished(job);
+    renderChangeBanner(status);
+  }
+
+  async function pollChanges() {
+    try {
+      handleChangeStatus(await request("GET", "/api/settings/changes/status"));
+    } catch (err) {
+      const banner = $("change-banner");
+      banner.className = "banner bad";
+      replace(banner, "Change status unavailable: " + err.message);
+      banner.hidden = false;
+    }
+    setTimeout(pollChanges, CHANGE_POLL_MS);
+  }
+
+  function renderTransfer() {
+    return el("section", { class: "panel", id: "s-transfer", "aria-labelledby": "h-transfer" },
+      el("h2", { id: "h-transfer" }, "Export & import"),
+      el("div", { class: "panel-body" },
+        el("p", { class: "muted" }, "Export saves every global review setting as one JSON file, signed by this instance. Import reads such a file, shows what would change, and queues it."),
+        el("div", { class: "row" }, el("button", { type: "button", onclick: exportSettings }, "Export settings")),
+        el("label", {}, "Import a settings file", el("input", { type: "file", id: "import-file", accept: ".json,application/json", onchange: previewImport })),
+        el("div", { id: "import-result", role: "status", "aria-live": "polite" }),
+        el("div", { id: "import-ack-row", class: "opt", hidden: true },
+          el("input", { type: "checkbox", id: "import-ack", onchange: syncImportQueue }),
+          el("label", { for: "import-ack" }, "I accept that this import loosens the quality gate or review coverage")),
+        el("div", { id: "import-checks-ack-row", class: "opt", hidden: true },
+          el("input", { type: "checkbox", id: "import-checks-ack", onchange: syncImportQueue }),
+          el("label", { for: "import-checks-ack" }, "I accept that qgate will run these check commands in its sandbox")),
+        el("p", { class: "note muted" }, "Importing waits for running reviews to finish; new reviews are queued meanwhile. The import then overwrites the global settings as a new version."),
+        el("div", { class: "row" }, el("button", { type: "button", class: "primary", id: "import-queue", disabled: true, onclick: queueImport }, "Queue import"))));
+  }
+
+  function download(name, text) {
+    const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+    const link = el("a", { href: url, download: name, hidden: true });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), REVOKE_DELAY_MS);
+  }
+
+  async function exportSettings() {
+    try {
+      const data = await request("GET", "/api/settings/export");
+      download("qgate-settings-" + dateStamp() + ".json", JSON.stringify(data, null, JSON_INDENT) + "\n");
+    } catch (err) {
+      showError("Export failed: " + err.message);
+    }
+  }
+
+  function syncImportQueue() {
+    const draft = state.importDraft;
+    const needsLoosening = draft && draft.loosened.length > 0;
+    const needsChecks = draft && draft.checkCommands.length > 0;
+    $("import-queue").disabled = !draft || (needsLoosening && !$("import-ack").checked) || (needsChecks && !$("import-checks-ack").checked);
+  }
+
+  function resetImport() {
+    state.importDraft = null;
+    replace($("import-result"));
+    $("import-queue").disabled = true;
+    $("import-ack").checked = false;
+    $("import-ack-row").hidden = true;
+    $("import-checks-ack").checked = false;
+    $("import-checks-ack-row").hidden = true;
+  }
+
+  function showImportPreview(preview) {
+    const loosened = preview.loosened || [];
+    const checkCommands = preview.check_commands || [];
+    const warnings = preview.warnings || [];
+    const changes = preview.changes || [];
+    replace($("import-result"),
+      el("p", {}, "Signed by ", el("strong", {}, preview.key_label || preview.key_id), " (key ", el("code", {}, preview.key_id),
+        "), instance ", el("code", {}, preview.instance_id), ", exported ", when(preview.exported_at),
+        ", qgate ", preview.qgate_version || "unknown", "."),
+      changes.length ? el("div", { class: "table-wrap" }, el("table", {},
+        el("thead", {}, el("tr", {}, ["Field", "Current", "Imported"].map((h) => el("th", { scope: "col" }, h)))),
+        el("tbody", {}, changes.map((c) => el("tr", {},
+          el("td", { class: "mono" }, c.field),
+          el("td", { class: "mono" }, showValue(c.from)),
+          el("td", { class: "mono" }, showValue(c.to))))))) : el("p", { class: "empty" }, "No differences from the current settings."),
+      loosened.length ? el("div", { class: "banner warn" }, el("strong", {}, "This import loosens the quality gate or review coverage:"),
+        el("ul", {}, loosened.map((item) => el("li", {}, item)))) : null,
+      checkCommands.length ? el("div", { class: "banner warn" }, el("strong", {}, "This import adds or changes check commands. qgate runs them in its sandbox on every reviewed repository:"),
+        el("ul", {}, checkCommands.map((item) => el("li", { class: "mono" }, item)))) : null,
+      warnings.length ? el("div", { class: "banner warn" }, el("ul", {}, warnings.map((item) => el("li", {}, item)))) : null);
+    $("import-ack-row").hidden = loosened.length === 0;
+    $("import-checks-ack-row").hidden = checkCommands.length === 0;
+    syncImportQueue();
+  }
+
+  async function previewImport() {
+    const file = $("import-file").files[0];
+    resetImport();
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const preview = await sendRaw("/api/settings/import/preview", text);
+      state.importDraft = { name: file.name, text, loosened: preview.loosened || [], checkCommands: preview.check_commands || [] };
+      showImportPreview(preview);
+    } catch (err) {
+      replace($("import-result"), el("p", { class: "field-error" },
+        "Import rejected" + (err.code ? " (" + err.code + ")" : "") + ": " + err.message));
+    }
+  }
+
+  async function queueImport() {
+    const draft = state.importDraft;
+    if (!draft) return;
+    const acknowledged = draft.loosened.length > 0;
+    const confirmChecks = draft.checkCommands.length > 0;
+    const path = (confirmed) => "/api/settings/import?file=" + encodeURIComponent(draft.name) + "&confirm_loosening=" + confirmed + "&confirm_checks=" + confirmChecks;
+    try {
+      const result = await withLoosening((confirmed) => sendRaw(path(confirmed), draft.text), acknowledged);
+      if (!result) return;
+      resetImport();
+      $("import-file").value = "";
+      replace($("import-result"), el("p", {}, "Import queued. It starts once running reviews finish; the banner at the top shows its progress."));
+    } catch (err) {
+      replace($("import-result"), el("p", { class: "field-error" }, "Import not queued: " + err.message));
+    }
+  }
+
+  function renderKeysPanel() {
+    return el("section", { class: "panel", id: "s-keys", "aria-labelledby": "h-keys" },
+      el("h2", { id: "h-keys" }, "Trusted keys"),
+      el("p", { class: "muted" }, "Exports are signed with a key. A file can be imported only when its key is trusted here. To accept exports from another instance, add that instance's public key below; share this instance's key with the instances that should accept yours."),
+      el("div", { id: "keys-slot" }, el("p", { class: "empty" }, "Loading keys…")));
+  }
+
+  function renderKeys(data) {
+    const own = data.own;
+    const copy = navigator.clipboard
+      ? el("button", { type: "button", onclick: () => copyPublicKey(own.public_key) }, "Copy public key")
+      : el("p", { class: "note muted" }, "Clipboard is unavailable here: select the key and copy it manually.");
+    const trusted = data.trusted || [];
+    return el("div", { class: "panel-body" },
+      el("div", { class: "card" },
+        el("p", {}, "This instance's key id: ", el("code", {}, own.key_id)),
+        el("p", {}, "Public key: ", el("code", {}, own.public_key)),
+        copy),
+      trusted.length ? el("div", { class: "table-wrap" }, el("table", {},
+        el("thead", {}, el("tr", {}, ["Key id", "Label", "Public key", "Added", ""].map((h) => el("th", { scope: "col" }, h)))),
+        el("tbody", {}, trusted.map((key) => el("tr", {},
+          el("td", { class: "mono" }, key.key_id),
+          el("td", {}, key.label || ""),
+          el("td", { class: "mono" }, key.public_key),
+          el("td", { class: "num" }, when(key.added_at)),
+          el("td", {}, el("button", { type: "button", "aria-label": "Remove trusted key " + key.key_id,
+            onclick: () => removeKey(key) }, "Remove"))))))) : el("p", { class: "empty" }, "No trusted keys yet."),
+      renderKeyForm());
+  }
+
+  function renderKeyForm() {
+    const keyInput = el("input", { type: "text", id: "trusted-key", autocomplete: "off", spellcheck: "false", placeholder: "public key (hex)" });
+    const labelInput = el("input", { type: "text", id: "trusted-label", autocomplete: "off", placeholder: "label, e.g. team-ci" });
+    const error = el("p", { class: "field-error", hidden: true });
+    return el("div", { class: "card" }, el("strong", {}, "Trust another key"),
+      el("div", { class: "row" },
+        el("label", {}, "Public key (hex)", keyInput),
+        el("label", {}, "Label", labelInput),
+        el("button", { type: "button", onclick: () => addKey(keyInput, labelInput, error) }, "Add")),
+      error);
+  }
+
+  async function addKey(keyInput, labelInput, error) {
+    const publicKey = keyInput.value.trim();
+    error.hidden = true;
+    if (!/^[0-9a-f]+$/i.test(publicKey)) {
+      error.textContent = "Public key must contain hex characters only.";
+      error.hidden = false;
+      return;
+    }
+    try {
+      await request("POST", "/api/settings/keys/trusted", { public_key: publicKey, label: labelInput.value.trim() });
+      await refreshKeys();
+    } catch (err) {
+      error.textContent = err.message;
+      error.hidden = false;
+    }
+  }
+
+  async function removeKey(key) {
+    if (!(await askConfirm("Remove trusted key " + key.key_id + "?", ["Files signed by it can no longer be imported."], "Remove", true))) return;
+    try {
+      await request("DELETE", "/api/settings/keys/trusted/" + encodeURIComponent(key.key_id));
+      await refreshKeys();
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  async function copyPublicKey(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("Public key copied.");
+    } catch (err) {
+      setStatus("Copy failed: " + err.message);
+    }
+  }
+
+  async function refreshKeys() {
+    try {
+      replace($("keys-slot"), renderKeys(await request("GET", "/api/settings/keys")));
+    } catch (err) {
+      replace($("keys-slot"), el("p", { class: "field-error" }, "Could not load trusted keys: " + err.message));
+    }
   }
 
   $("save").addEventListener("click", save);
+  $("save-restart").addEventListener("click", saveAndRestart);
   $("reload").addEventListener("click", () => { clearFieldErrors(); load(); });
+  replace($("extra"), renderChangesPanel(), renderKeysPanel(), renderTransfer());
   load();
+  refreshKeys();
+  pollChanges();
 })();
 </script>
 </body>

@@ -46,6 +46,35 @@ pub struct GatePolicy {
     pub unverifiable: UnverifiablePolicy,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GateStamp {
+    pub fail_on: Severity,
+    pub categories: Vec<Category>,
+    pub min_confidence: Confidence,
+    pub fail_on_unmet_criteria: bool,
+    pub fail_on_incomplete: bool,
+    pub fail_on_test_failure: bool,
+    pub fail_on_rule_violation: bool,
+    pub require_reproduce_for_critical: bool,
+    pub unverifiable: UnverifiablePolicy,
+}
+
+impl From<&GatePolicy> for GateStamp {
+    fn from(policy: &GatePolicy) -> Self {
+        Self {
+            fail_on: policy.fail_on,
+            categories: policy.categories.clone(),
+            min_confidence: policy.min_confidence,
+            fail_on_unmet_criteria: policy.fail_on_unmet_criteria,
+            fail_on_incomplete: policy.fail_on_incomplete,
+            fail_on_test_failure: policy.fail_on_test_failure,
+            fail_on_rule_violation: policy.fail_on_rule_violation,
+            require_reproduce_for_critical: policy.require_reproduce_for_critical,
+            unverifiable: policy.unverifiable,
+        }
+    }
+}
+
 impl Default for GatePolicy {
     fn default() -> Self {
         Self {

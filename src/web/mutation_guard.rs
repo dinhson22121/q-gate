@@ -35,6 +35,17 @@ impl MutationGuard {
         &self.token
     }
 
+    pub fn check_token(&self, headers: &HeaderMap) -> Result<(), Rejection> {
+        let presented = headers.get(TOKEN_HEADER).and_then(|v| v.to_str().ok());
+        if self.token.verify(presented) {
+            return Ok(());
+        }
+        Err(Rejection::new(
+            StatusCode::UNAUTHORIZED,
+            "missing or invalid X-Qgate-Token (qgate restarted?): reload the page",
+        ))
+    }
+
     pub fn check(&self, method: &Method, headers: &HeaderMap) -> Result<(), Rejection> {
         if matches!(*method, Method::GET | Method::HEAD) {
             return Ok(());
@@ -130,6 +141,15 @@ mod tests {
         assert_eq!(check_without(&guard, "origin", None), Ok(()), "Origin is optional");
         assert_eq!(guard.check(&Method::GET, &HeaderMap::new()), Ok(()));
         assert_eq!(guard.check(&Method::HEAD, &HeaderMap::new()), Ok(()));
+    }
+
+    #[test]
+    fn reads_that_need_the_token_check_only_the_token() {
+        let guard = guard();
+        let with = headers(&[(TOKEN_HEADER, guard.token().expose())]);
+        assert_eq!(guard.check_token(&with), Ok(()));
+        assert_eq!(guard.check_token(&HeaderMap::new()).unwrap_err().status, StatusCode::UNAUTHORIZED);
+        assert_eq!(guard.check_token(&headers(&[(TOKEN_HEADER, "00")])).unwrap_err().status, StatusCode::UNAUTHORIZED);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 pub mod credentials;
 pub mod server_settings;
+pub mod transfer;
 
 pub use crate::settings::domain::{
     AgentEffort, AgentsConfig, CheckConfig, Config, CredentialName, DesignCheck, Effort, FailAction, FigmaConfig,
@@ -8,7 +9,8 @@ pub use crate::settings::domain::{
 };
 pub use credentials::{CredentialError, CredentialStore, delete_secret, resolve, store_secret};
 pub use server_settings::{
-    EnvLookup, LoadEffectiveSettings, SeedConfigSource, ServerConfigStore, SettingsDeps, SettingsError, StoredSettings,
+    EffectiveConfig, EnvLookup, LoadEffectiveSettings, ResolveEffectiveConfig, SeedConfigSource, ServerConfigStore,
+    SettingsDeps, SettingsError, StoredSettings,
 };
 
 pub type SharedServerConfig = std::sync::Arc<std::sync::RwLock<ServerConfig>>;

@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
@@ -9,16 +8,13 @@ use super::agents::{apply_agent_policy, effort_name};
 use super::pipeline::{AppContext, HISTORY_DB_FILE};
 use crate::conventions::application::RulebookService;
 use crate::history::application::RunRepository;
-use crate::policy::application::{
-    GatePolicySource, PolicyDeps, PolicyError, PolicyModel, PolicyPrompt, PolicyService, RepoGate,
-};
+use crate::policy::application::{GatePolicySource, PolicyDeps, PolicyError, PolicyModel, PolicyPrompt, PolicyService};
 use crate::policy::domain::ProposalDraft;
 use crate::policy::infrastructure::{
     ClaudePolicyModel, HistoryUseCases, RulebookUseCases, SettingsUseCases, SqliteProposalStore,
 };
 use crate::review::application::GatePolicy;
 use crate::settings::application::{ServerConfig, SettingsDeps};
-use crate::settings::infrastructure::load_config;
 
 pub fn policy_service(
     context: Arc<AppContext>,
@@ -29,11 +25,11 @@ pub fn policy_service(
     let db = context.paths.data_dir.join(HISTORY_DB_FILE);
     let store = SqliteProposalStore::open(&db).with_context(|| format!("cannot open proposals in {}", db.display()))?;
     Ok(Arc::new(PolicyService::new(PolicyDeps {
-        model: Arc::new(LivePolicyModel { context }),
+        model: Arc::new(LivePolicyModel { context: context.clone() }),
         settings: Arc::new(SettingsUseCases::new(settings)),
         rulebooks: Arc::new(RulebookUseCases::new(rulebooks)),
         history: Arc::new(HistoryUseCases::new(history)),
-        gates: Arc::new(RepoGates),
+        gates: Arc::new(GlobalGates),
         store: Arc::new(store),
         now: chrono::Utc::now,
     })))
@@ -60,23 +56,13 @@ impl PolicyModel for LivePolicyModel {
     }
 }
 
-struct RepoGates;
+struct GlobalGates;
 
-impl GatePolicySource for RepoGates {
-    fn repo_gate(&self, repo_path: &str) -> RepoGate {
-        match load_config(Path::new(repo_path)) {
-            Ok(config) => RepoGate {
-                policy: config.gate_policy(),
-                check_names: config.checks.into_iter().map(|c| c.name).collect(),
-            },
-            Err(_) => RepoGate::default(),
-        }
-    }
-
-    fn with_server(&self, policy: GatePolicy, settings: &Value) -> GatePolicy {
+impl GatePolicySource for GlobalGates {
+    fn policy(&self, settings: &Value) -> GatePolicy {
         match serde_json::from_value::<ServerConfig>(settings.clone()) {
-            Ok(server) => apply_agent_policy(policy, &server),
-            Err(_) => policy,
+            Ok(server) => apply_agent_policy(server.review_config().gate_policy(), &server),
+            Err(_) => GatePolicy::default(),
         }
     }
 }
@@ -84,6 +70,8 @@ impl GatePolicySource for RepoGates {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    use std::path::Path;
 
     use super::*;
     use crate::history::infrastructure::SqliteRunRepository;
@@ -96,14 +84,15 @@ mod tests {
     fn context(dir: &Path, model: Option<Arc<dyn StructuredModel>>, env: EnvLookup) -> Arc<AppContext> {
         let store = FileStore::new(dir.join("config/credentials.toml"));
         let server = ServerConfig::default();
-        Arc::new(AppContext {
-            paths: AppPaths::with_dirs(dir.join("config"), dir.join("data")),
-            server: Arc::new(std::sync::RwLock::new(server)),
-            store: Arc::new(store),
-            settings_store: Arc::new(SqliteServerConfigStore::open(dir.join("data/qgate.db")).unwrap()),
+        let mut context = AppContext::new(
+            AppPaths::with_dirs(dir.join("config"), dir.join("data")),
+            Arc::new(std::sync::RwLock::new(server)),
+            Arc::new(store),
+            Arc::new(SqliteServerConfigStore::open(dir.join("data/qgate.db")).unwrap()),
             env,
-            model_override: model,
-        })
+        );
+        context.model_override = model;
+        Arc::new(context)
     }
 
     fn service(context: Arc<AppContext>) -> Arc<PolicyService> {
@@ -145,21 +134,13 @@ mod tests {
     }
 
     #[test]
-    fn repo_gates_read_qgate_toml_and_apply_server_agent_policies() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join(".qgate.toml"),
-            "[gate]\nfail_on = \"major\"\n\n[[checks]]\nname = \"unit\"\ncommand = [\"go\", \"test\"]\n",
-        )
-        .unwrap();
-        let gate = RepoGates.repo_gate(dir.path().to_str().unwrap());
-        assert_eq!(gate.policy.fail_on, Severity::Major);
-        assert_eq!(gate.check_names, vec!["unit"]);
-        assert_eq!(RepoGates.repo_gate("/definitely/missing"), RepoGate::default());
-
+    fn the_gate_policy_is_built_from_the_given_global_settings_and_agent_policies() {
         let mut settings = serde_json::to_value(ServerConfig::default()).unwrap();
+        settings["gate"]["fail_on"] = json!("major");
         settings["agents"]["tests"]["on_fail"] = json!("block");
-        assert!(RepoGates.with_server(GatePolicy::default(), &settings).fail_on_test_failure);
-        assert_eq!(RepoGates.with_server(GatePolicy::default(), &json!(1)), GatePolicy::default());
+        let policy = GlobalGates.policy(&settings);
+        assert_eq!(policy.fail_on, Severity::Major);
+        assert!(policy.fail_on_test_failure);
+        assert_eq!(GlobalGates.policy(&json!(1)), GatePolicy::default());
     }
 }

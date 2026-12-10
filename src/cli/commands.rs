@@ -1,5 +1,4 @@
 use std::io::{IsTerminal, Read};
-use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 
@@ -16,7 +15,6 @@ use crate::review::application::ReviewProgress;
 use crate::review::infrastructure::local_git::{DiffTarget, discover_root};
 use crate::review::infrastructure::snapshot::resolve_commit;
 use crate::settings::application::{CredentialName, delete_secret, store_secret};
-use crate::settings::infrastructure::write_template;
 use crate::tickets::application::{TicketKey, TicketSource};
 use crate::watch::application::ports::{RepoRegistry, RepoSource};
 use crate::watch::infrastructure::toml_registry::TomlRepoRegistry;
@@ -70,17 +68,6 @@ pub async fn review(context: Arc<AppContext>, args: ReviewArgs) -> Result<ExitCo
         }
     }
     Ok(ExitCode::from(if outcome.report.gate.passed { EXIT_OK } else { EXIT_GATE_FAILED }))
-}
-
-pub async fn init(repo: &Path) -> Result<ExitCode> {
-    let root = discover_root(repo).await?;
-    if write_template(&root)? {
-        println!("Created {}", root.join(".qgate.toml").display());
-        println!("Uncomment [[checks]] to run your tests/linters, and [jira] to check acceptance criteria.");
-    } else {
-        println!("{} already exists; left unchanged.", root.join(".qgate.toml").display());
-    }
-    Ok(ExitCode::from(EXIT_OK))
 }
 
 pub async fn repos(context: Arc<AppContext>, action: ReposAction) -> Result<ExitCode> {

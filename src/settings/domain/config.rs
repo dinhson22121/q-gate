@@ -6,6 +6,7 @@ use super::server::require_ref_token;
 use super::validation::{ValidationError, ValidationResult, require_non_empty, require_range};
 use crate::llm::is_pinned_model_id;
 use crate::review::application::{Category, CheckSpec, Confidence, GatePolicy, Severity, UnverifiablePolicy};
+use crate::review::domain::checks::{MAX_WHEN_FILE_CHARS, MAX_WHEN_FILES};
 
 const DEFAULT_MODEL: &str = "claude-opus-5-5";
 const MODEL_NOT_PINNED: &str = "must be a full, pinned model id such as claude-opus-5-5 (aliases like opus, sonnet, haiku, default, best, -latest and [1m] variants are not allowed)";
@@ -202,11 +203,18 @@ pub struct CheckConfig {
     pub command: Vec<String>,
     pub required: bool,
     pub timeout_secs: u64,
+    pub when_files: Vec<String>,
 }
 
 impl Default for CheckConfig {
     fn default() -> Self {
-        Self { name: String::new(), command: Vec::new(), required: true, timeout_secs: DEFAULT_CHECK_TIMEOUT_SECS }
+        Self {
+            name: String::new(),
+            command: Vec::new(),
+            required: true,
+            timeout_secs: DEFAULT_CHECK_TIMEOUT_SECS,
+            when_files: Vec::new(),
+        }
     }
 }
 
@@ -215,7 +223,27 @@ impl CheckConfig {
         let field = |name: &str| format!("checks[{index}].{name}");
         require_non_empty(&field("name"), &self.name)?;
         require_command(&field("command"), &self.command)?;
-        require_range(&field("timeout_secs"), self.timeout_secs, 1, MAX_CHECK_TIMEOUT_SECS)
+        require_range(&field("timeout_secs"), self.timeout_secs, 1, MAX_CHECK_TIMEOUT_SECS)?;
+        self.validate_when_files(&field("when_files"))
+    }
+
+    fn validate_when_files(&self, field: &str) -> ValidationResult {
+        if self.when_files.len() > MAX_WHEN_FILES {
+            return Err(ValidationError::new(field, format!("at most {MAX_WHEN_FILES} paths are allowed")));
+        }
+        if self.when_files.iter().any(|path| path.chars().count() > MAX_WHEN_FILE_CHARS) {
+            return Err(ValidationError::new(field, format!("paths are limited to {MAX_WHEN_FILE_CHARS} characters")));
+        }
+        for path in &self.when_files {
+            let escapes = path.starts_with('/') || path.split('/').any(|part| part == "..");
+            if path.trim().is_empty() || escapes || path.contains('\0') {
+                return Err(ValidationError::new(
+                    field,
+                    format!("'{path}' must be a relative path inside the repository"),
+                ));
+            }
+        }
+        Ok(())
     }
 
     fn to_spec(&self) -> CheckSpec {
@@ -224,6 +252,7 @@ impl CheckConfig {
             command: self.command.clone(),
             required: self.required,
             timeout_secs: self.timeout_secs,
+            when_files: self.when_files.clone(),
         }
     }
 }
@@ -428,7 +457,8 @@ mod tests {
                 name: "unit".into(),
                 command: vec!["go".into(), "test".into()],
                 required: false,
-                timeout_secs: 5
+                timeout_secs: 5,
+                when_files: Vec::new(),
             }]
         );
     }

@@ -9,6 +9,8 @@ fn settings() -> Value {
         "llm": {"claude_bin": "claude", "timeout_secs": 600},
         "notify": {"webhook_url": ""},
         "watch": {"run_repo_checks": true},
+        "gate": {"fail_on": "critical", "fail_on_incomplete": true, "fail_on_unmet_criteria": true},
+        "checks": [{"name": "tests", "command": ["go", "test"], "required": true, "timeout_secs": 60, "when_files": []}],
         "jira": {"base_url": "https://acme.atlassian.net"},
         "output": {"dir": "/data/reviews", "enabled": false},
         "dashboard": {"bind": "127.0.0.1:8080"}
@@ -30,20 +32,11 @@ fn setting(path: &str, value: &str) -> DraftSetting {
 }
 
 fn context<'a>(settings: &'a Value, rules: &'a [ExistingRule], repo: Option<&'a str>) -> ProposalContext<'a> {
-    ProposalContext {
-        settings,
-        locked: LOCKED,
-        restart_required: RESTART,
-        repo,
-        rules,
-        repo_gate: None,
-        existing_checks: CHECKS,
-    }
+    ProposalContext { settings, locked: LOCKED, restart_required: RESTART, repo, rules }
 }
 
 const LOCKED: &[String] = &[];
 const RESTART: &[String] = &[];
-const CHECKS: &[String] = &[];
 
 fn now() -> DateTime<Utc> {
     DateTime::parse_from_rfc3339("2026-11-21T10:00:00Z").unwrap().with_timezone(&Utc)
@@ -178,21 +171,49 @@ fn repository_items_need_a_repository_and_are_validated() {
         ..ProposalDraft::default()
     };
     let without_repo = validate_draft(&draft, &context(&settings, &rules, None));
-    assert!(without_repo.is_empty());
-    assert_eq!(without_repo.rejected.len(), 19);
+    assert_eq!(without_repo.rules.len(), 0);
+    assert_eq!(without_repo.rejected.iter().filter(|r| r.kind == "rule").count(), 7);
 
-    let existing = vec!["tests".to_string()];
-    let ctx = ProposalContext { existing_checks: &existing, ..context(&settings, &rules, Some("/repos/app")) };
-    let content = validate_draft(&draft, &ctx);
+    let content = validate_draft(&draft, &context(&settings, &rules, Some("/repos/app")));
     assert_eq!(content.rules.len(), 2);
     assert_eq!(content.rules[1].replaces, Some(("R1".to_string(), "Domain is pure".to_string())));
-    assert_eq!(content.gate.len(), 2, "unchanged fail_on_unmet_criteria is dropped; fail_on twice is rejected");
-    assert_eq!(content.gate[0].new, json!("major"));
-    assert!(!content.gate[0].loosening);
-    assert!(content.gate[1].loosening);
-    assert_eq!(content.checks.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["lint"]);
-    assert_eq!(content.rejected.len(), 5 + 3 + 5);
+    let gate: Vec<(&str, &Value, bool)> = content
+        .settings
+        .iter()
+        .filter(|c| c.path.starts_with("gate."))
+        .map(|c| (c.path.as_str(), &c.new, c.sensitivity.contains(&Sensitivity::GateLoosening)))
+        .collect();
+    assert_eq!(
+        gate,
+        [("gate.fail_on", &json!("major"), false), ("gate.fail_on_incomplete", &json!(false), true)],
+        "unchanged fail_on_unmet_criteria is dropped; fail_on twice, unknown and malformed values are rejected"
+    );
+    let checks = content.settings.iter().find(|c| c.path == "checks").expect("one combined checks change");
+    let names: Vec<&str> = checks.new.as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["tests", "lint"], "the existing check is kept, duplicates and invalid ones are rejected");
+    assert_eq!(checks.sensitivity, vec![Sensitivity::CheckCommands]);
+    assert_eq!(content.rejected.iter().filter(|r| r.kind == "gate").count(), 3);
+    assert_eq!(content.rejected.iter().filter(|r| r.kind == "check").count(), 5);
     assert!(!content.is_empty());
+}
+
+#[test]
+fn checks_are_not_proposed_when_locked_or_nothing_valid_is_left() {
+    let settings = settings();
+    let draft = ProposalDraft {
+        check_suggestions: vec![DraftCheck {
+            name: "x".into(),
+            command: vec!["x".into()],
+            timeout_secs: 1,
+            ..Default::default()
+        }],
+        ..ProposalDraft::default()
+    };
+    let locked = vec!["checks".to_string()];
+    let ctx = ProposalContext { locked: &locked, ..context(&settings, &[], None) };
+    assert!(validate_draft(&draft, &ctx).settings.is_empty());
+    let none = ProposalDraft { check_suggestions: vec![DraftCheck::default()], ..ProposalDraft::default() };
+    assert!(validate_draft(&none, &context(&settings, &[], None)).settings.is_empty());
 }
 
 #[test]

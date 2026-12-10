@@ -95,16 +95,15 @@ fn findings() -> Value {
 
 fn context(dir: &Path, reports_the_bug: bool) -> Arc<AppContext> {
     let store = FileStore::new(dir.join("config/credentials.toml"));
-    Arc::new(AppContext {
-        paths: AppPaths::with_dirs(dir.join("config"), dir.join("data")),
-        server: Arc::new(std::sync::RwLock::new(ServerConfig::default())),
-        store: Arc::new(store),
-        settings_store: Arc::new(
-            crate::settings::infrastructure::SqliteServerConfigStore::open(dir.join("data/qgate.db")).unwrap(),
-        ),
-        env: Arc::new(|_: &str| None),
-        model_override: Some(Arc::new(ScriptedModel { reports_the_bug })),
-    })
+    let mut context = AppContext::new(
+        AppPaths::with_dirs(dir.join("config"), dir.join("data")),
+        Arc::new(std::sync::RwLock::new(ServerConfig::default())),
+        Arc::new(store),
+        Arc::new(crate::settings::infrastructure::SqliteServerConfigStore::open(dir.join("data/qgate.db")).unwrap()),
+        Arc::new(|_: &str| None),
+    );
+    context.model_override = Some(Arc::new(ScriptedModel { reports_the_bug }));
+    Arc::new(context)
 }
 
 fn write_case(cases: &Path) {
@@ -467,42 +466,24 @@ async fn with_tests_takes_the_test_agent_path_without_breaking_the_review() {
 }
 
 #[test]
-fn flags_override_the_config_file_which_overrides_the_defaults() {
+fn flags_override_the_global_settings_which_override_the_defaults() {
     let work = tempfile::tempdir().unwrap();
-    let file = work.path().join("custom.toml");
-    std::fs::write(&file, "[llm]\nmodel = \"claude-sonnet-5-5\"\neffort = \"low\"\n[gate]\nfail_on = \"minor\"\n")
-        .unwrap();
-    let args = |model: Option<&str>, effort, config: Option<&Path>| EvalRunArgs {
-        model: model.map(String::from),
-        effort,
-        config: config.map(Path::to_path_buf),
-        ..run_args(work.path())
-    };
+    let context = context(work.path(), true);
+    context.server.write().unwrap().llm.model = "claude-sonnet-5-5".into();
+    context.server.write().unwrap().gate.fail_on = crate::review::application::Severity::Minor;
+    let args =
+        |model: Option<&str>, effort| EvalRunArgs { model: model.map(String::from), effort, ..run_args(work.path()) };
 
-    let defaults = resolve_config(&args(None, None, None)).unwrap();
-    let from_file = resolve_config(&args(None, None, Some(&file))).unwrap();
+    let from_settings = resolve_config(&context, &args(None, None)).unwrap();
     let overridden =
-        resolve_config(&args(Some("claude-opus-5-5"), Some(crate::settings::application::Effort::Max), Some(&file)))
+        resolve_config(&context, &args(Some("claude-opus-5-5"), Some(crate::settings::application::Effort::Max)))
             .unwrap();
 
-    assert_eq!(defaults, Config::default());
-    assert_eq!(from_file.llm.model, "claude-sonnet-5-5");
-    assert_eq!(from_file.llm.effort.as_str(), "low");
-    assert_eq!(from_file.gate, overridden.gate);
-    assert_ne!(from_file.gate, Config::default().gate);
+    assert_eq!(from_settings.llm.model, "claude-sonnet-5-5");
+    assert_eq!(from_settings.gate.fail_on, crate::review::application::Severity::Minor);
+    assert_eq!(from_settings.gate, overridden.gate);
     assert_eq!(overridden.llm.model, "claude-opus-5-5");
     assert_eq!(overridden.llm.effort.as_str(), "max");
-}
-
-#[test]
-fn unreadable_or_invalid_config_files_are_errors() {
-    let work = tempfile::tempdir().unwrap();
-    let invalid = work.path().join("bad.toml");
-    std::fs::write(&invalid, "[llm]\nmodel = \"opus\"\n").unwrap();
-    let with = |path: std::path::PathBuf| EvalRunArgs { config: Some(path), ..run_args(work.path()) };
-
-    assert!(resolve_config(&with(work.path().join("missing.toml"))).unwrap_err().to_string().contains("cannot read"));
-    assert!(resolve_config(&with(invalid)).is_err());
 }
 
 #[tokio::test]
@@ -536,7 +517,9 @@ fn model_and_effort_flags_are_validated() {
         crate::cli::args::Cli::try_parse_from(argv)
     };
 
-    assert!(parse(&["--model", "claude-opus-5-5", "--effort", "xhigh", "--config", "a.toml"]).is_ok());
+    assert!(parse(&["--model", "claude-opus-5-5", "--effort", "xhigh"]).is_ok());
+    let removed = parse(&["--config", "a.toml"]).unwrap();
+    assert!(crate::cli::removed_notice(&removed.command).is_some(), "file configs are gone");
     assert!(parse(&["--model", "opus"]).is_err());
     assert!(parse(&["--model", "claude-opus-5-5[1m]"]).is_err());
     assert!(parse(&["--effort", "extreme"]).is_err());
@@ -553,24 +536,18 @@ impl crate::watch::application::ports::RepoSource for FixedRepos {
 }
 
 #[tokio::test]
-async fn registered_repos_report_their_effective_model() {
+async fn registered_repos_report_the_global_model() {
     use crate::cli::eval::runner::RegisteredRepoModels;
     use crate::eval::application::RepoModels;
     use crate::watch::domain::repo::WatchedRepo;
     let dir = tempfile::tempdir().unwrap();
-    let (custom, plain, broken) = (dir.path().join("custom"), dir.path().join("plain"), dir.path().join("broken"));
-    for path in [&custom, &plain, &broken] {
-        std::fs::create_dir(path).unwrap();
-    }
-    std::fs::write(custom.join(".qgate.toml"), "[llm]\nmodel = \"claude-opus-5-5\"\n").unwrap();
-    std::fs::write(broken.join(".qgate.toml"), "not toml [").unwrap();
-    let repos = FixedRepos([custom, plain, broken].into_iter().map(WatchedRepo::from_path).collect());
+    let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+    let context = context(dir.path(), true);
+    context.server.write().unwrap().llm.model = "claude-sonnet-5-5".into();
+    let repos = FixedRepos([first, second].into_iter().map(WatchedRepo::from_path).collect());
 
-    let models = RegisteredRepoModels::new(Arc::new(repos)).list().await;
+    let models = RegisteredRepoModels::new(Arc::new(repos), context).list().await;
 
     let names: Vec<(&str, &str)> = models.iter().map(|m| (m.repo.as_str(), m.model.as_str())).collect();
-    assert_eq!(
-        names,
-        [("custom", "claude-opus-5-5"), ("plain", crate::settings::application::Config::default().llm.model.as_str())]
-    );
+    assert_eq!(names, [("first", "claude-sonnet-5-5"), ("second", "claude-sonnet-5-5")]);
 }

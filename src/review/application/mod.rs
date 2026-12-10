@@ -20,8 +20,8 @@ pub use crate::review::domain::callers::{CallerContext, CallerSite};
 pub use crate::review::domain::checks::{CheckOutcome, CheckResult, CheckSpec};
 pub use crate::review::domain::feedback::{FeedbackMark, FindingFeedback};
 pub use crate::review::domain::finding::{Category, Confidence, Finding, PreventionRule, Severity};
-pub use crate::review::domain::gate::{GateDecision, GatePolicy, UnverifiablePolicy};
-pub use crate::review::domain::report::{ReviewReport, SkipReason, SkippedFile, TokenUsage};
+pub use crate::review::domain::gate::{GateDecision, GatePolicy, GateStamp, UnverifiablePolicy};
+pub use crate::review::domain::report::{ReviewReport, SettingsStamp, SkipReason, SkippedFile, TokenUsage};
 pub use crate::review::domain::reproduce::{Demotion, Reproduce};
 pub use crate::review::domain::requirements::{
     AcceptanceCriterion, CriterionAssessment, CriterionStatus, EvidenceRef, HumanInput, HumanMark, Requirements,
