@@ -333,13 +333,20 @@ p { margin: 4px 0; }
   ];
 
   const SECTIONS = [
-    { id: "model", title: "Review model", blocks: [
+    { id: "team", title: "Review team", blocks: [
+      { intro: "The lead reviews the diff and decides the gate. Sub-agents analyse the ticket, write and run tests, reproduce critical findings and check the architecture. Each side has its own model so you can balance quality and cost." },
+      sub("Lead (reviewer)", "Reads the diff once per review; its findings drive the gate."),
       f("llm.model", "Model", "select", { options: MODELS }),
       f("llm.effort", "Effort", "select", { options: EFFORTS }),
       f("llm.concurrency", "Reviews run in parallel (1-16)", "int"),
       f("llm.audit_findings", "Audit findings before they are reported", "bool"),
       f("llm.claude_bin", "Claude CLI binary (llm.claude_bin)", "text", { hint: "Path of the `claude` executable (Claude Code, on your subscription). Admin-only: set QGATE_CLAUDE_BIN. Log in with `claude login` or CLAUDE_CODE_OAUTH_TOKEN." }),
       f("llm.timeout_secs", "CLI timeout (llm.timeout_secs)", "int", { hint: "Seconds one `claude -p` run may take. Admin-only: set QGATE_CLI_TIMEOUT_SECS." }),
+      sub("Sub-agents", "Called many times per review, so a lighter model saves cost. Configure each task under Sub-agent tasks."),
+      f("agents.enabled", "Run the sub-agents", "bool"),
+      f("agents.model", "Model", "select", { options: MODELS }),
+      f("agents.effort", "Effort", "select", { options: EFFORTS }),
+      f("agents.max_parallel", "Sub-agents running in parallel (1-8)", "int"),
     ] },
     { id: "gate", title: "Quality gate", blocks: [
       f("gate.fail_on", "Fail the gate at severity", "select", { options: SEVERITIES }),
@@ -388,11 +395,7 @@ p { margin: 4px 0; }
         disabled: v === "states" ? "States are judged by the model from code alone, so they can never block." : null })),
         hint: "A blocking check must also be enabled under Checks." }),
     ] },
-    { id: "agents", title: "Agents", blocks: [
-      f("agents.enabled", "Run the multi-agent ticket review", "bool"),
-      f("agents.model", "Model", "select", { options: MODELS }),
-      f("agents.effort", "Effort", "select", { options: EFFORTS }),
-      f("agents.max_parallel", "Agents running in parallel (1-8)", "int"),
+    { id: "agents", title: "Sub-agent tasks", blocks: [
       sub("Ticket analyst"),
       f("agents.ticket_analyst.enabled", "Analyse the ticket before reviewing", "bool"),
       f("agents.ticket_analyst.include_parent_story", "Include the parent Story and Epic (criteria and design links)", "bool"),
