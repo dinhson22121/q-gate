@@ -19,6 +19,14 @@ const ART: &[(&str, &[u8])] = &[
     ("git-night.png", include_bytes!("assets/art/git-night.png")),
     ("empty-repos.jpg", include_bytes!("assets/art/empty-repos.jpg")),
     ("empty-repos-night.jpg", include_bytes!("assets/art/empty-repos-night.jpg")),
+    ("empty-runs.jpg", include_bytes!("assets/art/empty-runs.jpg")),
+    ("empty-runs-night.jpg", include_bytes!("assets/art/empty-runs-night.jpg")),
+    ("empty-rulebook.jpg", include_bytes!("assets/art/empty-rulebook.jpg")),
+    ("empty-rulebook-night.jpg", include_bytes!("assets/art/empty-rulebook-night.jpg")),
+    ("empty-eval.jpg", include_bytes!("assets/art/empty-eval.jpg")),
+    ("empty-eval-night.jpg", include_bytes!("assets/art/empty-eval-night.jpg")),
+    ("empty-redteam.jpg", include_bytes!("assets/art/empty-redteam.jpg")),
+    ("empty-redteam-night.jpg", include_bytes!("assets/art/empty-redteam-night.jpg")),
     ("folder.svg", include_bytes!("assets/art/folder.svg")),
 ];
 

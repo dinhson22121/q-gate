@@ -64,7 +64,6 @@ tr.selected td { background: var(--selected); }
 <script>
 "use strict";
 (() => {
-  const EMPTY_TEXT = "No eval yet \u2014 run `qgate eval` (see README).";
   const SHORT_HASH = 12;
   const $ = (id) => document.getElementById(id);
 
@@ -121,7 +120,7 @@ tr.selected td { background: var(--selected); }
   function renderStatus(status) {
     const latest = status.latest;
     if (!latest) {
-      replace($("status"), el("p", { class: "empty" }, EMPTY_TEXT));
+      replace($("status"), el("div", { class: "empty-state" }, el("div", { class: "art eval", role: "img", "aria-label": "Seedlings growing in pots beside a watering can" }), el("p", { class: "title" }, "No eval yet"), el("p", { class: "text" }, "Run qgate eval to add a data point (see README).")));
       return;
     }
     const s = latest.summary;
