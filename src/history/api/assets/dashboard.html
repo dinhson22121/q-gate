@@ -10,7 +10,7 @@
 <style>
 .tiles { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
 .tile { background: var(--sub); border: 0; border-radius: 16px; box-shadow: var(--shadow-soft); padding: 12px 18px; min-width: 130px; }
-.tile .label { font-size: 12px; color: rgba(var(--ink), .5); font-weight: 300; text-transform: none; letter-spacing: 0; margin-top: 0; }
+.tile .label { font-size: 12px; color: var(--muted); font-weight: 500; text-transform: none; letter-spacing: 0; margin-top: 0; }
 .tile .value { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
 .filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-top: 16px; }
 .filters label { margin-bottom: 0; }
@@ -20,7 +20,7 @@ main { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); max-width: none;
 .table-wrap { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 10px 10px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
-th { font-size: 12px; color: rgba(var(--ink), .6); font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+th { font-size: 12px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
 td.num { font-variant-numeric: tabular-nums; }
 tr.run-row { cursor: pointer; transition: background .15s var(--ease); }
 tr.run-row:hover { background: var(--main); }

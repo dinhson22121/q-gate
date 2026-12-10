@@ -16,7 +16,7 @@
 .table-wrap { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; white-space: nowrap; }
-th { font-size: 12px; color: rgba(var(--ink), .6); font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
+th { font-size: 12px; color: var(--muted); font-weight: 700; text-transform: uppercase; letter-spacing: .05em; }
 td.num, th.num { font-variant-numeric: tabular-nums; text-align: right; }
 td.wrap { white-space: normal; min-width: 220px; }
 tr.pick { cursor: pointer; }
@@ -25,7 +25,7 @@ tr.selected td { background: var(--selected); }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; margin: 12px 0; }
 .stat { background: var(--main); border-radius: 12px; padding: 10px 14px; }
 .stat .value { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.stat .name { font-size: 12px; color: rgba(var(--ink), .6); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
+.stat .name { font-size: 12px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
 .meta { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: center; }
 .delta-up { color: var(--ok-fg); font-weight: 600; }
 .delta-down { color: var(--bad-fg); font-weight: 600; }
