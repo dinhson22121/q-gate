@@ -9,10 +9,26 @@
 <!--qgate:head-->
 <style>
 @media (max-width: 480px) { main { padding-left: 0; padding-right: 0; } }
-.hint { color: var(--subtle); font-size: 13px; margin: -2px 0 14px; }
+.hint { color: var(--muted); font-size: 14px; margin: -2px 0 14px; }
 .hint .tag-git { margin: 0 2px; }
-.jump { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
-.jump input { flex: 1 1 260px; min-width: 0; }
+.jump { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin: 0 0 16px; }
+.path-field { flex: 1 1 320px; flex-direction: row; align-items: center; gap: 10px; margin: 0; padding: 0 14px; border: 1.5px solid var(--border); border-radius: 12px; background: var(--input-bg); color: var(--muted); }
+.path-field:focus-within { border-color: var(--primary); }
+.path-field input { flex: 1; min-width: 0; height: 44px; padding: 0; border: 0; background: none; font-size: 16px; outline: none; }
+.jump button { display: inline-flex; align-items: center; gap: 8px; height: 46px; padding: 0 18px; font-size: 16px; }
+.jump button svg { width: 20px; height: 20px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.folder-table { overflow-x: auto; border: 1.5px solid var(--border); border-radius: 12px; background: var(--sub); }
+.folder-table table { width: 100%; min-width: 520px; border-collapse: collapse; font-size: 16px; }
+.folder-table th { padding: 10px 16px; background: var(--selected); color: var(--text); font-weight: 500; text-align: left; }
+.folder-table th.source { width: 160px; }
+.folder-table th.action { width: 160px; }
+.folder-table td { padding: 8px 16px; border-top: 1px solid var(--line); }
+.folder-table tr:hover td { background: color-mix(in srgb, var(--selected) 45%, transparent); }
+.folder-table .open { display: inline-flex; align-items: center; gap: 12px; height: auto; padding: 4px 0; border: 0; background: none; color: var(--text); font: inherit; text-align: left; }
+.folder-table .open:hover { background: none; color: var(--primary-dark); }
+.folder-table .src { display: inline-flex; align-items: center; gap: 8px; }
+.folder-table td button.primary, .folder-table td button:disabled { height: 34px; padding: 0 20px; border-radius: 9px; }
 .crumbs { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 0 0 14px; font-size: 13px; }
 .crumbs .crumb { height: auto; padding: 4px 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--main); color: var(--muted); font-size: 13px; font-weight: 500; line-height: 1.4; cursor: pointer; transition: background .15s var(--ease), transform .15s var(--ease); }
 .crumbs .crumb:hover { background: var(--selected); color: var(--text); transform: translateY(-1px); }
@@ -25,13 +41,10 @@
 .browse-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .browse-list li { display: flex; gap: 10px; align-items: center; background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 2px 8px 2px 2px; transition: background .15s var(--ease), transform .15s var(--ease); }
 .browse-list li:hover { background: var(--selected); transform: translateY(-1px); }
-.row-open { flex: 1 1 auto; min-width: 0; height: auto; display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 0; background: none; color: var(--text); text-align: left; font-weight: 500; line-height: 1.4; border-radius: 12px; }
-.row-open:hover { background: none; }
-.row-open .chev { flex: 0 0 auto; color: var(--subtle); font-size: 15px; width: 14px; text-align: center; }
-.row-open .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row-actions { display: flex; gap: 8px; align-items: center; flex: 0 0 auto; padding-right: 4px; }
 .imp-name { flex: 1 1 auto; min-width: 0; padding: 10px 12px; }
-.tag-git { display: inline-flex; align-items: center; border-radius: 9999px; padding: 0 8px; font-size: 11px; font-weight: 700; letter-spacing: .03em; text-transform: uppercase; line-height: 18px; background: var(--info-bg); color: var(--info-fg); }
+.tag-git { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; font-weight: 600; color: var(--text); }
+.tag-git .icon-git { width: 18px; height: 18px; }
 .browse-list li { flex-wrap: wrap; }
 .scan-wrap { flex: 1 1 100%; display: flex; flex-direction: column; gap: 8px; padding: 2px 4px 6px; }
 .scan-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; }
@@ -76,12 +89,12 @@
   </section>
   <section class="panel">
     <h2>Browse &amp; import</h2>
-    <p class="hint">Navigate to a folder on this machine, then import the Git repository you want qgate to review. A folder tagged <span class="tag-git">git</span> is a repository you can import.</p>
+    <p class="hint">Navigate to a folder on this machine, then import the Git repository you want qgate to review. Folders marked <span class="tag-git"><span class="icon-git" aria-hidden="true"></span>Git</span> are repositories you can import.</p>
     <p class="hint" id="host-line" hidden>Folder on your machine (read-only): <span class="mono" id="host-root"></span></p>
     <div class="jump">
-      <input id="jump-path" type="text" autocomplete="off" spellcheck="false" aria-label="Repository path to import">
-      <button type="button" id="jump-open">Open</button>
-      <button type="button" class="primary" id="jump-import">Import</button>
+      <label class="path-field"><span class="icon-folder" aria-hidden="true"></span><span class="sr-only">Folder path</span><input id="jump-path" type="text" autocomplete="off" spellcheck="false"></label>
+      <button type="button" id="jump-open"><span class="icon-folder" aria-hidden="true"></span>Browse</button>
+      <button type="button" class="primary" id="jump-import"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M4 16v4h16v-4"/></svg>Import</button>
     </div>
     <nav class="crumbs" id="crumbs" aria-label="Current folder"></nav>
     <div id="cwd-git"></div>
@@ -185,7 +198,10 @@
     });
     replace($("imported"), rows.length
       ? el("ul", { class: "browse-list" }, rows)
-      : el("p", { class: "empty" }, "No repository imported yet — browse below and import one."));
+      : el("div", { class: "empty-state" },
+        el("div", { class: "art repos", role: "img", "aria-label": "An empty code folder beside a garden gate" }),
+        el("p", { class: "title" }, "No repositories yet"),
+        el("p", { class: "text" }, "Import a repository below to start reviewing your code.")));
     if (focused) {
       focused.input.focus();
       focused.input.setSelectionRange(caret[0], caret[1]);
@@ -432,21 +448,24 @@
       replace($("cwd-git"));
     }
 
+    const open = (path, label, up) => el("button", { type: "button", class: "open", onclick: guarded(() => browse(path)) },
+      up ? el("span", { "aria-hidden": "true" }, "↑") : el("span", { class: "icon-folder", "aria-hidden": "true" }), label);
     const rows = [];
-    if (listing.parent) {
-      rows.push(el("li", {}, el("button", { type: "button", class: "row-open", onclick: guarded(() => browse(listing.parent)) },
-        el("span", { class: "chev" }, "↑"), el("span", { class: "nm" }, "Up one level"))));
-    }
+    if (listing.parent) rows.push(el("tr", {}, el("td", { colspan: "3" }, open(listing.parent, "Up one level", true))));
     for (const entry of listing.entries) {
-      rows.push(el("li", {},
-        el("button", { type: "button", class: "row-open", onclick: guarded(() => browse(entry.path)) },
-          el("span", { class: "chev" }, "›"), el("span", { class: "nm" }, entry.name)),
-        el("span", { class: "row-actions" },
-          entry.is_git_root && el("span", { class: "tag-git" }, "git"),
-          entry.is_git_root && importButton(entry.path))));
+      rows.push(el("tr", {},
+        el("td", {}, open(entry.path, entry.name)),
+        el("td", {}, entry.is_git_root
+          ? el("span", { class: "src" }, el("span", { class: "icon-git", "aria-hidden": "true" }), "Git")
+          : el("span", { class: "muted" }, "Folder")),
+        el("td", {}, entry.is_git_root ? importButton(entry.path) : null)));
     }
-    if (listing.truncated) rows.push(el("li", {}, el("span", { class: "imp-name muted" }, "More folders exist than are shown.")));
-    replace($("folders"), rows.length ? el("ul", { class: "browse-list" }, rows) : el("p", { class: "empty" }, "No subfolders here."));
+    if (listing.truncated) rows.push(el("tr", {}, el("td", { colspan: "3", class: "muted" }, "More folders exist than are shown.")));
+    replace($("folders"), rows.length
+      ? el("div", { class: "folder-table" }, el("table", {},
+          el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "Repository"), el("th", { scope: "col", class: "source" }, "Source"), el("th", { scope: "col", class: "action" }, "Action"))),
+          el("tbody", {}, rows)))
+      : el("p", { class: "empty" }, "No subfolders here."));
   }
 
   const isImported = (path) => state.imported.some((repo) => repo.path === path);

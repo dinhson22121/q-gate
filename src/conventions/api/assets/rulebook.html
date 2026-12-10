@@ -9,15 +9,15 @@
 <!--qgate:head-->
 <style>
 .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-top: 14px; }
-.filters label { display: flex; flex-direction: column; font-size: 13px; font-weight: 500; color: rgba(var(--ink), .6); gap: 4px; }
+.filters label { display: flex; flex-direction: column; font-size: 13px; font-weight: 500; color: var(--muted); gap: 4px; }
 main { grid-template-columns: minmax(0, 1fr); }
 #groups { display: flex; flex-direction: column; gap: 16px; }
 .summary { background: var(--sub); border-radius: 16px; box-shadow: var(--shadow-soft); padding: 12px 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
-.summary .built { font-size: 13px; font-weight: 500; color: rgba(var(--ink), .6); }
+.summary .built { font-size: 13px; font-weight: 500; color: var(--muted); }
 .summary .counts { display: flex; flex-wrap: wrap; gap: 6px; margin-left: auto; }
 .group { background: var(--sub); border-radius: 16px; box-shadow: var(--shadow-soft); overflow: hidden; }
 .group-head { display: flex; align-items: center; gap: 10px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
-.group-head h2 { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: rgba(var(--ink), .6); margin: 0; }
+.group-head h2 { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin: 0; }
 .group-head .chip { margin-left: auto; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
 .dot.ok { background: var(--ok-fg); }
@@ -42,11 +42,11 @@ details.howto { padding: 12px 16px; }
 details.howto > summary { cursor: pointer; font-weight: 500; list-style: none; }
 details.howto > summary::-webkit-details-marker { display: none; }
 details.howto[open] > summary { margin-bottom: 8px; font-weight: 700; }
-details.howto p { margin: 0; font-weight: 300; }
+details.howto p { margin: 0; font-weight: 500; }
 .rule.editing, .rule.editing:hover { gap: 10px; background: var(--selected); }
-.rule .f-lbl { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: rgba(var(--ink), .6); }
+.rule .f-lbl { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
 .rule input[type="text"], .rule textarea { font: 500 14px/1.4 var(--sans); color: rgb(var(--ink)); background: var(--input-bg); border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; width: 100%; }
-.rule textarea { resize: vertical; font-weight: 300; }
+.rule textarea { resize: vertical; font-weight: 500; }
 .rule-head { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; }
 .rule-head .title { font-weight: 700; font-size: 16px; flex: 1 1 240px; color: rgb(var(--ink)); }
 .rule-actions { display: flex; gap: 8px; }
