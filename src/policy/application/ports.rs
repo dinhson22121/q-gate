@@ -29,8 +29,6 @@ pub struct PolicyPrompt {
     pub locked: Vec<String>,
     pub repo: Option<String>,
     pub rules: Vec<ExistingRule>,
-    pub repo_gate: Option<GatePolicy>,
-    pub existing_checks: Vec<String>,
 }
 
 pub trait PolicyModel: Send + Sync {
@@ -97,15 +95,8 @@ pub trait RunHistory: Send + Sync {
     fn repo_paths(&self) -> Result<Vec<String>, PolicyError>;
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct RepoGate {
-    pub policy: GatePolicy,
-    pub check_names: Vec<String>,
-}
-
 pub trait GatePolicySource: Send + Sync {
-    fn repo_gate(&self, repo_path: &str) -> RepoGate;
-    fn with_server(&self, policy: GatePolicy, settings: &Value) -> GatePolicy;
+    fn policy(&self, settings: &Value) -> GatePolicy;
 }
 
 pub trait ProposalStore: Send + Sync {

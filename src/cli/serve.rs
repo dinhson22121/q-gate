@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
@@ -11,9 +10,15 @@ use super::agents::{redteam_service, rulebook_service};
 use super::eval::runner::{ContextProvenance, RegisteredRepoModels};
 use super::login::{dashboard_secret, login_url};
 use super::merge_watch::{MergeWatchDeps, merge_watcher};
-use super::pipeline::{AppContext, ReviewPipeline, ReviewRequest, load_review_config};
+use super::pipeline::{AppContext, ReviewPipeline, ReviewRequest};
 use super::policy::policy_service;
+use super::runtime::{
+    ChangeDispatcher, LiveNotifier, LiveRepoSource, WatchRuntime, WebhookChangeNotifier, change_limits, watch_config,
+};
 use crate::access::api::{AccessState, protect};
+use crate::changeover::api::{ChangeoverApiState, router as changeover_router};
+use crate::changeover::application::ChangeoverService;
+use crate::changeover::infrastructure::SqliteJobStore;
 use crate::cli::pipeline::HISTORY_DB_FILE;
 use crate::conventions::{RulebookApiState, router as rulebook_router};
 use crate::eval::infrastructure::SqliteEvalStore;
@@ -29,23 +34,23 @@ use crate::review::application::NoProgress;
 use crate::review::infrastructure::local_git::DiffTarget;
 use crate::review::infrastructure::snapshot::sweep_stale_snapshots;
 use crate::settings::api::{SettingsApiState, router as settings_router};
+use crate::settings::application::transfer::KeyRing;
 use crate::settings::domain::ReposConfig;
+use crate::settings::infrastructure::SqliteKeyRing;
 use crate::tickets::infrastructure::JiraOauthClient;
 use crate::watch::api::{ReposApiState, router as repos_router};
 use crate::watch::application::pick_ticket::{
     ListMainTickets, MainTicketList, ManualScanner, PickError, ResolveTicketScan, TicketScan,
 };
-use crate::watch::application::ports::{CommitEvent, CommitReviewer, CommitVerdict, Notifier, WatchError};
-use crate::watch::application::watch_commits::{WatchCommits, WatchConfig};
+use crate::watch::application::ports::{CommitEvent, CommitReviewer, CommitVerdict, WatchError};
+use crate::watch::application::watch_commits::WatchCommits;
 use crate::watch::infrastructure::composite_registry::CompositeRegistry;
 use crate::watch::infrastructure::fs_browser::repos_root_from_env;
 use crate::watch::infrastructure::git_inspector::GitRepoInspector;
 use crate::watch::infrastructure::instance_guard::InstanceGuard;
-use crate::watch::infrastructure::log_notifier::{LogNotifier, TeeNotifier};
 use crate::watch::infrastructure::main_history::GitMainHistory;
 use crate::watch::infrastructure::scan_registry::ScanRepoRegistry;
 use crate::watch::infrastructure::toml_registry::TomlRepoRegistry;
-use crate::watch::infrastructure::webhook_notifier::WebhookNotifier;
 use crate::web::ApiToken;
 
 const LOCK_FILE: &str = "watch.lock";
@@ -85,17 +90,40 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     let eval_store = Arc::new(SqliteEvalStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?);
     let feedback = Arc::new(FeedbackService::new(feedback_store.clone()));
     let criteria = Arc::new(CriterionVerifications::new(feedback_store));
+    let runtime = WatchRuntime::new(&server, context.paths.config_dir.join(REPOS_FILE));
     let merges = merge_watcher(
         context.clone(),
-        repo_source(&context),
+        runtime.clone(),
         MergeWatchDeps { history: history.clone(), feedback: feedback.clone(), eval_store: eval_store.clone() },
     );
+    let db = context.paths.data_dir.join(HISTORY_DB_FILE);
+    let keys: Arc<dyn KeyRing> = Arc::new(SqliteKeyRing::open(&db)?);
+    let changes = Arc::new(ChangeoverService::new(
+        Arc::new(SqliteJobStore::open(&db)?),
+        Arc::new(ChangeDispatcher {
+            context: context.clone(),
+            deps: settings_deps.clone(),
+            keys: keys.clone(),
+            runtime: runtime.clone(),
+        }),
+        Arc::new(WebhookChangeNotifier { context: context.clone() }),
+        context.activity.clone(),
+        Arc::new(|| chrono::Utc::now().timestamp()),
+        {
+            let context = context.clone();
+            Arc::new(move || change_limits(&context))
+        },
+    ));
+    changes.recover()?;
     let settings_page = settings_router(SettingsApiState::new(
         settings_deps,
         hosts.clone(),
         token.clone(),
         Arc::new(JiraOauthClient::atlassian()),
+        keys,
+        changes.clone(),
     ))
+    .merge(changeover_router(ChangeoverApiState::new(changes.clone(), hosts.clone(), token.clone())))
     .merge(rulebook_router(RulebookApiState::new(rulebooks, hosts.clone(), token.clone())))
     .merge(repos_router(
         ReposApiState::new(
@@ -111,7 +139,7 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     .merge(eval_router(EvalApiState::new(
         eval_store,
         Arc::new(ContextProvenance::new(context.clone())),
-        Arc::new(RegisteredRepoModels::new(Arc::new(repo_source(&context)))),
+        Arc::new(RegisteredRepoModels::new(Arc::new(repo_source(&context)), context.clone())),
     )))
     .merge(policy_router(PolicyApiState::new(policy, hosts, token)));
     let dashboard_stop = stop_tx.clone();
@@ -125,24 +153,23 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     };
     let watcher = WatchCommits::new(
         GitRepoInspector::new(),
-        PipelineReviewer { pipeline: ReviewPipeline::new(context.clone(), Some(history)) },
-        build_notifier(&server.notify.webhook_url)?,
-        repo_source(&context),
-        WatchConfig {
-            poll_interval: Duration::from_secs(server.watch.poll_interval_secs),
-            max_concurrent_reviews: server.watch.max_concurrent_reviews,
-            remote: server.watch.remote.clone(),
-            base_branch: server.watch.base_branch.clone(),
-            ..WatchConfig::default()
-        },
-    );
+        PipelineReviewer { context: context.clone(), pipeline: ReviewPipeline::new(context.clone(), Some(history)) },
+        LiveNotifier(runtime.clone()),
+        LiveRepoSource(runtime.clone()),
+        watch_config(&server.watch),
+    )
+    .with_live(runtime.live());
     println!(
         "qgate: dashboard on http://{addr} · settings on http://{addr}/settings · watching {}",
         watched_description(&server.repos)
     );
     println!("Dashboard: {login_link}");
-    let (dashboard_result, report, ()) =
-        tokio::join!(dashboard, watcher.run(stopped(stop_rx.clone())), merges.run(stopped(stop_rx)));
+    let (dashboard_result, report, (), ()) = tokio::join!(
+        dashboard,
+        watcher.run(stopped(stop_rx.clone())),
+        merges.run(stopped(stop_rx.clone())),
+        changes.run(stopped(stop_rx))
+    );
     println!("qgate: stopped after {} review(s), {} aborted", report.reviews_completed, report.reviews_aborted);
     dashboard_result.with_context(|| format!("dashboard failed on {addr}"))
 }
@@ -171,20 +198,18 @@ fn watched_description(repos: &ReposConfig) -> String {
 }
 
 struct PipelineReviewer {
+    context: Arc<AppContext>,
     pipeline: ReviewPipeline,
 }
 
 impl CommitReviewer for PipelineReviewer {
     async fn review_commit(&self, event: &CommitEvent) -> Result<CommitVerdict, WatchError> {
-        let enabled = load_review_config(&event.repo.path, &review_target(event))
-            .await
-            .map(|c| c.watch.enabled && c.watch.review_on_push)
-            .map_err(|e| WatchError::Config(format!("{e:#}")))?;
-        if !enabled {
+        let watch = self.context.effective().map_err(|e| WatchError::Config(format!("{e:#}")))?.review.watch;
+        if !(watch.enabled && watch.review_on_push) {
             return Ok(CommitVerdict {
                 passed: true,
                 blocking_issues: 0,
-                summary: "push review disabled in .qgate.toml".into(),
+                summary: "push review disabled in the settings".into(),
                 run_id: None,
             });
         }
@@ -311,28 +336,6 @@ fn summarize_report(report: &crate::review::application::ReviewReport) -> String
     format!("{} finding(s){criteria}, {} check(s)", report.findings.len(), report.checks.len())
 }
 
-enum AnyNotifier {
-    Log(LogNotifier),
-    LogAndWebhook(TeeNotifier<LogNotifier, WebhookNotifier>),
-}
-
-impl Notifier for AnyNotifier {
-    async fn notify(&self, title: &str, body: &str) {
-        match self {
-            Self::Log(n) => n.notify(title, body).await,
-            Self::LogAndWebhook(n) => n.notify(title, body).await,
-        }
-    }
-}
-
-fn build_notifier(webhook_url: &str) -> Result<AnyNotifier> {
-    if webhook_url.trim().is_empty() {
-        return Ok(AnyNotifier::Log(LogNotifier::new()));
-    }
-    let webhook = WebhookNotifier::new(webhook_url).context("invalid notify.webhook_url")?;
-    Ok(AnyNotifier::LogAndWebhook(TeeNotifier::new(LogNotifier::new(), webhook)))
-}
-
 async fn stopped(mut stop: watch::Receiver<bool>) {
     let _ = stop.wait_for(|stopped| *stopped).await;
 }
@@ -372,15 +375,10 @@ pub(super) async fn wait_for_termination() {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::watch::application::ports::{RepoRegistry, RepoSource};
-
-    #[test]
-    fn notifier_uses_webhook_only_when_configured() {
-        assert!(matches!(build_notifier("").unwrap(), AnyNotifier::Log(_)));
-        assert!(matches!(build_notifier("https://hooks.example.com/x").unwrap(), AnyNotifier::LogAndWebhook(_)));
-        assert!(build_notifier("ftp://nope").is_err());
-    }
 
     #[tokio::test]
     async fn stopped_resolves_after_signal() {

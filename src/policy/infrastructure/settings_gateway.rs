@@ -23,6 +23,7 @@ fn policy_error(err: SettingsError) -> PolicyError {
         SettingsError::Invalid(e) => PolicyError::Invalid(e.to_string()),
         SettingsError::AdminOnly { .. } => PolicyError::Invalid(err.to_string()),
         SettingsError::Locked { .. } | SettingsError::Conflict(_) => PolicyError::Conflict(err.to_string()),
+        SettingsError::LooseningUnconfirmed(_) => PolicyError::NeedsConfirmation(err.to_string()),
         SettingsError::VersionNotFound(_) => PolicyError::NotFound(err.to_string()),
         SettingsError::Storage(detail) => PolicyError::Storage(detail),
         other @ (SettingsError::SecretFromEnv { .. } | SettingsError::InvalidSecret(_)) => {
@@ -74,7 +75,7 @@ impl SettingsGateway for SettingsUseCases {
         }
         let patch = from_json(config).map_err(PolicyError::Invalid)?;
         let applied = UpdateSettings::new(&self.deps)
-            .execute_as(patch, webhook, changed_by, expected_version)
+            .execute_as(patch, webhook, changed_by, expected_version, true)
             .map_err(policy_error)?;
         Ok(SettingsApplied {
             version: applied.version,
@@ -117,7 +118,7 @@ mod tests {
         assert_eq!(snapshot.version, 1);
         assert_eq!(snapshot.locked, vec!["llm.claude_bin".to_string()]);
         assert!(!snapshot.webhook_configured);
-        assert!(snapshot.restart_required.contains(&"output.dir".to_string()));
+        assert!(snapshot.restart_required.contains(&"watch.poll_interval_secs".to_string()));
 
         let mut over_parallel = snapshot.config.clone();
         set(&mut over_parallel, "agents.max_parallel", json!(99));

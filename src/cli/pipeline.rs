@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -10,21 +10,22 @@ use super::caching::{ReviewCache, cache_tags, wrap_test_agent};
 use super::fingerprint::current_provenance;
 use super::tickets::{TicketLoad, load_ticket_context};
 use crate::cache::application::NoCacheTrailer;
+use crate::changeover::application::RunActivity;
 use crate::conventions::application::{RulebookStore, repo_key};
 use crate::conventions::infrastructure::SqliteRulebookStore;
 use crate::feedback::application::{CriterionVerifications, FeedbackService};
 use crate::feedback::infrastructure::SqliteFeedbackStore;
 use crate::handoff::application::{RunMeta as HandoffRunMeta, render_review_markdown};
 use crate::handoff::domain::{BlockingRules, HandoffInput, RunMeta as HandoffMeta};
-use crate::handoff::{ExportReview, FsReviewFileSink, native_default_dir};
+use crate::handoff::{ExportReview, FsReviewFileSink};
 use crate::history::application::{RecordRun, ReviewRun, RunProvenance, RunRepository, RunStatus, Trigger};
 use crate::history::infrastructure::SqliteRunRepository;
 use crate::llm::{CliClient, CliConfig, LlmError, StructuredModel};
 use crate::review::application::redaction::redact_report;
 use crate::review::application::work_in_progress::subject_marks_in_progress;
 use crate::review::application::{
-    AgentPlan, AgentRun, CachingCodeReviewer, Requirements, ReviewChanges, ReviewPreflight, ReviewProgress,
-    ReviewReport, ReviewSettings, RunSupplementaryChecks, SupplementarySettings, TicketContext,
+    AgentPlan, AgentRun, CachingCodeReviewer, GateStamp, Requirements, ReviewChanges, ReviewPreflight, ReviewProgress,
+    ReviewReport, ReviewSettings, RunSupplementaryChecks, SettingsStamp, SupplementarySettings, TicketContext,
 };
 use crate::review::infrastructure::callers::CallgraphCallers;
 use crate::review::infrastructure::check_runner::ProcessCheckRunner;
@@ -43,12 +44,11 @@ use crate::review::infrastructure::working_tree_snapshot::export_working_tree;
 use crate::sandbox::application::ExecBackend;
 use crate::sandbox::infrastructure::{backend_from_env, work_dir};
 use crate::settings::application::{
-    Config, CredentialName, CredentialStore, EnvLookup, LoadEffectiveSettings, Secret, ServerConfig, ServerConfigStore,
-    SettingsDeps, SharedServerConfig,
+    Config, CredentialName, CredentialStore, EffectiveConfig, EnvLookup, LoadEffectiveSettings, ResolveEffectiveConfig,
+    Secret, ServerConfig, ServerConfigStore, SettingsDeps, SharedServerConfig,
 };
 use crate::settings::infrastructure::{
-    AppPaths, CONFIG_FILE_NAME, SqliteServerConfigStore, TomlSeedSource, default_store, load_config, parse_config,
-    process_env, resolve_credential,
+    AppPaths, SqliteServerConfigStore, TomlSeedSource, default_store, process_env, resolve_credential,
 };
 use crate::tickets::application::{InferCriteria, LoadOptions, LoadedTickets, TicketCache};
 use crate::tickets::domain::extract_implemented_keys;
@@ -56,7 +56,6 @@ use crate::tickets::infrastructure::SqliteTicketCache;
 
 pub(super) const HISTORY_DB_FILE: &str = "qgate.db";
 const MAX_GUIDELINE_BYTES: usize = 20 * 1024;
-const SHORT_SHA_LEN: usize = 7;
 const DEFAULT_DASHBOARD_PORT: u16 = 8080;
 const ENV_CLAUDE_OAUTH_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const ENV_ANTHROPIC_API_KEY: &str = "ANTHROPIC_API_KEY";
@@ -68,9 +67,30 @@ pub struct AppContext {
     pub settings_store: Arc<dyn ServerConfigStore>,
     pub env: EnvLookup,
     pub model_override: Option<Arc<dyn StructuredModel>>,
+    pub activity: Arc<RunActivity>,
+    settings: OnceLock<Arc<SettingsDeps>>,
 }
 
 impl AppContext {
+    pub fn new(
+        paths: AppPaths,
+        server: SharedServerConfig,
+        store: Arc<dyn CredentialStore>,
+        settings_store: Arc<dyn ServerConfigStore>,
+        env: EnvLookup,
+    ) -> Self {
+        Self {
+            paths,
+            server,
+            store,
+            settings_store,
+            env,
+            model_override: None,
+            activity: RunActivity::new(),
+            settings: OnceLock::new(),
+        }
+    }
+
     pub fn load() -> Result<Self> {
         let paths = AppPaths::discover()?;
         let env = process_env();
@@ -81,16 +101,24 @@ impl AppContext {
         let seed = Arc::new(TomlSeedSource::from_paths(&paths));
         let server = LoadEffectiveSettings::new(settings_store.clone(), seed, env.clone()).execute()?;
         let store: Arc<dyn CredentialStore> = Arc::from(default_store(&paths));
-        Ok(Self { paths, server: Arc::new(RwLock::new(server)), store, settings_store, env, model_override: None })
+        Ok(Self::new(paths, Arc::new(RwLock::new(server)), store, settings_store, env))
     }
 
     pub fn settings_deps(&self) -> Arc<SettingsDeps> {
-        Arc::new(SettingsDeps::new(
-            self.settings_store.clone(),
-            self.store.clone(),
-            self.server.clone(),
-            self.env.clone(),
-        ))
+        self.settings
+            .get_or_init(|| {
+                Arc::new(SettingsDeps::new(
+                    self.settings_store.clone(),
+                    self.store.clone(),
+                    self.server.clone(),
+                    self.env.clone(),
+                ))
+            })
+            .clone()
+    }
+
+    pub fn effective(&self) -> Result<EffectiveConfig> {
+        Ok(ResolveEffectiveConfig::new(&self.settings_deps()).execute()?)
     }
 
     pub fn server(&self) -> ServerConfig {
@@ -172,22 +200,24 @@ impl ReviewPipeline {
     }
 
     pub async fn run(&self, request: &ReviewRequest, progress: &dyn ReviewProgress) -> Result<ReviewOutcome> {
+        let _admitted = self.context.activity.begin().await;
         let meta = collect_meta(request).await;
-        let result = self.review(request, &meta, progress).await;
-        let provenance = self.provenance(request, &result).await;
+        let effective = self.context.effective();
+        let result = match &effective {
+            Ok(effective) => self.review(request, &meta, effective, progress).await,
+            Err(e) => Err(anyhow::anyhow!("cannot resolve the settings: {e:#}")),
+        };
+        let provenance = self.provenance(&effective, &result).await;
         let run_id = self.record(request, &meta, &result, provenance).await;
-        if let Ok(outcome) = &result {
-            self.export(request, &meta, outcome, run_id);
+        if let (Ok(outcome), Ok(effective)) = (&result, &effective) {
+            self.export(&meta, outcome, &effective.server, run_id);
         }
         result.map(|outcome| ReviewOutcome { run_id, ..outcome })
     }
 
-    fn export(&self, request: &ReviewRequest, meta: &RunMeta, outcome: &ReviewOutcome, run_id: Option<i64>) {
-        let server = self.context.server();
+    fn export(&self, meta: &RunMeta, outcome: &ReviewOutcome, server: &ServerConfig, run_id: Option<i64>) {
         let Some(commit) = meta.commit.clone() else { return };
-        let sink = match FsReviewFileSink::new(&server.output.dir)
-            .or_else(|_| FsReviewFileSink::new(native_default_dir(&request.repo_root)))
-        {
+        let sink = match FsReviewFileSink::new(&server.output.dir) {
             Ok(sink) => sink,
             Err(e) => {
                 eprintln!("qgate: warning: cannot write review files: {e}");
@@ -201,7 +231,7 @@ impl ReviewPipeline {
                 return;
             }
         };
-        let policy = apply_agent_policy(outcome.config.gate_policy(), &server);
+        let policy = apply_agent_policy(outcome.config.gate_policy(), server);
         let port = server.dashboard.bind_addr().map(|a| a.port()).unwrap_or(DEFAULT_DASHBOARD_PORT);
         let input = HandoffInput {
             meta: HandoffMeta {
@@ -226,11 +256,12 @@ impl ReviewPipeline {
         &self,
         request: &ReviewRequest,
         meta: &RunMeta,
+        effective: &EffectiveConfig,
         progress: &dyn ReviewProgress,
     ) -> Result<ReviewOutcome> {
         let root = &request.repo_root;
-        let config = load_review_config(root, &request.target).await?;
-        let server = self.context.server();
+        let config = effective.review.clone();
+        let server = effective.server.clone();
         let agent_model = self.context.structured_model(&server.agents.model, effort_name(&server))?;
         let preflight = ReviewPreflight::new(Arc::new(ClaudePreflight::new(
             self.context.structured_model(&config.llm.model, config.llm.effort.as_str())?,
@@ -342,6 +373,7 @@ impl ReviewPipeline {
             snapshot_root: snapshot.as_ref().map(|s| s.path()),
         });
         let mut report = use_case.execute_with_agents(requirements, ticket.clone(), agent_run, progress).await?;
+        report.settings = Some(SettingsStamp { version: effective.settings_version, gate: GateStamp::from(&policy) });
         if let Some(agents) = &agents {
             preflight.settle_agent_spend(&mut report, agents.meter.cost_usd(), &agents.notes)?;
         }
@@ -434,10 +466,15 @@ impl ReviewPipeline {
         }
     }
 
-    async fn provenance(&self, request: &ReviewRequest, result: &Result<ReviewOutcome>) -> Option<RunProvenance> {
-        let model = match result {
-            Ok(outcome) => outcome.config.llm.model.clone(),
-            Err(_) => load_review_config(&request.repo_root, &request.target).await.ok()?.llm.model,
+    async fn provenance(
+        &self,
+        effective: &Result<EffectiveConfig>,
+        result: &Result<ReviewOutcome>,
+    ) -> Option<RunProvenance> {
+        let model = match (result, effective) {
+            (Ok(outcome), _) => outcome.config.llm.model.clone(),
+            (Err(_), Ok(effective)) => effective.review.llm.model.clone(),
+            (Err(_), Err(_)) => return None,
         };
         Some(self.context.provenance(&model).await)
     }
@@ -523,26 +560,6 @@ fn build_run(request: &ReviewRequest, meta: &RunMeta, result: &Result<ReviewOutc
         report_md,
         provenance: None,
     }
-}
-
-pub async fn load_review_config(root: &Path, target: &DiffTarget) -> Result<Config> {
-    let git = LocalGit::new(root.to_path_buf(), DiffTarget::WorkingTree)?;
-    let governing_rev = match target {
-        DiffTarget::WorkingTree => return Ok(load_config(root)?),
-        DiffTarget::Base(base) | DiffTarget::Range { base, .. } => Some(base.clone()),
-        DiffTarget::Commit(sha) => git.parent_of(sha).await?,
-    };
-    let Some(rev) = governing_rev else {
-        return Ok(Config::default());
-    };
-    match git.read_file_at(&rev, CONFIG_FILE_NAME).await? {
-        Some(text) => Ok(parse_config(&text, &format!("{}:{CONFIG_FILE_NAME}", short(&rev)))?),
-        None => Ok(Config::default()),
-    }
-}
-
-fn short(rev: &str) -> &str {
-    rev.get(..SHORT_SHA_LEN).unwrap_or(rev)
 }
 
 async fn collect_meta(request: &ReviewRequest) -> RunMeta {

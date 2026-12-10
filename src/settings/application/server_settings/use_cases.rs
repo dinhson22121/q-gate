@@ -6,8 +6,8 @@ use super::fields::{changed_paths, copy, from_json, get, to_json};
 use super::ports::{SettingsError, StoredSettings};
 use super::secrets::{SecretStatus, secret_status};
 use crate::settings::domain::{
-    ADMIN_ONLY_FIELDS, CredentialName, RESTART_REQUIRED_FIELDS, RUN_REPO_CHECKS_FIELD, ServerConfig, ValidationError,
-    WEBHOOK_URL_FIELD, active_env_overrides, admin_env_var,
+    ADMIN_ONLY_FIELDS, CONTAINER_RESTART_FIELDS, CredentialName, RESTART_REQUIRED_FIELDS, RUN_REPO_CHECKS_FIELD,
+    ServerConfig, ValidationError, WEBHOOK_URL_FIELD, active_env_overrides, admin_env_var, config_loosenings,
 };
 
 pub const PAGE_CHANGED_BY: &str = "settings-page";
@@ -28,6 +28,7 @@ pub struct SettingsView {
     pub locked: Vec<LockedField>,
     pub admin_only: Vec<LockedField>,
     pub restart_required_fields: Vec<&'static str>,
+    pub container_restart_fields: Vec<&'static str>,
     pub pending_restart: Vec<String>,
     pub secrets: Vec<SecretStatus>,
     pub webhook_configured: bool,
@@ -45,6 +46,7 @@ pub struct Applied {
     pub version: Option<i64>,
     pub changed_fields: Vec<String>,
     pub restart_required: Vec<String>,
+    pub loosened: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -53,6 +55,7 @@ pub struct HistoryEntry {
     pub changed_by: String,
     pub created_at: String,
     pub changed_fields: Vec<String>,
+    pub loosened: Vec<String>,
 }
 
 fn locked_fields(deps: &SettingsDeps) -> Vec<LockedField> {
@@ -102,8 +105,13 @@ fn pin_admin_only(current: &ServerConfig, target: ServerConfig) -> Result<Server
 }
 
 fn pending_restart(deps: &SettingsDeps, effective: &ServerConfig) -> Result<Vec<String>, SettingsError> {
-    let (boot, now) = (to_json(&deps.boot)?, to_json(effective)?);
-    Ok(RESTART_REQUIRED_FIELDS.iter().filter(|f| get(&boot, f) != get(&now, f)).map(|f| f.to_string()).collect())
+    let (boot, now) = (to_json(&deps.boot())?, to_json(effective)?);
+    Ok(RESTART_REQUIRED_FIELDS
+        .iter()
+        .chain(CONTAINER_RESTART_FIELDS.iter())
+        .filter(|f| get(&boot, f) != get(&now, f))
+        .map(|f| f.to_string())
+        .collect())
 }
 
 fn current_raw(deps: &SettingsDeps) -> Result<ServerConfig, SettingsError> {
@@ -126,14 +134,19 @@ fn commit(
     raw: ServerConfig,
     changed_by: &str,
     force: bool,
+    confirmed: bool,
 ) -> Result<Applied, SettingsError> {
     let effective = deps.effective(raw.clone());
     validate(&effective)?;
+    let loosened = config_loosenings(previous, &raw);
+    if !loosened.is_empty() && !confirmed {
+        return Err(SettingsError::LooseningUnconfirmed(loosened));
+    }
     let changed_fields = changed_paths(&to_json(previous)?, &to_json(&raw)?);
     let version = if force || !changed_fields.is_empty() { Some(deps.store.save_raw(&raw, changed_by)?) } else { None };
     let restart_required = pending_restart(deps, &effective)?;
     deps.replace_shared(effective);
-    Ok(Applied { version, changed_fields, restart_required })
+    Ok(Applied { version, changed_fields, restart_required, loosened })
 }
 
 pub struct GetSettings<'a> {
@@ -155,6 +168,7 @@ impl<'a> GetSettings<'a> {
             locked: locked_fields(self.deps),
             admin_only: admin_only_fields(),
             restart_required_fields: RESTART_REQUIRED_FIELDS.to_vec(),
+            container_restart_fields: CONTAINER_RESTART_FIELDS.to_vec(),
             pending_restart,
             secrets: CredentialName::ALL.into_iter().map(|name| secret_status(self.deps, name)).collect(),
             webhook_configured,
@@ -171,9 +185,14 @@ impl<'a> UpdateSettings<'a> {
         Self { deps }
     }
 
-    pub fn execute(&self, patch: ServerConfig, webhook: WebhookChange) -> Result<Applied, SettingsError> {
+    pub fn execute(
+        &self,
+        patch: ServerConfig,
+        webhook: WebhookChange,
+        confirmed: bool,
+    ) -> Result<Applied, SettingsError> {
         let _guard = self.deps.write_guard();
-        self.save(patch, webhook, PAGE_CHANGED_BY)
+        self.save(patch, webhook, PAGE_CHANGED_BY, confirmed)
     }
 
     pub fn execute_as(
@@ -182,6 +201,7 @@ impl<'a> UpdateSettings<'a> {
         webhook: WebhookChange,
         changed_by: &str,
         expected_version: i64,
+        confirmed: bool,
     ) -> Result<Applied, SettingsError> {
         let _guard = self.deps.write_guard();
         let latest = latest_version(self.deps)?;
@@ -190,10 +210,16 @@ impl<'a> UpdateSettings<'a> {
                 "the settings changed (version {expected_version} → {latest}); reload and try again"
             )));
         }
-        self.save(patch, webhook, changed_by)
+        self.save(patch, webhook, changed_by, confirmed)
     }
 
-    fn save(&self, patch: ServerConfig, webhook: WebhookChange, changed_by: &str) -> Result<Applied, SettingsError> {
+    fn save(
+        &self,
+        patch: ServerConfig,
+        webhook: WebhookChange,
+        changed_by: &str,
+        confirmed: bool,
+    ) -> Result<Applied, SettingsError> {
         let raw = current_raw(self.deps)?;
         let current = to_json(&self.deps.effective(raw.clone()))?;
         let raw_json = to_json(&raw)?;
@@ -219,7 +245,7 @@ impl<'a> UpdateSettings<'a> {
             WebhookChange::Clear => String::new(),
             WebhookChange::Set(url) => url.trim().to_string(),
         };
-        commit(self.deps, &raw, next, changed_by, false)
+        commit(self.deps, &raw, next, changed_by, false, confirmed)
     }
 }
 
@@ -255,6 +281,7 @@ impl<'a> SettingsHistory<'a> {
                     changed_by: row.changed_by.clone(),
                     created_at: row.created_at.clone(),
                     changed_fields: changed_paths(&to_json(&previous.config)?, &to_json(&row.config)?),
+                    loosened: config_loosenings(&previous.config, &row.config),
                 })
             })
             .collect()
@@ -270,11 +297,11 @@ impl<'a> RollbackSettings<'a> {
         Self { deps }
     }
 
-    pub fn execute(&self, version: i64) -> Result<Applied, SettingsError> {
+    pub fn execute(&self, version: i64, confirmed: bool) -> Result<Applied, SettingsError> {
         let _guard = self.deps.write_guard();
         let target = self.deps.store.version(version)?.ok_or(SettingsError::VersionNotFound(version))?;
         let raw = current_raw(self.deps)?;
         let config = pin_admin_only(&raw, target.config)?;
-        commit(self.deps, &raw, config, &format!("{ROLLBACK_PREFIX}{version}"), true)
+        commit(self.deps, &raw, config, &format!("{ROLLBACK_PREFIX}{version}"), true, confirmed)
     }
 }

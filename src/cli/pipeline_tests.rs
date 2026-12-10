@@ -25,10 +25,9 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_string()
 }
 
-fn repo_with_commit(dir: &Path, config: &str) -> String {
+fn repo_with_commit(dir: &Path) -> String {
     git(dir, &["init", "-q"]);
     std::fs::write(dir.join("main.go"), "package main\n").unwrap();
-    std::fs::write(dir.join(".qgate.toml"), config).unwrap();
     git(dir, &["add", "."]);
     git(dir, &["commit", "-q", "-m", "init"]);
     let code = format!("package main\n\nfunc lookup(db DB, id string) {{\n{VULNERABLE_LINE}\n}}\n");
@@ -101,26 +100,29 @@ fn agents_disabled() -> crate::settings::application::AgentsConfig {
 fn context(dir: &Path) -> AppContext {
     let store = FileStore::new(dir.join("config/credentials.toml"));
     let server = ServerConfig { agents: agents_disabled(), ..ServerConfig::default() };
-    AppContext {
-        paths: AppPaths::with_dirs(dir.join("config"), dir.join("data")),
-        server: Arc::new(std::sync::RwLock::new(server)),
-        store: Arc::new(store),
-        settings_store: Arc::new(
-            crate::settings::infrastructure::SqliteServerConfigStore::open(dir.join("data/qgate.db")).unwrap(),
-        ),
-        env: Arc::new(|_: &str| None),
-        model_override: Some(Arc::new(ScriptedModel)),
-    }
+    let mut context = AppContext::new(
+        AppPaths::with_dirs(dir.join("config"), dir.join("data")),
+        Arc::new(std::sync::RwLock::new(server)),
+        Arc::new(store),
+        Arc::new(crate::settings::infrastructure::SqliteServerConfigStore::open(dir.join("data/qgate.db")).unwrap()),
+        Arc::new(|_: &str| None),
+    );
+    context.model_override = Some(Arc::new(ScriptedModel));
+    context
 }
 
 #[tokio::test]
 async fn commit_review_runs_checks_verifies_findings_and_records_history() {
     let repo = tempfile::tempdir().unwrap();
-    let config =
-        "[[checks]]\nname = \"has-main\"\ncommand = [\"git\", \"--version\"]\nrequired = true\ntimeout_secs = 30\n";
-    let sha = repo_with_commit(repo.path(), config);
+    let sha = repo_with_commit(repo.path());
     let work = tempfile::tempdir().unwrap();
-    let context = Arc::new(context(work.path()));
+    let context = context(work.path());
+    {
+        let mut server = context.server.write().unwrap();
+        server.output.dir = work.path().join("reviews").display().to_string();
+        server.checks = vec![check_named("has-main")];
+    }
+    let context = Arc::new(context);
     let history = context.open_history().unwrap();
     let pipeline = ReviewPipeline::new(context.clone(), Some(history.clone()));
 
@@ -162,23 +164,34 @@ async fn commit_review_runs_checks_verifies_findings_and_records_history() {
 
     let rule = report.findings[0].prevention_rule.as_ref().expect("the model's prevention rule is kept");
     assert_eq!(rule.scope.as_deref(), Some("**/*.go"));
-    let rules = learned_rules(repo.path());
+    let rules = learned_rules(&work.path().join("reviews"));
     assert!(rules.contains("Build SQL only with bound parameters"), "{rules}");
     assert!(!rules.contains("Never delete paths"), "rules of rejected findings are not learned");
 }
 
-fn learned_rules(repo: &Path) -> String {
-    let reviews = crate::handoff::native_default_dir(repo);
-    let repo_dir = std::fs::read_dir(&reviews).unwrap().next().expect("a folder per repository").unwrap().path();
+fn check_named(name: &str) -> crate::settings::application::CheckConfig {
+    crate::settings::application::CheckConfig {
+        name: name.into(),
+        command: vec!["git".into(), "--version".into()],
+        required: true,
+        timeout_secs: 30,
+        when_files: Vec::new(),
+    }
+}
+
+fn learned_rules(reviews: &Path) -> String {
+    let repo_dir = std::fs::read_dir(reviews).unwrap().next().expect("a folder per repository").unwrap().path();
     std::fs::read_to_string(repo_dir.join("qgate-rules.md")).expect("rules file written")
 }
 
 #[tokio::test]
 async fn review_error_is_recorded_and_returned() {
     let repo = tempfile::tempdir().unwrap();
-    let sha = repo_with_commit(repo.path(), "[review]\nignore = [\"a[\"]\n");
+    let sha = repo_with_commit(repo.path());
     let work = tempfile::tempdir().unwrap();
-    let context = Arc::new(context(work.path()));
+    let context = context(work.path());
+    context.server.write().unwrap().review.ignore = vec!["a[".into()];
+    let context = Arc::new(context);
     let history = context.open_history().unwrap();
     let pipeline = ReviewPipeline::new(context, Some(history.clone()));
     let request = ReviewRequest {
@@ -197,35 +210,71 @@ async fn review_error_is_recorded_and_returned() {
 }
 
 #[tokio::test]
-async fn a_commit_cannot_weaken_the_config_that_reviews_it() {
+async fn a_repository_qgate_toml_is_ignored_and_the_report_records_the_settings_stamp() {
     let repo = tempfile::tempdir().unwrap();
-    repo_with_commit(repo.path(), "[gate]\nfail_on = \"major\"\n");
-    std::fs::write(repo.path().join(".qgate.toml"), "[gate]\nfail_on = \"critical\"\n").unwrap();
-    git(repo.path(), &["commit", "-q", "-am", "relax the gate"]);
+    repo_with_commit(repo.path());
+    std::fs::write(repo.path().join(".qgate.toml"), "[gate]\nfail_on = \"info\"\nnot valid [").unwrap();
+    git(repo.path(), &["add", "."]);
+    git(repo.path(), &["commit", "-q", "-m", "SHOP-7: add a hostile config"]);
     let head = git(repo.path(), &["rev-parse", "HEAD"]);
+    let work = tempfile::tempdir().unwrap();
+    let context = context(work.path());
+    {
+        let mut server = context.server.write().unwrap();
+        server.output.dir = work.path().join("reviews").display().to_string();
+        server.gate.fail_on = crate::review::application::Severity::Major;
+    }
+    let context = Arc::new(context);
+    context.settings_store.save_raw(&context.server(), "test").unwrap();
+    let request = ReviewRequest {
+        repo_root: repo.path().to_path_buf(),
+        target: DiffTarget::Commit(head),
+        trigger: Trigger::Commit,
+        explicit_ticket: None,
+        branch: None,
+        ticket_in_progress: false,
+    };
 
-    let config = load_review_config(repo.path(), &DiffTarget::Commit(head)).await.unwrap();
-    assert_eq!(config.gate.fail_on, crate::review::application::Severity::Major, "parent's config applies");
-    let working = load_review_config(repo.path(), &DiffTarget::WorkingTree).await.unwrap();
-    assert_eq!(working.gate.fail_on, crate::review::application::Severity::Critical);
+    let outcome = ReviewPipeline::new(context, None).run(&request, &NoProgress).await.unwrap();
+
+    let stamp = outcome.report.settings.expect("the report records the settings it ran with");
+    assert_eq!(stamp.version, 1);
+    assert_eq!(stamp.gate.fail_on, crate::review::application::Severity::Major);
+    assert!(!repo.path().join(".qgate").exists(), "nothing is written into the reviewed repository");
 }
 
 #[tokio::test]
-async fn root_commit_is_reviewed_with_default_config() {
+async fn a_review_snapshots_the_settings_once_so_later_saves_do_not_change_a_running_report() {
     let repo = tempfile::tempdir().unwrap();
-    git(repo.path(), &["init", "-q"]);
-    std::fs::write(repo.path().join(".qgate.toml"), "[gate]\nfail_on = \"info\"\n").unwrap();
-    git(repo.path(), &["add", "."]);
-    git(repo.path(), &["commit", "-q", "-m", "root"]);
-    let head = git(repo.path(), &["rev-parse", "HEAD"]);
-    let config = load_review_config(repo.path(), &DiffTarget::Commit(head)).await.unwrap();
-    assert_eq!(config, Config::default());
+    let head = repo_with_commit(repo.path());
+    let work = tempfile::tempdir().unwrap();
+    let context = context(work.path());
+    context.server.write().unwrap().output.dir = work.path().join("reviews").display().to_string();
+    let context = Arc::new(context);
+    let effective = context.effective().unwrap();
+    context.server.write().unwrap().gate.fail_on = crate::review::application::Severity::Info;
+    let request = ReviewRequest {
+        repo_root: repo.path().to_path_buf(),
+        target: DiffTarget::Commit(head),
+        trigger: Trigger::Commit,
+        explicit_ticket: None,
+        branch: None,
+        ticket_in_progress: false,
+    };
+
+    let outcome = ReviewPipeline::new(context.clone(), None)
+        .review(&request, &collect_meta(&request).await, &effective, &NoProgress)
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.config.gate.fail_on, effective.review.gate.fail_on);
+    assert_ne!(outcome.config.gate.fail_on, context.effective().unwrap().review.gate.fail_on);
 }
 
 #[tokio::test]
 async fn quality_and_regression_flags_from_the_server_settings_skip_their_checks() {
     let repo = tempfile::tempdir().unwrap();
-    let head = repo_with_commit(repo.path(), "");
+    let head = repo_with_commit(repo.path());
     let data = tempfile::tempdir().unwrap();
     let run = |quality: bool, regression: bool| {
         let (repo, data, head) = (repo.path().to_path_buf(), data.path().to_path_buf(), head.clone());
@@ -314,7 +363,7 @@ impl StructuredModel for LimitedModel {
 #[tokio::test]
 async fn a_rate_limited_preflight_aborts_the_review_before_any_agent_and_records_an_error() {
     let repo = tempfile::tempdir().unwrap();
-    let sha = repo_with_commit(repo.path(), "");
+    let sha = repo_with_commit(repo.path());
     let work = tempfile::tempdir().unwrap();
     let limited = Arc::new(LimitedModel { calls: Default::default() });
     let mut context = context(work.path());

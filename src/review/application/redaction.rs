@@ -158,6 +158,7 @@ mod tests {
                 retried: false,
                 remedy: String::new(),
             }],
+            settings: None,
         };
         report.findings.push(crate::review::domain::finding::fixtures::finding(
             "a.go",

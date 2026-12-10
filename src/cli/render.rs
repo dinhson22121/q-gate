@@ -376,6 +376,7 @@ mod tests {
             audited: false,
             notes: Vec::new(),
             unverifiable: Vec::new(),
+            settings: None,
         }
     }
 

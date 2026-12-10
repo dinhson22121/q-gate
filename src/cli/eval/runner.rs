@@ -14,7 +14,6 @@ use crate::review::infrastructure::claude::{ClaudeAuditor, ClaudeReviewer};
 use crate::review::infrastructure::local_git::{DiffTarget, LocalGit};
 use crate::review::infrastructure::snapshot::{GitScenarioSnapshots, export_commit};
 use crate::settings::application::Config;
-use crate::settings::infrastructure::config_file::load_config;
 use crate::watch::application::ports::RepoSource;
 
 pub struct CliReviewRunner {
@@ -54,11 +53,12 @@ impl CurrentProvenance for ContextProvenance {
 
 pub struct RegisteredRepoModels<S> {
     repos: Arc<S>,
+    context: Arc<AppContext>,
 }
 
 impl<S> RegisteredRepoModels<S> {
-    pub fn new(repos: Arc<S>) -> Self {
-        Self { repos }
+    pub fn new(repos: Arc<S>, context: Arc<AppContext>) -> Self {
+        Self { repos, context }
     }
 }
 
@@ -66,15 +66,11 @@ impl<S: RepoSource> RepoModels for RegisteredRepoModels<S> {
     fn list<'a>(&'a self) -> BoxFuture<'a, Vec<RepoModel>> {
         Box::pin(async move {
             let Ok(repos) = self.repos.list().await else { return Vec::new() };
-            let mut models = Vec::new();
-            for repo in repos {
-                let root = repo.path.clone();
-                let loaded = tokio::task::spawn_blocking(move || load_config(&root)).await;
-                if let Ok(Ok(config)) = loaded {
-                    models.push(RepoModel { repo: repo.name, model: config.llm.model });
-                }
-            }
-            models
+            let Ok(effective) = self.context.effective() else { return Vec::new() };
+            repos
+                .into_iter()
+                .map(|repo| RepoModel { repo: repo.name, model: effective.review.llm.model.clone() })
+                .collect()
         })
     }
 }

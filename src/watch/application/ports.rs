@@ -44,10 +44,6 @@ pub trait RepoInspector: Send + Sync + 'static {
         a: &str,
         b: &str,
     ) -> impl Future<Output = Result<Option<String>, WatchError>> + Send;
-
-    fn repo_base_branch(&self, _repo: &Path, _rev: &str) -> impl Future<Output = Option<String>> + Send {
-        async { None }
-    }
 }
 
 pub trait CommitReviewer: Send + Sync + 'static {

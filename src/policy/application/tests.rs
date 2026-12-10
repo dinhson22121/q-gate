@@ -68,7 +68,7 @@ fn harness_with(
         settings: settings.clone(),
         rulebooks: rulebooks.clone(),
         history: Arc::new(history),
-        gates: Arc::new(FakeGates::default()),
+        gates: Arc::new(FakeGates),
         store: store.clone(),
         now,
     });
@@ -101,13 +101,12 @@ async fn propose_validates_the_model_draft_and_stores_a_draft() {
     assert_eq!((p.id, p.status, p.settings_version), (1, ProposalStatus::Draft, 3));
     assert_eq!(p.description, "Block when generated tests fail.");
     let paths: Vec<&str> = p.content.settings.iter().map(|c| c.path.as_str()).collect();
-    assert_eq!(paths, ["agents.tests.on_fail", "watch.run_repo_checks"]);
+    assert_eq!(paths, ["agents.tests.on_fail", "watch.run_repo_checks", "gate.fail_on_incomplete"]);
     assert_eq!(p.content.settings[1].sensitivity, vec![Sensitivity::RepoChecks, Sensitivity::GateLoosening]);
     assert!(p.content.rejected.iter().any(|r| r.subject == "agents.max_parallel" && r.reason.contains("8")));
     assert_eq!(p.content.rules.len(), 1);
-    assert!(p.content.gate[0].loosening);
-    assert!(view.repo_patch.as_deref().unwrap().contains("+fail_on_incomplete = false"));
-    assert_eq!(view.preview.len(), 3);
+    assert_eq!(p.content.settings[2].sensitivity, vec![Sensitivity::GateLoosening]);
+    assert_eq!(view.preview.len(), 2);
     assert!(!view.stale && !view.expired);
 
     let prompt = h.model.prompts.lock().unwrap()[0].clone();
@@ -240,8 +239,12 @@ async fn dry_run_replays_history_with_the_proposed_policy() {
     let id = h.service.propose("x", Some(REPO.into())).await.unwrap().proposal.id;
     let report = h.service.dry_run(id, Some(500)).await.unwrap();
     assert_eq!((report.evaluated, report.skipped), (3, 1));
-    assert_eq!((report.pass_to_fail, report.fail_to_pass), (1, 1), "tests now block; incomplete passes only in app");
-    assert_eq!(report.flips.iter().map(|f| f.run_id).collect::<Vec<_>>(), vec![1, 2]);
+    assert_eq!(
+        (report.pass_to_fail, report.fail_to_pass),
+        (1, 2),
+        "tests now block; incomplete runs pass in every repo"
+    );
+    assert_eq!(report.flips.iter().map(|f| f.run_id).collect::<Vec<_>>(), vec![1, 2, 3]);
     assert_eq!(report.caveats.len(), 2, "new rules cannot be replayed");
     assert!(matches!(h.service.dry_run(42, None).await, Err(PolicyError::NotFound(_))));
 }

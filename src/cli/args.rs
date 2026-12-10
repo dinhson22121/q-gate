@@ -22,10 +22,8 @@ pub struct Cli {
 pub enum Command {
     Serve,
     Review(ReviewArgs),
-    Init {
-        #[arg(long, default_value = ".")]
-        repo: PathBuf,
-    },
+    #[command(hide = true)]
+    Init(RemovedArgs),
     Doctor,
     Repos {
         #[command(subcommand)]
@@ -72,8 +70,15 @@ pub struct EvalRunArgs {
     pub model: Option<String>,
     #[arg(long)]
     pub effort: Option<Effort>,
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", hide = true)]
     pub config: Option<PathBuf>,
+}
+
+#[derive(Debug, clap::Args)]
+#[command(disable_help_flag = true)]
+pub struct RemovedArgs {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+    pub ignored: Vec<String>,
 }
 
 fn parse_pinned_model(value: &str) -> Result<String, String> {

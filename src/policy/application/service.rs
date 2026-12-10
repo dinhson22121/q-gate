@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -7,17 +7,16 @@ use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::ports::{
-    GatePolicySource, PolicyError, PolicyModel, PolicyPrompt, ProposalStore, RepoGate, RuleWrite, RulebookGateway,
-    RunHistory, SettingsGateway, SettingsSnapshot,
+    GatePolicySource, PolicyError, PolicyModel, PolicyPrompt, ProposalStore, RuleWrite, RulebookGateway, RunHistory,
+    SettingsGateway, SettingsSnapshot,
 };
 use crate::policy::domain::json::{get, set};
 use crate::policy::domain::proposal::clip;
 use crate::policy::domain::{
     ApplyOutcome, ApprovalError, ApprovalRequest, DryRunReport, ExistingRule, MAX_DESCRIPTION_CHARS, PreviewSection,
     Proposal, ProposalContent, ProposalContext, ProposalDraft, ProposalStatus, RejectedItem, RunFacts, render_preview,
-    repo_patch, settable_paths, summarize, validate_draft, with_gate_value,
+    settable_paths, summarize, validate_draft,
 };
-use crate::review::application::GatePolicy;
 
 pub const CHANGED_BY_PREFIX: &str = "policy-assistant:p";
 pub const DEFAULT_DRY_RUN_RUNS: u32 = 50;
@@ -39,7 +38,6 @@ pub struct PolicyDeps {
 pub struct ProposalView {
     pub proposal: Proposal,
     pub preview: Vec<PreviewSection>,
-    pub repo_patch: Option<String>,
     pub expired: bool,
     pub stale: bool,
     pub current_settings_version: i64,
@@ -137,7 +135,7 @@ impl PolicyService {
             )));
         }
         let repo = self.known_repo(repo).await?;
-        let (snapshot, rules, gate) = self.context_for(repo.as_deref()).await?;
+        let (snapshot, rules) = self.context_for(repo.as_deref()).await?;
         let prompt = PolicyPrompt {
             description: description.to_string(),
             settings: settable_paths(&snapshot.config)
@@ -147,23 +145,16 @@ impl PolicyService {
             locked: snapshot.locked.clone(),
             repo: repo.clone(),
             rules: rules.clone(),
-            repo_gate: gate.as_ref().map(|g| g.policy.clone()),
-            existing_checks: gate.as_ref().map(|g| g.check_names.clone()).unwrap_or_default(),
         };
         let draft = self.deps.model.propose(&prompt).await?;
-        self.store_new(description.to_string(), repo, draft, snapshot, &rules, gate).await
+        self.store_new(description.to_string(), repo, draft, snapshot, &rules).await
     }
 
-    async fn context_for(
-        &self,
-        repo: Option<&str>,
-    ) -> Result<(SettingsSnapshot, Vec<ExistingRule>, Option<RepoGate>), PolicyError> {
+    async fn context_for(&self, repo: Option<&str>) -> Result<(SettingsSnapshot, Vec<ExistingRule>), PolicyError> {
         let snapshot = self.snapshot().await?;
-        let Some(repo) = repo else { return Ok((snapshot, Vec::new(), None)) };
+        let Some(repo) = repo else { return Ok((snapshot, Vec::new())) };
         let rules = self.deps.rulebooks.rules(repo).await?;
-        let (gates, path) = (self.deps.gates.clone(), repo.to_string());
-        let gate = blocking(move || Ok(gates.repo_gate(&path))).await?;
-        Ok((snapshot, rules, Some(gate)))
+        Ok((snapshot, rules))
     }
 
     async fn store_new(
@@ -173,17 +164,13 @@ impl PolicyService {
         draft: ProposalDraft,
         snapshot: SettingsSnapshot,
         rules: &[ExistingRule],
-        gate: Option<RepoGate>,
     ) -> Result<ProposalView, PolicyError> {
-        let (check_names, repo_gate) = gate.map(|g| (g.check_names, Some(g.policy))).unwrap_or_default();
         let context = ProposalContext {
             settings: &snapshot.config,
             locked: &snapshot.locked,
             restart_required: &snapshot.restart_required,
             repo: repo.as_deref(),
             rules,
-            repo_gate: repo_gate.as_ref(),
-            existing_checks: &check_names,
         };
         let mut content = validate_draft(&draft, &context);
         let settings = self.deps.settings.clone();
@@ -198,12 +185,10 @@ impl PolicyService {
 
     fn view(&self, proposal: Proposal, snapshot: &SettingsSnapshot) -> ProposalView {
         let preview = render_preview(&proposal.content, proposal.repo.as_deref(), snapshot.webhook_configured);
-        let patch = repo_patch(&proposal.content.gate, &proposal.content.checks);
         ProposalView {
             expired: proposal.is_expired((self.deps.now)()),
             stale: proposal.status == ProposalStatus::Draft && proposal.settings_version != snapshot.version,
             current_settings_version: snapshot.version,
-            repo_patch: patch,
             preview,
             proposal,
         }
@@ -235,10 +220,9 @@ impl PolicyService {
         if old.status == ProposalStatus::Applied {
             return Err(PolicyError::Conflict("this proposal was already applied".into()));
         }
-        let (snapshot, rules, gate) = self.context_for(old.repo.as_deref()).await?;
-        let view = self
-            .store_new(old.description.clone(), old.repo.clone(), old.draft.clone(), snapshot, &rules, gate)
-            .await?;
+        let (snapshot, rules) = self.context_for(old.repo.as_deref()).await?;
+        let view =
+            self.store_new(old.description.clone(), old.repo.clone(), old.draft.clone(), snapshot, &rules).await?;
         if old.status == ProposalStatus::Draft {
             let store = self.deps.store.clone();
             let rejected = Proposal { status: ProposalStatus::Rejected, ..old };
@@ -267,24 +251,8 @@ impl PolicyService {
             let current = settings.snapshot()?.config;
             let proposed = patched(&current, proposal.content.settings.iter().map(|c| (c.path.clone(), c.new.clone())));
             let (runs, skipped) = history.recent(limit)?;
-            let repo_gates: HashMap<&str, GatePolicy> = runs
-                .iter()
-                .map(|r| r.repo_path.as_str())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .map(|path| (path, gates.repo_gate(path).policy))
-                .collect();
-            let repo_policy = |run: &RunFacts| repo_gates.get(run.repo_path.as_str()).cloned().unwrap_or_default();
-            let before = |run: &RunFacts| gates.with_server(repo_policy(run), &current);
-            let after = |run: &RunFacts| {
-                let mut policy = repo_policy(run);
-                if proposal.repo.as_deref() == Some(run.repo_path.as_str()) {
-                    for change in &proposal.content.gate {
-                        policy = with_gate_value(&policy, change.field, &change.new).unwrap_or(policy);
-                    }
-                }
-                gates.with_server(policy, &proposed)
-            };
+            let before = |_: &RunFacts| gates.policy(&current);
+            let after = |_: &RunFacts| gates.policy(&proposed);
             Ok(summarize(&runs, skipped, !proposal.content.rules.is_empty(), before, after))
         })
         .await

@@ -2,7 +2,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::fields::WEBHOOK_FIELD;
-use super::proposal::{CheckSuggestion, GateChange, ProposalContent, RuleAction};
+use super::proposal::{ProposalContent, RuleAction};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -41,18 +41,6 @@ pub fn render_preview(content: &ProposalContent, repo: Option<&str>, webhook_con
     if let (Some(repo), false) = (repo, content.rules.is_empty()) {
         sections.push(rules_section(content, repo));
     }
-    if let Some(patch) = repo_patch(&content.gate, &content.checks) {
-        let mut lines = vec![line(
-            LineKind::Note,
-            "Suggested edits to .qgate.toml: qgate never writes to repositories; commit this yourself.",
-        )];
-        lines.extend(patch.lines().map(|text| match text.chars().next() {
-            Some('+') => line(LineKind::Added, text),
-            Some('-') => line(LineKind::Removed, text),
-            _ => line(LineKind::Context, text),
-        }));
-        sections.push(PreviewSection { title: format!("Repository patch ({})", repo.unwrap_or("?")), lines });
-    }
     sections
 }
 
@@ -70,10 +58,10 @@ fn settings_section(content: &ProposalContent, webhook_configured: bool) -> Prev
             lines.push(line(LineKind::Note, format!("  ⚠ {}", sensitivity.warning())));
         }
         if change.restart_required {
-            lines.push(line(LineKind::Note, "  takes effect after `docker compose restart qgate`"));
+            lines.push(line(LineKind::Note, "  needs Save & restart on the Settings page to take effect"));
         }
     }
-    PreviewSection { title: "Server settings (new settings version)".into(), lines }
+    PreviewSection { title: "Global settings (new settings version)".into(), lines }
 }
 
 fn rules_section(content: &ProposalContent, repo: &str) -> PreviewSection {
@@ -91,41 +79,12 @@ fn rules_section(content: &ProposalContent, repo: &str) -> PreviewSection {
     PreviewSection { title: format!("Rulebook ({repo})"), lines }
 }
 
-fn toml_value(value: &Value) -> String {
-    toml::Value::try_from(value).map(|v| v.to_string()).unwrap_or_else(|_| value.to_string())
-}
-
-pub fn repo_patch(gate: &[GateChange], checks: &[CheckSuggestion]) -> Option<String> {
-    if gate.is_empty() && checks.is_empty() {
-        return None;
-    }
-    let mut out = vec!["--- a/.qgate.toml".to_string(), "+++ b/.qgate.toml".to_string()];
-    if !gate.is_empty() {
-        out.push(" [gate]".into());
-        for change in gate {
-            out.push(format!("-{} = {}", change.field.as_str(), toml_value(&change.old)));
-            out.push(format!("+{} = {}", change.field.as_str(), toml_value(&change.new)));
-        }
-    }
-    for check in checks {
-        out.push("+".into());
-        out.push("+[[checks]]".into());
-        out.push(format!("+name = {}", toml_value(&Value::from(check.name.as_str()))));
-        let command: Vec<Value> = check.command.iter().map(|c| Value::from(c.as_str())).collect();
-        out.push(format!("+command = {}", toml_value(&Value::Array(command))));
-        out.push(format!("+required = {}", check.required));
-        out.push(format!("+timeout_secs = {}", check.timeout_secs));
-    }
-    Some(out.join("\n"))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
     use crate::policy::domain::fields::Sensitivity;
-    use crate::policy::domain::gate::GateField;
     use crate::policy::domain::proposal::{RuleChange, SettingChange};
 
     fn content() -> ProposalContent {
@@ -166,20 +125,6 @@ mod tests {
                     reason: String::new(),
                 },
             ],
-            gate: vec![GateChange {
-                field: GateField::FailOn,
-                old: json!("critical"),
-                new: json!("major"),
-                reason: String::new(),
-                loosening: false,
-            }],
-            checks: vec![CheckSuggestion {
-                name: "lint \"strict\"".into(),
-                command: vec!["cargo".into(), "clippy".into()],
-                required: true,
-                timeout_secs: 600,
-                reason: String::new(),
-            }],
             ..ProposalContent::default()
         }
     }
@@ -189,9 +134,9 @@ mod tests {
     }
 
     #[test]
-    fn renders_settings_rules_and_repo_patch_as_diff() {
+    fn renders_settings_and_rules_as_diff() {
         let sections = render_preview(&content(), Some("/repos/app"), true);
-        assert_eq!(sections.len(), 3);
+        assert_eq!(sections.len(), 2);
         let settings = texts(&sections[0]);
         assert!(settings.contains(&"- agents.tests.on_fail = \"block\""));
         assert!(settings.contains(&"+ agents.tests.on_fail = \"warn\""));
@@ -203,26 +148,15 @@ mod tests {
         assert!(rules.contains(&"+ [team] No SQL in handlers (scope: all files)"));
         assert!(rules.contains(&"- R2 Old"));
         assert_eq!(sections[1].lines.last().unwrap().kind, LineKind::Note);
-        let patch = &sections[2];
-        assert!(patch.lines.iter().any(|l| l.kind == LineKind::Added && l.text == "+fail_on = \"major\""));
-        assert!(patch.lines.iter().any(|l| l.kind == LineKind::Removed && l.text == "-fail_on = \"critical\""));
-        assert!(
-            texts(patch).contains(&"+name = 'lint \"strict\"'")
-                || texts(patch).contains(&"+name = \"lint \\\"strict\\\"\"")
-        );
-        assert!(texts(patch).contains(&"+command = [\"cargo\", \"clippy\"]"));
     }
 
     #[test]
     fn empty_parts_render_nothing() {
         let mut only_settings = content();
         only_settings.rules.clear();
-        only_settings.gate.clear();
-        only_settings.checks.clear();
         let sections = render_preview(&only_settings, None, false);
         assert_eq!(sections.len(), 1);
         assert!(texts(&sections[0]).contains(&"- notify.webhook_url = (not set)"));
-        assert_eq!(repo_patch(&[], &[]), None);
         assert!(render_preview(&content(), None, false).iter().all(|s| !s.title.starts_with("Rulebook")));
     }
 }

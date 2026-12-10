@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -60,9 +60,23 @@ impl ProcessCheckRunner {
 
 impl CheckRunner for ProcessCheckRunner {
     async fn run(&self, checks: &[CheckSpec]) -> Vec<CheckResult> {
-        let runs: Vec<_> = checks.iter().map(|spec| self.run_one(spec)).collect();
+        let applicable = checks.iter().filter(|spec| spec.applies(|path| exists_without_symlinks(&self.root, path)));
+        let runs: Vec<_> = applicable.map(|spec| self.run_one(spec)).collect();
         stream::iter(runs).buffered(self.max_parallel).collect().await
     }
+}
+
+fn exists_without_symlinks(root: &Path, relative: &str) -> bool {
+    let mut current = root.to_path_buf();
+    for part in Path::new(relative).components() {
+        let Component::Normal(name) = part else { return false };
+        current.push(name);
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if !metadata.file_type().is_symlink() => {}
+            _ => return false,
+        }
+    }
+    current != root
 }
 
 fn outcome_of(result: ExecResult, timeout_secs: u64) -> (CheckOutcome, Option<i32>, String) {
@@ -106,7 +120,36 @@ mod tests {
             command: command.iter().map(|s| s.to_string()).collect(),
             required: true,
             timeout_secs,
+            when_files: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn checks_whose_files_are_missing_from_the_tree_are_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("go.mod"), "module x").unwrap();
+        let only = |name: &str, file: &str| CheckSpec { when_files: vec![file.into()], ..spec(name, &["true"], 5) };
+        let results =
+            local(dir.path()).run(&[only("go", "go.mod"), only("rust", "Cargo.toml"), spec("any", &["true"], 5)]).await;
+        let names: Vec<&str> = results.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["go", "any"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn symlinked_when_files_never_count_as_present() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("go.mod"), "module x").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path().join("go.mod"), dir.path().join("go.mod")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("linked")).unwrap();
+        std::fs::write(dir.path().join("real.txt"), "x").unwrap();
+        let only = |name: &str, file: &str| CheckSpec { when_files: vec![file.into()], ..spec(name, &["true"], 5) };
+        let results = local(dir.path())
+            .run(&[only("file", "go.mod"), only("dir", "linked/go.mod"), only("real", "real.txt"), only("up", "../x")])
+            .await;
+        let names: Vec<&str> = results.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["real"]);
     }
 
     fn local(root: impl Into<PathBuf>) -> ProcessCheckRunner {

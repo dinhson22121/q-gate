@@ -29,7 +29,6 @@ struct InspectorState {
     merge_bases: HashMap<(PathBuf, String, String), Option<String>>,
     fail_refs: HashSet<PathBuf>,
     fail_reflog: HashSet<PathBuf>,
-    repo_bases: HashMap<(PathBuf, String), String>,
 }
 
 #[derive(Clone, Default)]
@@ -122,10 +121,6 @@ impl RepoInspector for FakeInspector {
             return Err(WatchError::Git("index.lock exists".into()));
         }
         Ok(state.reflog.get(&(repo.to_path_buf(), branch_of(ref_name))).cloned())
-    }
-
-    async fn repo_base_branch(&self, repo: &Path, rev: &str) -> Option<String> {
-        self.0.lock().unwrap().repo_bases.get(&(repo.to_path_buf(), rev.to_owned())).cloned()
     }
 
     async fn merge_base(&self, repo: &Path, a: &str, b: &str) -> Result<Option<String>, WatchError> {
@@ -498,45 +493,13 @@ async fn a_configured_base_branch_is_skipped_and_used_as_base() {
 }
 
 #[tokio::test]
-async fn a_repo_base_branch_wins_over_the_server_setting_and_the_default() {
-    let fx = Fixture::new(FakeReviewer::new(), &["/a"]);
-    fx.inspector.push("/a", "develop", "dev1");
-    fx.inspector.push("/a", "release", "rel1");
-    fx.inspector.0.lock().unwrap().repo_bases.insert((PathBuf::from("/a"), "rel1".into()), "develop".into());
-    let running = fx.start(WatchConfig { base_branch: "release".into(), ..config() });
-    settle().await;
-
-    fx.inspector.push("/a", "feature", "c1");
-    fx.inspector.set_merge_base("/a", "dev1", "c1", Some("devbase"));
-    wait_until("review", || fx.notifier.titles().len() == 1).await;
-    assert_eq!(fx.reviewer.reviews(), vec![review("feature", Some("devbase"), "c1")], "repo override wins");
-
-    fx.inspector.push("/a", "develop", "dev2");
-    settle().await;
-    assert_eq!(fx.reviewer.calls().len(), 1, "a push to the overriding base branch is not reviewed");
-    running.stop().await;
-}
-
-#[tokio::test]
-async fn without_a_repo_base_branch_the_server_setting_then_the_default_apply() {
+async fn the_server_setting_then_the_default_choose_the_base_branch() {
     let fx = Fixture::new(FakeReviewer::new(), &["/a"]);
     let running = fx.started().await;
     fx.inspector.push("/a", "feature", "c1");
     fx.inspector.set_merge_base("/a", MAIN_SHA, "c1", Some("mainbase"));
     wait_until("review", || fx.notifier.titles().len() == 1).await;
     assert_eq!(fx.reviewer.reviews(), vec![review("feature", Some("mainbase"), "c1")], "default main/master");
-    running.stop().await;
-}
-
-#[tokio::test]
-async fn a_pushed_commit_cannot_choose_its_own_base_branch() {
-    let fx = Fixture::new(FakeReviewer::new(), &["/a"]);
-    let running = fx.started().await;
-    fx.inspector.0.lock().unwrap().repo_bases.insert((PathBuf::from("/a"), "c1".into()), "feature".into());
-    fx.inspector.push("/a", "feature", "c1");
-    fx.inspector.set_merge_base("/a", MAIN_SHA, "c1", Some("mainbase"));
-    wait_until("review", || fx.notifier.titles().len() == 1).await;
-    assert_eq!(fx.reviewer.reviews(), vec![review("feature", Some("mainbase"), "c1")]);
     running.stop().await;
 }
 
@@ -724,4 +687,66 @@ async fn shutdown_aborts_reviews_after_grace_period() {
 #[test]
 fn default_max_commit_age_is_one_hour() {
     assert_eq!(WatchConfig::default().max_commit_age, Duration::from_secs(60 * 60));
+}
+
+fn start_live(fx: &Fixture, config: WatchConfig) -> (Running, super::watch_commits::LiveWatchConfig) {
+    let use_case =
+        WatchCommits::new(fx.inspector.clone(), fx.reviewer.clone(), fx.notifier.clone(), fx.source.clone(), config);
+    let live = use_case.live_config();
+    let (stop, stopped) = oneshot::channel::<()>();
+    let handle = tokio::spawn(async move {
+        use_case
+            .run(async {
+                let _ = stopped.await;
+            })
+            .await
+    });
+    (Running { stop, handle }, live)
+}
+
+#[tokio::test]
+async fn reinit_raises_the_review_concurrency_of_a_running_watcher() {
+    let fx = Fixture::new(FakeReviewer::gated(), &["/a", "/b", "/c"]);
+    let (running, live) = start_live(&fx, config());
+    settle().await;
+    live.reinit(WatchConfig { max_concurrent_reviews: 3, ..config() });
+    settle().await;
+
+    for repo in ["/a", "/b", "/c"] {
+        fx.inspector.push_feature(repo, "feature", &format!("{repo}-1"), "base");
+    }
+
+    wait_until("three reviews running", || fx.reviewer.calls().len() == 3).await;
+    fx.reviewer.release(3);
+    wait_until("all reviews", || fx.notifier.titles().len() == 3).await;
+    running.stop().await;
+}
+
+#[tokio::test]
+async fn reinit_lowers_the_review_concurrency_without_cancelling_running_reviews() {
+    let fx = Fixture::new(FakeReviewer::gated(), &["/a", "/b", "/c"]);
+    let (running, live) = start_live(&fx, WatchConfig { max_concurrent_reviews: 3, ..config() });
+    settle().await;
+    live.reinit(WatchConfig { max_concurrent_reviews: 1, ..config() });
+    settle().await;
+
+    for repo in ["/a", "/b", "/c"] {
+        fx.inspector.push_feature(repo, "feature", &format!("{repo}-1"), "base");
+    }
+    wait_until("one review running", || fx.reviewer.calls().len() == 1).await;
+    settle().await;
+    assert_eq!(fx.reviewer.calls().len(), 1, "only one review at a time after the reinit");
+
+    fx.reviewer.release(3);
+    wait_until("all reviews", || fx.notifier.titles().len() == 3).await;
+    assert_eq!(fx.reviewer.max_active.load(Ordering::SeqCst), 1);
+    running.stop().await;
+}
+
+#[test]
+fn live_config_snapshots_the_latest_value() {
+    let live = super::watch_commits::LiveWatchConfig::new(config());
+    let reader = live.clone();
+    live.reinit(WatchConfig { remote: "upstream".into(), ..config() });
+    assert_eq!(reader.snapshot().remote, "upstream");
 }

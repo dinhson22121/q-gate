@@ -4,7 +4,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::agents::{AgentsConfig, FigmaConfig};
-use super::jira::JiraConfig;
+use super::config::{CheckConfig, Config, Effort, GateConfig, LlmConfig, ReportConfig, ReviewConfig, WatchConfig};
+use super::jira::{JiraConfig, JiraOverride};
 use super::legacy::LegacyField;
 use super::output::OutputConfig;
 use super::validation::{ValidationError, ValidationResult, require_http_url, require_non_empty, require_range};
@@ -25,6 +26,11 @@ const DEFAULT_LOCAL_CASE_CAP: usize = 20;
 const MAX_LOCAL_CASE_CAP: usize = 500;
 const DEFAULT_REMOTE: &str = "origin";
 const LIST_SEPARATOR: char = ',';
+const DEFAULT_DRAIN_TIMEOUT_SECS: u64 = 600;
+const MIN_DRAIN_TIMEOUT_SECS: u64 = 10;
+const MAX_DRAIN_TIMEOUT_SECS: u64 = 24 * 60 * 60;
+const DEFAULT_RESTART_COOLDOWN_SECS: u64 = 30;
+const MAX_RESTART_COOLDOWN_SECS: u64 = 60 * 60;
 
 pub const ENV_BIND: &str = "QGATE_BIND";
 pub const ENV_REPOS_ROOT: &str = "QGATE_REPOS_ROOT";
@@ -127,6 +133,8 @@ impl NotifyConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerWatchConfig {
+    pub enabled: bool,
+    pub review_on_push: bool,
     pub poll_interval_secs: u64,
     pub max_concurrent_reviews: usize,
     pub run_repo_checks: bool,
@@ -137,6 +145,8 @@ pub struct ServerWatchConfig {
 impl Default for ServerWatchConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
+            review_on_push: true,
             poll_interval_secs: DEFAULT_POLL_INTERVAL_SECS,
             max_concurrent_reviews: DEFAULT_MAX_CONCURRENT_REVIEWS,
             run_repo_checks: true,
@@ -163,6 +173,31 @@ pub(super) fn require_ref_token(field: &str, value: &str, allow_empty: bool) -> 
         return Err(ValidationError::new(field, "must not start with '-' or contain whitespace or control characters"));
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ChangeoverConfig {
+    pub drain_timeout_secs: u64,
+    pub restart_cooldown_secs: u64,
+}
+
+impl Default for ChangeoverConfig {
+    fn default() -> Self {
+        Self { drain_timeout_secs: DEFAULT_DRAIN_TIMEOUT_SECS, restart_cooldown_secs: DEFAULT_RESTART_COOLDOWN_SECS }
+    }
+}
+
+impl ChangeoverConfig {
+    fn validate(&self) -> ValidationResult {
+        require_range(
+            "changeover.drain_timeout_secs",
+            self.drain_timeout_secs,
+            MIN_DRAIN_TIMEOUT_SECS,
+            MAX_DRAIN_TIMEOUT_SECS,
+        )?;
+        require_range("changeover.restart_cooldown_secs", self.restart_cooldown_secs, 0, MAX_RESTART_COOLDOWN_SECS)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -213,15 +248,24 @@ impl Default for RegressionConfig {
 pub struct ServerLlmConfig {
     pub claude_bin: String,
     pub timeout_secs: u64,
+    pub model: String,
+    pub effort: Effort,
+    pub concurrency: usize,
+    pub audit_findings: bool,
     #[serde(default, skip_serializing, rename = "base_url")]
     legacy_base_url: LegacyField,
 }
 
 impl Default for ServerLlmConfig {
     fn default() -> Self {
+        let review = LlmConfig::default();
         Self {
             claude_bin: DEFAULT_CLAUDE_BIN.into(),
             timeout_secs: DEFAULT_CLI_TIMEOUT_SECS,
+            model: review.model,
+            effort: review.effort,
+            concurrency: review.concurrency,
+            audit_findings: review.audit_findings,
             legacy_base_url: LegacyField,
         }
     }
@@ -286,10 +330,41 @@ pub struct ServerConfig {
     pub output: OutputConfig,
     pub redteam: RedteamConfig,
     pub eval: EvalConfig,
+    pub changeover: ChangeoverConfig,
+    pub gate: GateConfig,
+    pub report: ReportConfig,
+    pub review: ReviewConfig,
+    pub checks: Vec<CheckConfig>,
 }
 
 impl ServerConfig {
+    pub fn review_config(&self) -> Config {
+        let mut llm = LlmConfig::default();
+        llm.model.clone_from(&self.llm.model);
+        llm.effort = self.llm.effort;
+        llm.concurrency = self.llm.concurrency;
+        llm.audit_findings = self.llm.audit_findings;
+        Config {
+            llm,
+            gate: self.gate.clone(),
+            report: self.report.clone(),
+            review: self.review.clone(),
+            checks: self.checks.clone(),
+            jira: JiraOverride {
+                enabled: Some(self.jira.enabled),
+                ac_field: Some(self.jira.ac_field.clone()),
+                key_pattern_projects: Some(self.jira.key_pattern_projects.clone()),
+            },
+            watch: WatchConfig {
+                enabled: self.watch.enabled,
+                review_on_push: self.watch.review_on_push,
+                base_branch: self.watch.base_branch.clone(),
+            },
+        }
+    }
+
     pub fn validate(&self) -> ValidationResult {
+        self.review_config().validate()?;
         self.dashboard.validate()?;
         self.repos.validate()?;
         self.notify.validate()?;
@@ -300,7 +375,8 @@ impl ServerConfig {
         self.figma.validate()?;
         self.output.validate()?;
         self.redteam.validate()?;
-        self.eval.validate()
+        self.eval.validate()?;
+        self.changeover.validate()
     }
 
     pub fn with_env_overrides(mut self, env: impl Fn(&str) -> Option<String>) -> Self {
@@ -402,17 +478,16 @@ pub fn admin_env_var(field: &str) -> Option<&'static str> {
     ENV_OVERRIDES.iter().find(|entry| entry.field == field).map(|entry| entry.env_var)
 }
 
-pub const RESTART_REQUIRED_FIELDS: [&str; 9] = [
-    "dashboard.bind",
-    "dashboard.allowed_hosts",
+pub const RESTART_REQUIRED_FIELDS: [&str; 6] = [
     "repos.roots",
     "repos.scan_depth",
     "watch.poll_interval_secs",
     "watch.max_concurrent_reviews",
     "watch.remote",
     "watch.base_branch",
-    "output.dir",
 ];
+
+pub const CONTAINER_RESTART_FIELDS: [&str; 2] = ["dashboard.bind", "dashboard.allowed_hosts"];
 
 pub fn active_env_overrides(env: &impl Fn(&str) -> Option<String>) -> Vec<(EnvOverride, String)> {
     ENV_OVERRIDES

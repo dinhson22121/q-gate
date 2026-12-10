@@ -142,12 +142,12 @@ fn check_task(check: &CheckResult, kind: TaskKind) -> Task {
         title: format!("{required} check \"{}\" {}", check.name, outcome_name(check.outcome)),
         location: None,
         problem: format!(
-            "The check \"{}\" declared in the repository's .qgate.toml ([[checks]]) {} (exit code {exit}).",
+            "The check \"{}\" configured in the qgate settings {} (exit code {exit}).",
             check.name,
             outcome_name(check.outcome)
         ),
         facts: vec![
-            fact("Command", format!("the `command` of [[checks]] name = \"{}\" in .qgate.toml", check.name)),
+            fact("Command", format!("the `command` of the check named \"{}\" in the qgate settings", check.name)),
             fact("Exit code", exit),
             fact("Duration", format!("{} ms", check.duration_ms)),
         ],

@@ -170,9 +170,10 @@ ul.plain li { padding: 3px 0; }
 <div class="content">
 <header class="page-head"><h1>Policy assistant</h1><p class="sub">Describe how your team reviews code; qgate turns it into a structured proposal.</p></header>
 <main>
-  <p class="banner info">Describe how your team reviews code. qgate turns it into a structured proposal (settings, rulebook rules,
-    a <span class="mono">.qgate.toml</span> patch), shows the diff and how it would have changed past runs, and applies nothing until you approve.
-    Settings are saved as a new version (roll back from Settings → History); rules go into the repository's rulebook; the repository patch is yours to commit.</p>
+  <p class="banner info">Describe how your team reviews code. qgate turns it into a structured proposal (global settings, quality gate, checks, rulebook rules), shows the diff and how it would have changed past runs, and applies nothing until you approve.
+    Approving applies the settings to the global qgate settings as a new version (roll back from Settings → History); they affect every repository. Rules go into the repository's rulebook.
+    Changes that loosen the gate or add check commands need an explicit confirmation.</p>
+  <p><button type="button" id="export-settings">Export settings</button> <span class="muted">Download the current global settings as a signed file (no secrets).</span></p>
   <div id="error" class="banner bad" role="alert" hidden></div>
   <section class="panel" aria-labelledby="describe-title">
     <h2 id="describe-title">Describe your review process</h2>
@@ -305,7 +306,7 @@ ul.plain li { padding: 3px 0; }
     mcp_command: "changes the program qgate runs with your Jira credentials",
     repo_checks: "changes whether qgate runs commands from repository files",
     webhook: "changes where review results are posted",
-    gate_loosening: "loosens the gate: fewer problems will block a commit",
+    gate_loosening: "loosens the gate or review coverage: fewer problems will be examined or block a commit",
   };
 
   function renderProposal(view) {
@@ -327,19 +328,14 @@ ul.plain li { padding: 3px 0; }
       (p.outcome.rules_written.length ? "Rules written: " + p.outcome.rules_written.join(", ") + ". " : "") +
       (p.outcome.restart_required.length ? "Restart needed for: " + p.outcome.restart_required.join(", ") + ". " : "") +
       p.outcome.errors.join(" ")));
-    const nothing = !c.settings.length && !c.rules.length && !c.gate.length && !c.checks.length;
+    const nothing = !c.settings.length && !c.rules.length;
     replace($("proposal"),
       banners,
       el("p", {}, c.summary || "No summary."),
       nothing && el("p", { class: "empty" }, "Nothing in the description maps to a qgate setting, rule or check."),
       view.preview.length ? [el("h3", {}, "Diff"), view.preview.map(diffSection)] : null,
-      c.settings.length ? [el("h3", {}, "Server settings"), c.settings.map((s, i) => settingItem(s, i, editable))] : null,
+      c.settings.length ? [el("h3", {}, "Global settings"), c.settings.map((s, i) => settingItem(s, i, editable))] : null,
       c.rules.length ? [el("h3", {}, "Rulebook rules"), c.rules.map((r, i) => ruleItem(r, i, editable))] : null,
-      view.repo_patch ? [el("h3", {}, "Repository patch (commit it yourself)"),
-        el("p", { class: "muted" }, "qgate never writes to repositories. Copy this into .qgate.toml:"),
-        el("pre", { class: "quote" }, view.repo_patch),
-        el("button", { type: "button", onclick: (e) => copy(view.repo_patch, e.target) }, "Copy patch"),
-        c.gate.some((g) => g.loosening) && el("p", { class: "banner bad" }, "This patch loosens the repository gate.")] : null,
       c.rejected.length ? [el("h3", {}, "Not applicable (" + c.rejected.length + ")"),
         el("ul", { class: "plain" }, c.rejected.map((r) => el("li", {}, chip(r.kind, "neutral"), " ", el("span", { class: "mono" }, r.subject), " — ", r.reason)))] : null,
       c.unsupported.length ? [el("h3", {}, "Cannot be automated"), el("ul", {}, c.unsupported.map((u) => el("li", {}, u)))] : null,
@@ -355,11 +351,19 @@ ul.plain li { padding: 3px 0; }
     renderConfirm();
   }
 
-  async function copy(text, button) {
-    try { await navigator.clipboard.writeText(text); button.textContent = "Copied"; }
-    catch (_) { button.textContent = "Copy failed"; }
-    setTimeout(() => { button.textContent = "Copy patch"; }, 2000);
+  async function exportSettings() {
+    try {
+      const response = await fetch("/api/settings/export", { credentials: "same-origin", headers: { "X-Qgate-Token": TOKEN } });
+      if (!response.ok) throw new Error("export failed (" + response.status + ")");
+      const url = URL.createObjectURL(new Blob([await response.text()], { type: "application/json" }));
+      const link = el("a", { href: url, download: "qgate-settings-" + new Date().toISOString().slice(0, 10).replace(/-/g, "") + ".json" });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (e) { showError(e.message); }
   }
+  $("export-settings").addEventListener("click", exportSettings);
 
   function approve() {
     const id = state.view.proposal.id;

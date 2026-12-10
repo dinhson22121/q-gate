@@ -1,73 +1,3 @@
-pub const CONFIG_TEMPLATE: &str = r#"# qgate repository configuration.
-# Every section and key is optional; the values below are the defaults.
-
-[llm]
-# Model used for reviews. Must be a full, pinned model id; aliases (opus, sonnet, haiku, default, best), -latest and [1m] are rejected.
-model = "claude-opus-5-5"
-# Reasoning effort: low | medium | high | xhigh | max
-effort = "high"
-# The `claude` binary is not set here: for security it can only be set in the server config (qgate.toml).
-# Parallel review requests (1..=16).
-concurrency = 4
-# Second LLM pass that drops hallucinated or contradicted findings (never drops without grounded counter-evidence).
-audit_findings = true
-
-[gate]
-# Findings at or above this severity block the gate: info | minor | major | critical
-fail_on = "critical"
-# Only these categories can block: security, correctness, concurrency, data_loss,
-# performance, error_handling, maintainability, testing, architecture
-categories = ["security", "correctness", "concurrency", "data_loss", "architecture"]
-# Minimum confidence for a blocking finding: low | medium | high
-min_confidence = "high"
-# Fail when a Jira acceptance criterion is assessed as not met.
-fail_on_unmet_criteria = true
-# Fail when some files could not be reviewed (e.g. Claude unavailable or refusing).
-fail_on_incomplete = true
-# Criteria, tests or files qgate could not verify: strict | advisory.
-# strict blocks on them (subject to the fail_on_* switches); advisory lists them as unverified without blocking.
-unverifiable = "strict"
-
-[report]
-# Findings shown in reports (blocking or not).
-min_severity = "minor"
-min_confidence = "medium"
-
-[review]
-# Extra glob patterns to skip. Lockfiles, vendor/, node_modules/, dist/, build/, target/,
-# minified and generated files are always skipped.
-ignore = []
-# Inline review guidelines, appended to the guideline files below.
-guidelines = ""
-# Repository files passed to the reviewer as guidelines (missing files are ignored).
-guideline_files = ["CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md", ".qgate/guidelines.md"]
-# Files larger than this (KB) are not reviewed.
-max_file_kb = 300
-
-# Deterministic checks, run in the repository root without a shell.
-# A failing required check fails the gate regardless of the model. Repeat the block per check.
-# [[checks]]
-# name = "unit"
-# command = ["go", "test", "./..."]
-# required = true
-# timeout_secs = 600
-
-[jira]
-# Unset keys fall back to the server configuration (qgate.toml).
-# The connection (base_url, provider) can only be set in the server config, for security.
-# enabled = false
-# Custom field holding the acceptance criteria, e.g. "customfield_10050" (empty: parse the description).
-# ac_field = ""
-# Only recognise issue keys of these projects, e.g. ["PROJ"] (empty: any project).
-# key_pattern_projects = []
-
-[watch]
-# Review this repository in the background.
-enabled = true
-# Review a branch automatically when it is pushed (the legacy key review_on_commit still works).
-review_on_push = true
-"#;
-
 pub const SERVER_CONFIG_TEMPLATE: &str = r#"# qgate server configuration (user level, not part of any repository).
 # This file is only used to seed the settings database on first start; after that it is no longer read.
 # Change settings on the Settings page of the dashboard (/settings).
@@ -99,7 +29,7 @@ webhook_url = ""
 poll_interval_secs = 2
 # Reviews running at the same time across all repositories.
 max_concurrent_reviews = 2
-# Run the [[checks]] commands from each repo's .qgate.toml (tests, linters) on every review.
+# Run the checks configured on the Settings page (tests, linters) on every review.
 # They are repository-controlled commands: turn off if /repos contains code you do not trust.
 run_repo_checks = true
 # Git remote whose pushes are watched (refs/remotes/<remote>/*).
@@ -131,8 +61,8 @@ claude_bin = "claude"
 timeout_secs = 600
 
 [jira]
-# Connection settings are server-only; a repository's .qgate.toml may only set
-# enabled, ac_field and key_pattern_projects.
+# Connection settings are server-only; enabled, ac_field and key_pattern_projects are also
+# set on the Settings page.
 enabled = false
 base_url = "https://yourcompany.atlassian.net"
 # Atlassian Remote MCP, connected from the Settings page.

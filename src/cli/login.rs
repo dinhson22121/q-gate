@@ -54,14 +54,13 @@ mod tests {
     const ENV_SECRET: &str = "env-secret-0123456789-0123456789-abc";
 
     fn context(dir: &Path, vars: &'static [(&'static str, &'static str)]) -> AppContext {
-        AppContext {
-            paths: AppPaths::with_dirs(dir.join("config"), dir.join("data")),
-            server: Arc::new(RwLock::new(ServerConfig::default())),
-            store: Arc::new(FileStore::new(dir.join("config/credentials.toml"))),
-            settings_store: Arc::new(SqliteServerConfigStore::open(dir.join("data/qgate.db")).unwrap()),
-            env: Arc::new(move |name: &str| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())),
-            model_override: None,
-        }
+        AppContext::new(
+            AppPaths::with_dirs(dir.join("config"), dir.join("data")),
+            Arc::new(RwLock::new(ServerConfig::default())),
+            Arc::new(FileStore::new(dir.join("config/credentials.toml"))),
+            Arc::new(SqliteServerConfigStore::open(dir.join("data/qgate.db")).unwrap()),
+            Arc::new(move |name: &str| vars.iter().find(|(k, _)| *k == name).map(|(_, v)| v.to_string())),
+        )
     }
 
     #[test]

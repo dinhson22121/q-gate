@@ -218,7 +218,7 @@
         <line x1="670" y1="448" x2="758" y2="448" class="edge" marker-end="url(#m1)"/>
         <text x="714" y="440" text-anchor="middle" class="te">bridge | none</text>
       </svg>
-      <figcaption>Pipeline chỉ chạy khi watcher thấy reflog của <code>refs/remotes/&lt;remote&gt;/*</code> ghi <code>update by push</code> hoặc <code>forced-update</code> (fetch, pull bị bỏ qua), và review cả nhánh <code>merge-base(base, head)..head</code>. Repo chỉ được đọc qua mount <code>:ro</code>; dashboard chỉ publish trên loopback và cần login. Mọi kết nối ra ngoài đều đi từ pipeline trong container <code>qgate</code>: Claude chạy qua CLI <code>claude</code> trên gói Max (không API key), Jira/Figma/Slack tới các endpoint lấy từ config server. Mã không tin cậy (test do model viết, <code>[[checks]]</code>, build script, quality gate, regression) chỉ chạy trong <code>qgate-runner</code>: không secret, không mount <code>/data</code>, <code>/config</code>, <code>/reviews</code>, <code>/repos</code>, toolchains chỉ đọc, cache riêng. Hai bên chỉ trao đổi snapshot và kết quả qua Unix socket trên volume <code>qgate-work</code>. Mạng của runner đặt bằng <code>QGATE_RUNNER_NETWORK</code> (mặc định <code>bridge</code>, <code>none</code> = offline hoàn toàn).</figcaption>
+      <figcaption>Pipeline chỉ chạy khi watcher thấy reflog của <code>refs/remotes/&lt;remote&gt;/*</code> ghi <code>update by push</code> hoặc <code>forced-update</code> (fetch, pull bị bỏ qua), và review cả nhánh <code>merge-base(base, head)..head</code>. Repo chỉ được đọc qua mount <code>:ro</code>; dashboard chỉ publish trên loopback và cần login. Mọi kết nối ra ngoài đều đi từ pipeline trong container <code>qgate</code>: Claude chạy qua CLI <code>claude</code> trên gói Max (không API key), Jira/Figma/Slack tới các endpoint lấy từ config server. Mã không tin cậy (test do model viết, <code>checks</code>, build script, quality gate, regression) chỉ chạy trong <code>qgate-runner</code>: không secret, không mount <code>/data</code>, <code>/config</code>, <code>/reviews</code>, <code>/repos</code>, toolchains chỉ đọc, cache riêng. Hai bên chỉ trao đổi snapshot và kết quả qua Unix socket trên volume <code>qgate-work</code>. Mạng của runner đặt bằng <code>QGATE_RUNNER_NETWORK</code> (mặc định <code>bridge</code>, <code>none</code> = offline hoàn toàn).</figcaption>
     </figure>
   </section>
 
@@ -347,7 +347,7 @@
   <section>
     <h2>3. Gate: khi nào một push bị chặn</h2>
     <figure>
-      <svg viewBox="0 0 960 250" role="img" aria-label="Gate nhận kết quả đã verify và config đọc từ commit cha. Review fail khi có finding critical, AC not met (trừ khi commit cuối có [WIP]), check bắt buộc fail, quality gate hoặc regression fail, review không hoàn tất, hoặc kết quả của các agent khi chính sách được đặt là chặn.">
+      <svg viewBox="0 0 960 250" role="img" aria-label="Gate nhận kết quả đã verify và config toàn cục chụp lúc review bắt đầu. Review fail khi có finding critical, AC not met (trừ khi commit cuối có [WIP]), check bắt buộc fail, quality gate hoặc regression fail, review không hoàn tất, hoặc kết quả của các agent khi chính sách được đặt là chặn.">
         <defs>
           <marker id="m3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="hd"/></marker>
         </defs>
@@ -355,8 +355,8 @@
         <text x="115" y="54" text-anchor="middle" class="t">Kết quả đã verify</text>
         <text x="115" y="72" text-anchor="middle" class="ts">finding · AC · check</text>
         <rect x="20" y="120" width="190" height="56" rx="6" class="box"/>
-        <text x="115" y="144" text-anchor="middle" class="t">.qgate.toml</text>
-        <text x="115" y="162" text-anchor="middle" class="ts">đọc từ commit CHA</text>
+        <text x="115" y="144" text-anchor="middle" class="t">Settings (DB)</text>
+        <text x="115" y="162" text-anchor="middle" class="ts">version lúc bắt đầu review</text>
         <rect x="270" y="75" width="150" height="56" rx="6" class="key"/>
         <text x="345" y="99" text-anchor="middle" class="t">Gate policy</text>
         <text x="345" y="117" text-anchor="middle" class="ts">deterministic</text>
@@ -376,7 +376,7 @@
         <text x="490" y="224" class="ts">· regression: test pass ở base nhưng fail ở head (đã xác nhận lại)</text>
         <text x="490" y="244" class="ts">· AC chỉ báo tiến độ, không chặn, khi commit cuối có [WIP]</text>
       </svg>
-      <figcaption>Thiếu bằng chứng không bao giờ làm fail: finding bị loại, AC thành "unclear", test thành "inconclusive". Config lấy từ commit cha, nên một commit không thể tự nới lỏng gate cho chính nó. Push lên nhánh base (main/master) không được review.</figcaption>
+      <figcaption>Thiếu bằng chứng không bao giờ làm fail: finding bị loại, AC thành "unclear", test thành "inconclusive". Config là một bộ toàn cục trong DB, không đọc từ repo, nên một commit không thể tự nới lỏng gate cho chính nó. Push lên nhánh base (main/master) không được review.</figcaption>
     </figure>
   </section>
 
@@ -434,8 +434,8 @@
   <section>
     <h2>Ranh giới tin cậy</h2>
     <ul>
-      <li><strong>Repo được phép chọn:</strong> model, effort, gate, ignore, <code>[[checks]]</code>, <code>ac_field</code>, danh sách project Jira.</li>
-      <li><strong>Chỉ server (admin) được đặt:</strong> đường dẫn CLI Claude (<code>llm.claude_bin</code>), endpoint của Jira và Figma, lệnh MCP, webhook, <code>watch.base_branch</code> (env <code>QGATE_WATCH_BASE_BRANCH</code>; repo có thể ghi đè trong <code>.qgate.toml</code>). Đặt qua env/config, chỉ đọc trên UI. HTTP redirect bị tắt.</li>
+      <li><strong>Repo không đổi được cấu hình nào:</strong> qgate không đọc file cấu hình từ repo (không còn <code>.qgate.toml</code> hay <code>qgate init</code>). Mọi cấu hình là một bộ toàn cục trên trang Settings, áp cho mọi repo.</li>
+      <li><strong>Chỉ server (admin) được đặt:</strong> đường dẫn CLI Claude (<code>llm.claude_bin</code>), endpoint của Jira và Figma, lệnh MCP, webhook, <code>watch.base_branch</code> (env <code>QGATE_WATCH_BASE_BRANCH</code>). Đặt qua env/config, chỉ đọc trên UI. HTTP redirect bị tắt.</li>
       <li><strong>Dashboard cần login:</strong> token riêng của mỗi instance (<code>docker compose exec qgate qgate login-url</code>, cookie 30 ngày); API ghi còn cần token theo từng request.</li>
       <li><strong>Checks và test agent chạy code của repo</strong> trong container riêng <code>qgate-runner</code> (qua Unix socket trên volume <code>qgate-work</code>): không có secret, không mount <code>/data</code>, <code>/config</code>, <code>/reviews</code>, <code>/repos</code>, toolchains read-only, mạng bridge mặc định (<code>QGATE_RUNNER_NETWORK=none</code> = offline), cache riêng, và không có token login dashboard nên không đọc hay ghi được dashboard. Mỗi scenario test có snapshot riêng. Chỉ watch repo bạn tin tưởng.</li>
     </ul>

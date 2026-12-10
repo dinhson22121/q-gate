@@ -1,3 +1,4 @@
+mod effective;
 mod fields;
 mod load;
 mod ports;
@@ -9,8 +10,9 @@ pub(crate) mod fakes;
 #[cfg(test)]
 mod tests;
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
+pub use effective::{EffectiveConfig, ResolveEffectiveConfig};
 pub use load::{DEFAULTS_ORIGIN, LoadEffectiveSettings};
 pub use ports::{EnvLookup, SeedConfigSource, ServerConfigStore, SettingsError, StoredSettings};
 pub use secrets::{ClearSecret, SecretSource, SecretStatus, SetSecret};
@@ -28,7 +30,7 @@ pub struct SettingsDeps {
     credentials: Arc<dyn CredentialStore>,
     shared: SharedServerConfig,
     env: EnvLookup,
-    boot: ServerConfig,
+    boot: RwLock<ServerConfig>,
     write_lock: Mutex<()>,
 }
 
@@ -40,11 +42,26 @@ impl SettingsDeps {
         env: EnvLookup,
     ) -> Self {
         let boot = read_shared(&shared);
-        Self { store, credentials, shared, env, boot, write_lock: Mutex::new(()) }
+        Self { store, credentials, shared, env, boot: RwLock::new(boot), write_lock: Mutex::new(()) }
     }
 
     pub fn credentials(&self) -> &dyn CredentialStore {
         self.credentials.as_ref()
+    }
+
+    pub fn rebase_applied(&self, fields: &[&str]) -> Result<(), SettingsError> {
+        let current = read_shared(&self.shared);
+        let mut boot = fields::to_json(&self.boot())?;
+        let now = fields::to_json(&current)?;
+        for field in fields {
+            fields::copy(&now, &mut boot, field);
+        }
+        *self.boot.write().unwrap_or_else(PoisonError::into_inner) = fields::from_json(boot)?;
+        Ok(())
+    }
+
+    fn boot(&self) -> ServerConfig {
+        self.boot.read().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     fn write_guard(&self) -> MutexGuard<'_, ()> {

@@ -210,6 +210,7 @@ pub fn review_report() -> ReviewReport {
         ticket: None,
         notes: Vec::new(),
         unverifiable: Vec::new(),
+        settings: None,
     }
 }
 

@@ -81,7 +81,7 @@ impl TestServer {
             settings: settings.clone(),
             rulebooks: Arc::new(rulebooks),
             history: Arc::new(history),
-            gates: Arc::new(FakeGates::default()),
+            gates: Arc::new(FakeGates),
             store: Arc::new(MemoryProposals::default()),
             now: chrono::Utc::now,
         });

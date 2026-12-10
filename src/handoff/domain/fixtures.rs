@@ -143,6 +143,7 @@ pub fn failing_report() -> ReviewReport {
         audited: true,
         notes: Vec::new(),
         unverifiable: Vec::new(),
+        settings: None,
     }
 }
 
@@ -267,5 +268,6 @@ pub fn passing_report() -> ReviewReport {
         audited: true,
         notes: Vec::new(),
         unverifiable: Vec::new(),
+        settings: None,
     }
 }

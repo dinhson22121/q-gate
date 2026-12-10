@@ -6,9 +6,9 @@
 # (http://localhost:8080/settings); every save is kept as a version you can roll back to.
 # Every setting is optional: delete a line to get the default shown here.
 #
-# Per-repository settings (model, gate policy, checks, Jira overrides) belong in each repo's .qgate.toml.
-# Endpoints and credentials-related settings ([llm] claude_bin/timeout_secs, [jira] base_url/provider)
-# can only be set here, never in a repository's .qgate.toml (see README "Security notes").
+# There are no per-repository settings: model, gate policy, checks and Jira options are one global set on the
+# Settings page (stored in the database). Endpoints and credential-related settings ([llm] claude_bin/timeout_secs,
+# [jira] base_url/provider) can only be set here (see README "Security notes").
 #
 # Environment variables from qgate.env win over this file:
 #   QGATE_BIND -> dashboard.bind     QGATE_REPOS_ROOT -> repos.roots    QGATE_WEBHOOK_URL -> notify.webhook_url
@@ -47,7 +47,7 @@ webhook_url = ""
 poll_interval_secs = 2
 # Reviews running at the same time across all repositories (1-16).
 max_concurrent_reviews = 2
-# Run the [[checks]] commands from each repo's .qgate.toml (tests, linters) on every review.
+# Run the checks configured on the Settings page (tests, linters) on every review.
 # They are repository-controlled commands: turn off if /repos contains code you do not trust.
 run_repo_checks = true
 # Git remote whose tracking refs are watched for pushes.

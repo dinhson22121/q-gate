@@ -1,7 +1,4 @@
-use std::path::Path;
-
-use super::git_inspector::GitRepoInspector;
-use crate::watch::application::ports::{BaseCandidate, RepoInspector};
+use crate::watch::application::ports::BaseCandidate;
 
 const FALLBACK_BASE_BRANCHES: [&str; 2] = ["main", "master"];
 
@@ -13,37 +10,12 @@ fn defaults(remote: &str, configured: &str) -> Vec<BaseCandidate> {
         .collect()
 }
 
-async fn declared_branch(repo: &Path, default: &BaseCandidate) -> Option<String> {
-    GitRepoInspector::new().repo_base_branch(repo, &default.rev).await
+pub fn watched_base_refs(remote: &str, configured: &str) -> Vec<String> {
+    defaults(remote, configured).into_iter().map(|candidate| candidate.rev).collect()
 }
 
-pub async fn watched_base_refs(repo: &Path, remote: &str, configured: &str) -> Vec<String> {
-    let mut refs = Vec::new();
-    for default in defaults(remote, configured) {
-        let rev = match declared_branch(repo, &default).await {
-            Some(branch) => format!("{remote}/{branch}"),
-            None => default.rev,
-        };
-        refs.push(rev);
-    }
-    refs
-}
-
-pub async fn base_candidates(repo: &Path, remote: &str, configured: &str) -> Vec<BaseCandidate> {
-    let mut candidates: Vec<BaseCandidate> = Vec::new();
-    for default in defaults(remote, configured) {
-        if let Some(branch) = declared_branch(repo, &default).await {
-            push_unique(&mut candidates, BaseCandidate { rev: format!("{remote}/{branch}"), branch });
-        }
-        push_unique(&mut candidates, default);
-    }
-    candidates
-}
-
-fn push_unique(candidates: &mut Vec<BaseCandidate>, candidate: BaseCandidate) {
-    if !candidates.iter().any(|known| known.rev == candidate.rev) {
-        candidates.push(candidate);
-    }
+pub fn base_candidates(remote: &str, configured: &str) -> Vec<BaseCandidate> {
+    defaults(remote, configured)
 }
 
 #[cfg(test)]

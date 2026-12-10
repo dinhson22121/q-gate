@@ -6,22 +6,22 @@ use serde_json::{Value, json};
 
 use crate::llm::{LlmError, StructuredModel};
 use crate::policy::application::{PolicyError, PolicyModel, PolicyPrompt};
-use crate::policy::domain::{GateField, ProposalDraft, gate_value};
+use crate::policy::domain::{GateField, ProposalDraft};
 
 pub const SYSTEM_PROMPT: &str = r#"You are the policy assistant of qgate, a service that reviews every commit (AI review, acceptance criteria from Jira, generated tests, a rulebook of architecture rules, Figma design checks) and decides with a deterministic gate whether the commit passes.
 
 A team describes in its own words how it reviews code. Turn that description into a STRUCTURED proposal of qgate configuration. Your proposal is only shown to a human who approves or rejects each item; nothing is applied by you.
 
 You can propose:
-- `settings_changes`: server settings, only paths listed in `settable_settings`. `value_json` is the new value as JSON text with the same type as the current value (for example "\"block\"", "true", "5", "[\"copy\",\"token\"]").
+- `settings_changes`: global review settings (model, quality gate `gate.*`, report, review scope, `checks`, watch, agents and more), only paths listed in `settable_settings`. They apply to every repository qgate reviews. `value_json` is the new value as JSON text with the same type as the current value (for example "\"block\"", "true", "5", "[\"copy\",\"token\"]").
 - `rule_changes`: rules for the selected repository's rulebook. Rules are checked by a model on every commit, so make them concrete and checkable: `title` one short imperative line, `description` 1-3 sentences on what is required and why, `scope_globs` the files it applies to (empty for all files). `action` "add" for a new rule (rule_id ""), or "edit" with the `rule_id` of an existing rule from `current_rules` to replace it.
-- `gate_changes`: the repository's `.qgate.toml` [gate] keys: fail_on (info|minor|major|critical: the lowest severity that blocks), categories (security, correctness, concurrency, data_loss, performance, error_handling, maintainability, testing), min_confidence (low|medium|high), fail_on_unmet_criteria, fail_on_incomplete. `value_json` as above.
-- `check_suggestions`: deterministic `[[checks]]` (linters, tests) for `.qgate.toml`: `command` is the program and its arguments, run without a shell, from the repository root.
+- `gate_changes`: the global quality gate (the `gate.*` settings): fail_on (info|minor|major|critical: the lowest severity that blocks), categories (security, correctness, concurrency, data_loss, performance, error_handling, maintainability, testing), min_confidence (low|medium|high), fail_on_unmet_criteria, fail_on_incomplete. `value_json` as above.
+- `check_suggestions`: deterministic checks (linters, tests) added to the global `checks`: `command` is the program and its arguments, run without a shell, from the repository root inside qgate's sandbox.
 - `unsupported`: parts of the description qgate cannot automate, in one short sentence each.
 
 Rules for the proposal:
 - Propose only what the description asks for or clearly implies. Prefer few, precise items. Every item gets a short `reason` that quotes or paraphrases the part of the description it comes from.
-- Repository items (rules, gate, checks) only when a repository is selected; otherwise list them under `unsupported`.
+- Rules need a selected repository; otherwise list them under `unsupported`. Settings, gate changes and checks are global and need no repository.
 - Never propose credentials, API keys or tokens. Endpoints, URLs and MCP commands are admin-only (environment variables) and cannot be proposed; webhooks can only be cleared and repository checks only turned off, and only when the description explicitly and specifically asks for that exact change.
 - Do not loosen the gate (blocking on fewer problems, turning checks off, block → warn) unless the description explicitly asks for it.
 - Settings listed in `locked_settings` are set by environment variables and cannot be changed.
@@ -75,17 +75,7 @@ pub(crate) fn user_message(prompt: &PolicyPrompt) -> String {
                     escape(&rule.description)
                 );
             }
-            out.push_str("</current_rules>\n<current_gate>\n");
-            if let Some(gate) = &prompt.repo_gate {
-                for field in GateField::ALL {
-                    let _ = writeln!(out, "{} = {}", field.as_str(), gate_value(gate, field));
-                }
-            }
-            let _ = writeln!(
-                out,
-                "</current_gate>\n<current_checks>{}</current_checks>",
-                escape(&prompt.existing_checks.join(", "))
-            );
+            out.push_str("</current_rules>\n");
             out.push_str("</repository>\n");
         }
     }
@@ -164,7 +154,6 @@ mod tests {
     use super::*;
     use crate::llm::FakeModel;
     use crate::policy::domain::{ExistingRule, RuleAction};
-    use crate::review::application::GatePolicy;
 
     fn prompt(repo: Option<&str>) -> PolicyPrompt {
         PolicyPrompt {
@@ -179,8 +168,6 @@ mod tests {
                 status: "approved".into(),
                 scope_globs: vec![],
             }],
-            repo_gate: Some(GatePolicy::default()),
-            existing_checks: vec!["unit".into()],
         }
     }
 
@@ -191,8 +178,6 @@ mod tests {
         assert!(
             message.contains("<rule id=\"R1\" status=\"approved\" scope=\"all files\">Domain is pure: No IO.</rule>")
         );
-        assert!(message.contains("fail_on = \"critical\""));
-        assert!(message.contains("<current_checks>unit</current_checks>"));
         assert_eq!(message.matches("</team_description>").count(), 1, "the description cannot close its tag");
         assert!(message.contains("&lt;/team_description&gt;"));
         assert!(user_message(&prompt(None)).contains("<repository>none selected</repository>"));

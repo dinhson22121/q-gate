@@ -6,7 +6,6 @@ use super::pipeline::AppContext;
 use super::serve::repo_source;
 use super::{EXIT_ERROR, EXIT_OK};
 use crate::history::application::RunProvenance;
-use crate::settings::infrastructure::load_config;
 use crate::watch::application::ports::RepoSource;
 
 const TOOLCHAINS: &[(&str, &str)] = &[
@@ -65,8 +64,8 @@ pub async fn doctor(context: &AppContext) -> ExitCode {
 
 async fn provenance_lines(context: &AppContext) -> Vec<Line> {
     let bin = context.cli_config("", "").claude_bin;
-    let config = std::env::current_dir().ok().and_then(|dir| load_config(&dir).ok()).unwrap_or_default();
-    provenance_lines_for(&current_provenance(&config.llm.model, &bin).await)
+    let model = context.server().llm.model;
+    provenance_lines_for(&current_provenance(&model, &bin).await)
 }
 
 fn provenance_lines_for(provenance: &RunProvenance) -> Vec<Line> {

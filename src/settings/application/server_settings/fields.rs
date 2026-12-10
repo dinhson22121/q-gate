@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use serde_json::Value;
 
 use super::ports::SettingsError;
@@ -27,34 +25,7 @@ pub(super) fn copy(source: &Value, target: &mut Value, path: &str) {
     }
 }
 
-pub(super) fn changed_paths(a: &Value, b: &Value) -> Vec<String> {
-    let (left, right) = (leaves(a), leaves(b));
-    let mut paths: Vec<String> =
-        left.keys().chain(right.keys()).filter(|path| left.get(*path) != right.get(*path)).cloned().collect();
-    paths.sort();
-    paths.dedup();
-    paths
-}
-
-fn leaves(value: &Value) -> BTreeMap<String, &Value> {
-    let mut out = BTreeMap::new();
-    collect_leaves(value, String::new(), &mut out);
-    out
-}
-
-fn collect_leaves<'a>(value: &'a Value, prefix: String, out: &mut BTreeMap<String, &'a Value>) {
-    match value {
-        Value::Object(map) => {
-            for (key, child) in map {
-                let path = if prefix.is_empty() { key.clone() } else { format!("{prefix}.{key}") };
-                collect_leaves(child, path, out);
-            }
-        }
-        leaf => {
-            out.insert(prefix, leaf);
-        }
-    }
-}
+pub(super) use crate::settings::domain::diff::changed_paths;
 
 #[cfg(test)]
 mod tests {

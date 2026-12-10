@@ -24,8 +24,8 @@ impl GitMainHistory {
 }
 
 impl MainHistory for GitMainHistory {
-    fn base_candidates<'a>(&'a self, repo: &'a Path) -> BoxFuture<'a, Vec<BaseCandidate>> {
-        Box::pin(async move { base_candidates(repo, &self.remote, &self.configured_base).await })
+    fn base_candidates<'a>(&'a self, _repo: &'a Path) -> BoxFuture<'a, Vec<BaseCandidate>> {
+        Box::pin(async move { base_candidates(&self.remote, &self.configured_base) })
     }
 
     fn resolves<'a>(&'a self, repo: &'a Path, rev: &'a str) -> BoxFuture<'a, bool> {
@@ -181,36 +181,6 @@ mod tests {
         let history = GitMainHistory::new("origin", "release");
 
         assert_eq!(first_resolvable(&history, &clone).await, Some("origin/release".into()));
-    }
-
-    #[tokio::test]
-    async fn the_repos_own_qgate_toml_overrides_the_default_branch() {
-        let (_dir, clone) = clone_of_a_remote();
-        git(&clone, &["checkout", "-q", "-b", "release"]);
-        commit(&clone, "release work");
-        git(&clone, &["push", "-q", "origin", "release"]);
-        git(&clone, &["checkout", "-q", "main"]);
-        std::fs::write(clone.join(".qgate.toml"), "[watch]\nbase_branch = \"release\"\n").unwrap();
-        git(&clone, &["add", "."]);
-        commit(&clone, "declare release");
-        git(&clone, &["push", "-q", "origin", "main"]);
-
-        let history = GitMainHistory::new("origin", "");
-
-        assert_eq!(first_resolvable(&history, &clone).await, Some("origin/release".into()));
-    }
-
-    #[tokio::test]
-    async fn a_qgate_toml_pointing_at_a_missing_branch_falls_back_to_origin_main() {
-        let (_dir, clone) = clone_of_a_remote();
-        std::fs::write(clone.join(".qgate.toml"), "[watch]\nbase_branch = \"gone\"\n").unwrap();
-        git(&clone, &["add", "."]);
-        commit(&clone, "declare a missing branch");
-        git(&clone, &["push", "-q", "origin", "main"]);
-
-        let history = GitMainHistory::new("origin", "");
-
-        assert_eq!(first_resolvable(&history, &clone).await, Some("origin/main".into()));
     }
 
     #[tokio::test]

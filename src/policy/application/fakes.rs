@@ -5,7 +5,7 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
 use super::ports::{
-    FindingContext, GatePolicySource, PolicyError, PolicyModel, PolicyPrompt, ProposalStore, RepoGate, RuleWrite,
+    FindingContext, GatePolicySource, PolicyError, PolicyModel, PolicyPrompt, ProposalStore, RuleWrite,
     RulebookGateway, RunHistory, SettingsApplied, SettingsGateway, SettingsSnapshot,
 };
 use crate::policy::domain::json::{get, set};
@@ -47,6 +47,8 @@ pub fn default_settings() -> Value {
         "llm": {"claude_bin": "claude", "timeout_secs": 600},
         "notify": {"webhook_url": ""},
         "watch": {"run_repo_checks": true},
+        "gate": {"fail_on": "critical", "fail_on_incomplete": true},
+        "checks": [],
         "dashboard": {"bind": "127.0.0.1:8080"}
     })
 }
@@ -169,17 +171,15 @@ impl RunHistory for FakeHistory {
 }
 
 #[derive(Default)]
-pub struct FakeGates {
-    pub gates: HashMap<String, RepoGate>,
-}
+pub struct FakeGates;
 
 impl GatePolicySource for FakeGates {
-    fn repo_gate(&self, repo_path: &str) -> RepoGate {
-        self.gates.get(repo_path).cloned().unwrap_or_default()
-    }
-
-    fn with_server(&self, policy: GatePolicy, settings: &Value) -> GatePolicy {
-        GatePolicy { fail_on_test_failure: get(settings, "agents.tests.on_fail") == Some(&json!("block")), ..policy }
+    fn policy(&self, settings: &Value) -> GatePolicy {
+        GatePolicy {
+            fail_on_test_failure: get(settings, "agents.tests.on_fail") == Some(&json!("block")),
+            fail_on_incomplete: get(settings, "gate.fail_on_incomplete") != Some(&json!(false)),
+            ..GatePolicy::default()
+        }
     }
 }
 
