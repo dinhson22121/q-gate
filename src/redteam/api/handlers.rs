@@ -9,6 +9,7 @@ use serde_json::json;
 use super::RedteamApiState;
 use crate::redteam::application::RedteamError;
 use crate::redteam::domain::ScanTarget;
+use crate::web::ui::{self, Nav};
 
 const REDTEAM_HTML: &str = include_str!("assets/redteam.html");
 const DEFAULT_LIST_LIMIT: u32 = 50;
@@ -54,7 +55,7 @@ impl From<RedteamError> for ApiError {
 type ApiResult = Result<Response<Body>, ApiError>;
 
 pub(super) async fn page(State(state): State<RedteamApiState>) -> Html<String> {
-    Html(state.guard.token().inject(REDTEAM_HTML))
+    Html(state.guard.token().inject(&ui::render(REDTEAM_HTML, Nav::RedTeam)))
 }
 
 fn parse_target(body: &Bytes) -> Result<ScanTarget, ApiError> {

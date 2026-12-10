@@ -9,6 +9,7 @@ use serde_json::json;
 use super::PolicyApiState;
 use crate::policy::application::PolicyError;
 use crate::policy::domain::{ApprovalRequest, RuleApproval};
+use crate::web::ui::{self, Nav};
 
 const POLICY_HTML: &str = include_str!("assets/policy.html");
 const SETTINGS_HINT: &str =
@@ -70,7 +71,7 @@ fn parse_id(raw: &str) -> Result<i64, ApiError> {
 }
 
 pub(super) async fn page(State(state): State<PolicyApiState>) -> Html<String> {
-    Html(state.guard.token().inject(POLICY_HTML))
+    Html(state.guard.token().inject(&ui::render(POLICY_HTML, Nav::Policy)))
 }
 
 pub(super) async fn repos(State(state): State<PolicyApiState>) -> ApiResult {

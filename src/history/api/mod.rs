@@ -59,6 +59,7 @@ pub fn router_guarded(state: DashboardState, extra: Router, guard: impl FnOnce(R
         .route("/api/tickets/{key}", get(handlers::get_ticket))
         .with_state(state.clone())
         .merge(extra)
+        .merge(crate::web::ui::art_router())
         .fallback(handlers::not_found);
     guard(app)
         .layer(middleware::from_fn_with_state(state, security::check_host))
