@@ -7,8 +7,8 @@ pub const SERVER_CONFIG_TEMPLATE: &str = r#"# qgate server configuration (user l
 # FIGMA_TOKEN, their *_FILE variants (Docker secrets) or the credential store - never from here.
 
 [dashboard]
-# Address the dashboard listens on. Use "0.0.0.0:8080" inside a container.
-bind = "127.0.0.1:8080"
+# Address the dashboard listens on. Use "0.0.0.0:3690" inside a container.
+bind = "127.0.0.1:3690"
 # Accepted Host header values (protects against DNS rebinding).
 allowed_hosts = ["localhost", "127.0.0.1"]
 

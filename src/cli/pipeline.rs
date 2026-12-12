@@ -56,7 +56,7 @@ use crate::tickets::infrastructure::SqliteTicketCache;
 
 pub(super) const HISTORY_DB_FILE: &str = "qgate.db";
 const MAX_GUIDELINE_BYTES: usize = 20 * 1024;
-const DEFAULT_DASHBOARD_PORT: u16 = 8080;
+const DEFAULT_DASHBOARD_PORT: u16 = 3690;
 const ENV_CLAUDE_OAUTH_TOKEN: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 const ENV_ANTHROPIC_API_KEY: &str = "ANTHROPIC_API_KEY";
 

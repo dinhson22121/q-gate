@@ -71,7 +71,7 @@ mod tests {
         assert_eq!(dashboard_secret(&context).unwrap(), secret);
         assert!(dir.path().join("data/dashboard-token").is_file());
         let url = login_url(&context, &secret).unwrap();
-        assert_eq!(url, format!("http://localhost:8080/login?token={}", secret.expose()));
+        assert_eq!(url, format!("http://localhost:3690/login?token={}", secret.expose()));
         assert_eq!(print_login_url(&context).unwrap(), ExitCode::from(EXIT_OK));
     }
 

@@ -13,7 +13,7 @@ use tokio::net::TcpListener;
 use crate::history::application::RunRepository;
 use crate::web::ApiToken;
 
-pub const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
+pub const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3690);
 pub const DEFAULT_ALLOWED_HOSTS: [&str; 2] = ["localhost", "127.0.0.1"];
 
 #[derive(Clone)]
