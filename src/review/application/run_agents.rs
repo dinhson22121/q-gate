@@ -49,23 +49,25 @@ pub async fn run_agents(
         callers,
     };
     let suite = run.suite;
-    let mut notes = Vec::new();
-    let brief = analyze(suite, &input, &mut notes).await;
-
-    let tests = run_tests(suite, &input, brief.as_ref(), &mut notes);
+    let ticket_tests = async {
+        let mut notes = Vec::new();
+        let brief = analyze(suite, &input, &mut notes).await;
+        let tests = run_tests(suite, &input, brief.as_ref(), &mut notes).await;
+        (brief, tests, notes)
+    };
     let architecture = async {
         match &suite.architecture {
-            Some(reviewer) => Some(reviewer.review(&input, brief.as_ref()).await),
+            Some(reviewer) => Some(reviewer.review(&input).await),
             None => None,
         }
     };
     let design = async {
         match &suite.design {
-            Some(reviewer) => Some(reviewer.review(&input, brief.as_ref()).await),
+            Some(reviewer) => Some(reviewer.review(&input).await),
             None => None,
         }
     };
-    let (mut tests, architecture, design) = futures::join!(tests, architecture, design);
+    let ((brief, mut tests, mut notes), architecture, design) = futures::join!(ticket_tests, architecture, design);
     tests.sort_by_key(|t| natural_key(&t.scenario_id));
 
     let (violations, rule_assessments) = match architecture {
@@ -207,12 +209,7 @@ mod tests {
 
     struct Arch(Result<Vec<RuleViolation>, AgentError>);
     impl ArchitectureReviewer for Arch {
-        fn review<'a>(
-            &'a self,
-            _input: &'a AgentInput<'a>,
-            brief: Option<&'a TicketBrief>,
-        ) -> BoxFuture<'a, Result<ArchitectureReview, AgentError>> {
-            assert!(brief.is_some(), "architecture sees the brief");
+        fn review<'a>(&'a self, _input: &'a AgentInput<'a>) -> BoxFuture<'a, Result<ArchitectureReview, AgentError>> {
             let result = self.0.clone().map(|violations| ArchitectureReview { violations, assessments: Vec::new() });
             Box::pin(async move { result })
         }
@@ -220,11 +217,7 @@ mod tests {
 
     struct Design;
     impl DesignReviewer for Design {
-        fn review<'a>(
-            &'a self,
-            _input: &'a AgentInput<'a>,
-            _brief: Option<&'a TicketBrief>,
-        ) -> BoxFuture<'a, Result<Vec<DesignMismatch>, AgentError>> {
+        fn review<'a>(&'a self, _input: &'a AgentInput<'a>) -> BoxFuture<'a, Result<Vec<DesignMismatch>, AgentError>> {
             Box::pin(async { Err(AgentError("no Figma link on the ticket or its Story".into())) })
         }
     }
@@ -281,6 +274,50 @@ mod tests {
         let report = run(&failing, Some(&requirements())).await;
         assert!(report.notes.iter().any(|n| n.contains("Claude unavailable")));
         assert!(report.notes.iter().any(|n| n.contains("test agents skipped")));
+    }
+
+    struct Gated {
+        done: Arc<tokio::sync::Barrier>,
+    }
+    impl TicketAnalyst for Gated {
+        fn analyze<'a>(&'a self, _input: &'a AgentInput<'a>) -> BoxFuture<'a, Result<TicketBrief, AgentError>> {
+            Box::pin(async {
+                self.done.wait().await;
+                Err(AgentError("Claude unavailable".into()))
+            })
+        }
+    }
+    impl ArchitectureReviewer for Gated {
+        fn review<'a>(&'a self, _input: &'a AgentInput<'a>) -> BoxFuture<'a, Result<ArchitectureReview, AgentError>> {
+            Box::pin(async {
+                self.done.wait().await;
+                Ok(ArchitectureReview::default())
+            })
+        }
+    }
+    impl DesignReviewer for Gated {
+        fn review<'a>(&'a self, _input: &'a AgentInput<'a>) -> BoxFuture<'a, Result<Vec<DesignMismatch>, AgentError>> {
+            Box::pin(async {
+                self.done.wait().await;
+                Ok(Vec::new())
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn architecture_and_design_neither_wait_for_the_analyst_nor_fail_with_it() {
+        let gated = Arc::new(Gated { done: Arc::new(tokio::sync::Barrier::new(3)) });
+        let suite = AgentSuite {
+            analyst: Some(gated.clone()),
+            architecture: Some(gated.clone()),
+            design: Some(gated),
+            ..AgentSuite::default()
+        };
+        let requirements = requirements();
+        let report = tokio::time::timeout(std::time::Duration::from_secs(5), run(&suite, Some(&requirements)))
+            .await
+            .expect("the three agents run at the same time");
+        assert_eq!(report.notes, vec!["ticket analysis failed: Claude unavailable"]);
     }
 
     #[test]
