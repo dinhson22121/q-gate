@@ -42,17 +42,9 @@ pub struct ArchitectureReview {
 }
 
 pub trait ArchitectureReviewer: Send + Sync {
-    fn review<'a>(
-        &'a self,
-        input: &'a AgentInput<'a>,
-        brief: Option<&'a TicketBrief>,
-    ) -> BoxFuture<'a, Result<ArchitectureReview, AgentError>>;
+    fn review<'a>(&'a self, input: &'a AgentInput<'a>) -> BoxFuture<'a, Result<ArchitectureReview, AgentError>>;
 }
 
 pub trait DesignReviewer: Send + Sync {
-    fn review<'a>(
-        &'a self,
-        input: &'a AgentInput<'a>,
-        brief: Option<&'a TicketBrief>,
-    ) -> BoxFuture<'a, Result<Vec<DesignMismatch>, AgentError>>;
+    fn review<'a>(&'a self, input: &'a AgentInput<'a>) -> BoxFuture<'a, Result<Vec<DesignMismatch>, AgentError>>;
 }

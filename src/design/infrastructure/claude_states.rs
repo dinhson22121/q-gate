@@ -113,9 +113,6 @@ fn user_prompt(request: &StatesRequest<'_>, image: Option<&Path>) -> String {
     let variants =
         if spec.variants.is_empty() { "(none named; use the image)".into() } else { spec.variants.join(", ") };
     let _ = writeln!(text, "Design variants / states: {variants}");
-    if let Some(context) = request.context.filter(|c| !c.trim().is_empty()) {
-        let _ = writeln!(text, "Ticket context: {context}");
-    }
     text.push_str("\nChanged UI files (diff, new-file line numbers):\n");
     text.push_str(&render_diff(request.files));
     text
@@ -168,11 +165,11 @@ mod tests {
     use crate::llm::FakeModel;
 
     fn request<'a>(files: &'a [&'a FileChange], spec: &'a crate::design::application::DesignSpec) -> StatesRequest<'a> {
-        StatesRequest { spec, png: Some(b"\x89PNG"), files, context: Some("Checkout must show a spinner") }
+        StatesRequest { spec, png: Some(b"\x89PNG"), files }
     }
 
     #[test]
-    fn prompt_has_image_path_variants_context_and_numbered_diff() {
+    fn prompt_has_image_path_variants_and_numbered_diff() {
         let file = file_with("src/Pay.tsx", &["const a = 1;"], &["if (loading) return <Spinner />;"]);
         let mut design = spec(&[]);
         design.variants = vec!["State=Loading".into(), "State=Error".into()];
@@ -180,7 +177,6 @@ mod tests {
         let text = user_prompt(&request(&files, &design), Some(Path::new("/tmp/x/frame.png")));
         assert!(text.starts_with("First Read the design frame image at /tmp/x/frame.png"));
         assert!(text.contains("State=Loading, State=Error"));
-        assert!(text.contains("spinner"));
         assert!(text.contains("=== src/Pay.tsx ==="));
         assert!(text.contains("+    2 | if (loading) return <Spinner />;"));
         assert!(text.contains("     1 | const a = 1;"));

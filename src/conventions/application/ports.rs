@@ -35,7 +35,6 @@ pub struct CheckRequest<'a> {
     pub rules: &'a [Rule],
     pub selected: &'a [&'a str],
     pub files: &'a [ChangedFile],
-    pub context: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

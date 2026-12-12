@@ -8,8 +8,8 @@ use crate::design::application::{
     DesignCache, DesignCheckKind, DesignOutcome, DesignRequest, FigmaSource, I18nSource, ReviewDesign, StatesJudge,
 };
 use crate::llm::StructuredModel;
+use crate::review::application::DesignMismatch;
 use crate::review::application::agent_ports::{AgentError, AgentInput, DesignReviewer};
-use crate::review::application::{DesignMismatch, TicketBrief};
 
 pub struct FigmaDesignReviewer {
     use_case: ReviewDesign,
@@ -36,14 +36,9 @@ impl FigmaDesignReviewer {
         Self { use_case: ReviewDesign::new(source, cache, i18n, states, checks) }
     }
 
-    pub async fn review_with_notes(&self, input: &AgentInput<'_>, brief: Option<&TicketBrief>) -> DesignOutcome {
+    pub async fn review_with_notes(&self, input: &AgentInput<'_>) -> DesignOutcome {
         let links = input.ticket.map(|t| t.design_links.as_slice()).unwrap_or_default();
-        let request = DesignRequest {
-            files: input.files,
-            links,
-            repo_root: input.repo_root,
-            context: brief.map(|b| b.context.as_str()),
-        };
+        let request = DesignRequest { files: input.files, links, repo_root: input.repo_root };
         self.use_case.execute(request).await
     }
 }
@@ -59,12 +54,8 @@ fn into_result(outcome: DesignOutcome) -> Result<Vec<DesignMismatch>, AgentError
 }
 
 impl DesignReviewer for FigmaDesignReviewer {
-    fn review<'a>(
-        &'a self,
-        input: &'a AgentInput<'a>,
-        brief: Option<&'a TicketBrief>,
-    ) -> BoxFuture<'a, Result<Vec<DesignMismatch>, AgentError>> {
-        Box::pin(async move { into_result(self.review_with_notes(input, brief).await) })
+    fn review<'a>(&'a self, input: &'a AgentInput<'a>) -> BoxFuture<'a, Result<Vec<DesignMismatch>, AgentError>> {
+        Box::pin(async move { into_result(self.review_with_notes(input).await) })
     }
 }
 
@@ -117,7 +108,7 @@ mod tests {
             snapshot_root: None,
             callers: &[],
         };
-        reviewer().review(&input, None).await
+        reviewer().review(&input).await
     }
 
     #[tokio::test]

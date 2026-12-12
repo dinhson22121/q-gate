@@ -139,7 +139,7 @@ fn files() -> Vec<FileChange> {
 
 async fn run(review: &ReviewDesign, files: &[FileChange], links: &[&str]) -> DesignOutcome {
     let links: Vec<String> = links.iter().map(|l| l.to_string()).collect();
-    review.execute(DesignRequest { files, links: &links, repo_root: Path::new("."), context: None }).await
+    review.execute(DesignRequest { files, links: &links, repo_root: Path::new(".") }).await
 }
 
 #[tokio::test]

@@ -58,7 +58,7 @@ async fn check_call_appends_the_rulebook_to_the_system_prompt_and_parses_violati
     let (model, fake) = model(answer);
     let rules = [rule()];
     let files = [ChangedFile { path: "a.rs".into(), diff: "    2 + std::fs::read()\n".into(), new_lines: Vec::new() }];
-    let request = CheckRequest { rules: &rules, selected: &["R1"], files: &files, context: Some("ticket") };
+    let request = CheckRequest { rules: &rules, selected: &["R1"], files: &files };
     let found = model.find_violations(request).await.unwrap();
     assert_eq!(found[0].rule_id, "R1");
     assert_eq!(found[0].suggestion.as_deref(), Some("inject a port"));
@@ -67,7 +67,7 @@ async fn check_call_appends_the_rulebook_to_the_system_prompt_and_parses_violati
     assert!(system.starts_with(CHECK_SYSTEM_PROMPT));
     assert!(system.ends_with(&rulebook_text(&rules)));
     assert_eq!(schema, &violations_schema());
-    assert!(user.starts_with("<rules_to_check>R1</rules_to_check>\n<ticket_context>\nticket\n</ticket_context>"));
+    assert!(user.starts_with("<rules_to_check>R1</rules_to_check>\n<changed_file "));
     assert!(user.contains("<changed_file path=\"a.rs\">\n    2 + std::fs::read()\n</changed_file>"));
 }
 
@@ -76,7 +76,7 @@ async fn model_errors_are_mapped() {
     let fake = Arc::new(FakeModel::new(vec![Ok(json!({"unexpected": true})), Ok(json!({"unexpected": true}))]));
     let model = ClaudeRuleModel::new(fake);
     let rules = [rule()];
-    let request = CheckRequest { rules: &rules, selected: &["R1"], files: &[], context: None };
+    let request = CheckRequest { rules: &rules, selected: &["R1"], files: &[] };
     assert!(matches!(model.find_violations(request).await, Err(ConventionsError::Model(_))));
 }
 

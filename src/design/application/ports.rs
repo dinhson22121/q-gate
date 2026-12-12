@@ -58,7 +58,6 @@ pub struct StatesRequest<'a> {
     pub spec: &'a DesignSpec,
     pub png: Option<&'a [u8]>,
     pub files: &'a [&'a FileChange],
-    pub context: Option<&'a str>,
 }
 
 pub trait StatesJudge: Send + Sync {

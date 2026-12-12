@@ -10,7 +10,7 @@ use crate::conventions::domain::evidence::{ChangedFile, quote_in_added_code};
 use crate::conventions::domain::rulebook::{Rule, RuleStatus, Rulebook};
 use crate::conventions::domain::scope::select_rules;
 use crate::review::application::agent_ports::{AgentError, AgentInput, ArchitectureReview, ArchitectureReviewer};
-use crate::review::application::{RuleAssessment, RuleComplianceStatus, RuleViolation, TicketBrief};
+use crate::review::application::{RuleAssessment, RuleComplianceStatus, RuleViolation};
 
 pub struct RulebookReviewer {
     service: Arc<RulebookService>,
@@ -23,11 +23,7 @@ impl RulebookReviewer {
         Self { service, use_inferred_rules, refresh_days }
     }
 
-    async fn check(
-        &self,
-        input: &AgentInput<'_>,
-        brief: Option<&TicketBrief>,
-    ) -> Result<ArchitectureReview, ConventionsError> {
+    async fn check(&self, input: &AgentInput<'_>) -> Result<ArchitectureReview, ConventionsError> {
         let files = changed_files(input.files);
         if files.is_empty() {
             return Ok(ArchitectureReview::default());
@@ -41,8 +37,7 @@ impl RulebookReviewer {
         if selected.is_empty() {
             return Ok(ArchitectureReview::default());
         }
-        let context = brief.map(|b| b.context.as_str()).filter(|c| !c.trim().is_empty());
-        let request = CheckRequest { rules: &usable, selected: &selected, files: &files, context };
+        let request = CheckRequest { rules: &usable, selected: &selected, files: &files };
         let drafts = self.service.model().find_violations(request).await?;
         let violations = ground_violations(&rulebook, &selected, &files, drafts);
         let assessments = assess_rules(&selected_rules, &violations);
@@ -96,11 +91,7 @@ fn ground_violations(
 }
 
 impl ArchitectureReviewer for RulebookReviewer {
-    fn review<'a>(
-        &'a self,
-        input: &'a AgentInput<'a>,
-        brief: Option<&'a TicketBrief>,
-    ) -> BoxFuture<'a, Result<ArchitectureReview, AgentError>> {
-        Box::pin(async move { self.check(input, brief).await.map_err(|e| AgentError(e.to_string())) })
+    fn review<'a>(&'a self, input: &'a AgentInput<'a>) -> BoxFuture<'a, Result<ArchitectureReview, AgentError>> {
+        Box::pin(async move { self.check(input).await.map_err(|e| AgentError(e.to_string())) })
     }
 }

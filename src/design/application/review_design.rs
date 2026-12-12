@@ -16,7 +16,6 @@ pub struct DesignRequest<'a> {
     pub files: &'a [FileChange],
     pub links: &'a [String],
     pub repo_root: &'a Path,
-    pub context: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -80,25 +79,19 @@ impl ReviewDesign {
             let Some(frame) = self.frame(link, &mut versions, &mut outcome.notes).await else { continue };
             outcome.mismatches.extend(detect_mismatches(&frame.spec, request.files, &i18n, &self.checks));
             if !ui_files.is_empty() {
-                self.judge_states(&frame, &ui_files, request.context, &mut outcome).await;
+                self.judge_states(&frame, &ui_files, &mut outcome).await;
             }
         }
         outcome.mismatches = deduplicate(std::mem::take(&mut outcome.mismatches));
         outcome
     }
 
-    async fn judge_states(
-        &self,
-        frame: &Frame,
-        ui_files: &[&FileChange],
-        context: Option<&str>,
-        outcome: &mut DesignOutcome,
-    ) {
+    async fn judge_states(&self, frame: &Frame, ui_files: &[&FileChange], outcome: &mut DesignOutcome) {
         let Some(judge) = self.states.as_ref().filter(|_| self.wants(DesignCheckKind::States)) else { return };
         if frame.spec.variants.is_empty() && frame.png.is_none() {
             return;
         }
-        let request = StatesRequest { spec: &frame.spec, png: frame.png.as_deref(), files: ui_files, context };
+        let request = StatesRequest { spec: &frame.spec, png: frame.png.as_deref(), files: ui_files };
         match judge.judge(request).await {
             Ok(found) => outcome.mismatches.extend(found),
             Err(error) => outcome.notes.push(format!("frame {}: {error}", frame.spec.node_id)),
