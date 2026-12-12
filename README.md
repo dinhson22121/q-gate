@@ -106,8 +106,8 @@ Requires Docker Desktop (macOS/Windows) or Docker Engine with the Compose plugin
 2. **Start:** `docker compose up -d`
    (the first start builds the image and installs Go + Java into a cache volume: a few minutes).
 3. **Log in once:** open the link from `docker compose logs qgate | grep Dashboard`
-   (`Dashboard: http://localhost:8080/login?token=...`, or run `docker compose exec qgate qgate login-url`).
-   The browser then stays logged in for 30 days; afterwards the dashboard is at <http://localhost:8080>.
+   (`Dashboard: http://localhost:3690/login?token=...`, or run `docker compose exec qgate qgate login-url`).
+   The browser then stays logged in for 30 days; afterwards the dashboard is at <http://localhost:3690>.
 4. **Import** a repository on the `/repos` page (admin), then **push** a branch from it (not main/master): the review appears on the dashboard
    shortly after the push. Local commits alone do not trigger a review.
 
@@ -131,7 +131,7 @@ new one, so switching back is instant.
 ## Configuration
 
 Configuration comes from two sources only: the built-in code defaults, and **one global settings set** stored in
-qgate's database. Edit it on the Settings page (<http://localhost:8080/settings>). It overrides the defaults for **all**
+qgate's database. Edit it on the Settings page (<http://localhost:3690/settings>). It overrides the defaults for **all**
 imported repositories; there are no per-repository settings. qgate does not read, create or require any file in the
 repositories it reviews, and a reviewed repository cannot change any qgate setting.
 
@@ -373,7 +373,7 @@ repository's `.gitignore`.
 
 ## Dashboard
 
-The dashboard is served at <http://localhost:8080> (change the port with `QGATE_DASHBOARD_PORT`). It shows the
+The dashboard is served at <http://localhost:3690> (change the port with `QGATE_DASHBOARD_PORT`). It shows the
 reviews of every watched repository: verdict, findings, acceptance-criteria status and check results, plus
 history and recurring issues. The container healthcheck uses `/healthz` (answers `ok`, no data).
 
@@ -389,7 +389,7 @@ file (or change `QGATE_DASHBOARD_TOKEN`) and restart. Treat the link like a pass
 The port is published on `127.0.0.1` only, so the dashboard is not reachable from your network. The server also
 rejects requests whose `Host` header is not in `dashboard.allowed_hosts` (DNS-rebinding protection).
 
-The **Settings** page (<http://localhost:8080/settings>, linked from the dashboard header) edits the server
+The **Settings** page (<http://localhost:3690/settings>, linked from the dashboard header) edits the server
 settings. Its write endpoints (`PUT /api/settings`, `POST /api/settings/rollback/{version}`,
 `PUT`/`DELETE /api/secrets/{name}`) require `Content-Type: application/json` and the header
 `X-Qgate-Request: settings`, reject an `Origin` that is not an allowed host and limit bodies to 64 KB, so another
@@ -651,7 +651,7 @@ Build and test the crate (Rust, edition 2024):
 ```sh
 cargo build
 cargo test
-cargo run -- serve        # watcher + dashboard on 127.0.0.1:8080 (prints the login link)
+cargo run -- serve        # watcher + dashboard on 127.0.0.1:3690 (prints the login link)
 cargo run -- login-url    # print the dashboard login link again
 cargo run -- doctor       # health check
 ```

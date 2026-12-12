@@ -1,4 +1,4 @@
-# qgate: `docker compose up -d`, then open http://localhost:8080
+# qgate: `docker compose up -d`, then open http://localhost:3690
 #
 # Settings live in qgate.env (copy qgate.env.example). The service itself is defined in
 # docker/compose.qgate.yml and included here with `env_file: qgate.env`, which makes REPOS_PATH,

@@ -3,7 +3,7 @@
 # In Docker this file lives at ./config/qgate.toml on the host (mounted at /config). It is created from
 # this template on first start and only used to seed the settings database (in the qgate-data volume) on
 # that first start; after the import it is no longer read. Change settings on the Settings page
-# (http://localhost:8080/settings); every save is kept as a version you can roll back to.
+# (http://localhost:3690/settings); every save is kept as a version you can roll back to.
 # Every setting is optional: delete a line to get the default shown here.
 #
 # There are no per-repository settings: model, gate policy, checks and Jira options are one global set on the
@@ -19,9 +19,9 @@
 # use their *_FILE variants (Docker secrets, see README "Security notes") or set them on the Settings page.
 
 [dashboard]
-# Address the dashboard listens on. The image sets QGATE_BIND=0.0.0.0:8080 because Docker publishes the
+# Address the dashboard listens on. The image sets QGATE_BIND=0.0.0.0:3690 because Docker publishes the
 # port on 127.0.0.1 of the host only (see docker-compose.yml); outside Docker keep 127.0.0.1.
-bind = "127.0.0.1:8080"
+bind = "127.0.0.1:3690"
 # Accepted Host header values (protects against DNS rebinding). Add a hostname here only if you put the
 # dashboard behind your own reverse proxy.
 allowed_hosts = ["localhost", "127.0.0.1"]

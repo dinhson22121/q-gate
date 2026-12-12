@@ -75,7 +75,7 @@ ENV QGATE_DATA_DIR=/data \
     QGATE_CONFIG_DIR=/config \
     QGATE_REPOS_ROOT=/repos \
     QGATE_TOOLCHAINS_DIR=/toolchains \
-    QGATE_BIND=0.0.0.0:8080 \
+    QGATE_BIND=0.0.0.0:3690 \
     HOME=/data/home \
     XDG_CACHE_HOME=/data/cache \
     GOPATH=/data/go \
@@ -106,7 +106,7 @@ RUN if [ -n "${QGATE_PREINSTALL}" ]; then \
 # /work (commit snapshots) and /cache (runner build caches) are compose named volumes, seeded from the
 # owned directories above.
 VOLUME ["/data", "/config", "/toolchains"]
-EXPOSE 8080
+EXPOSE 3690
 
 # Long start period: the first start may download toolchains before the dashboard comes up.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15m --start-interval=5s --retries=3 \

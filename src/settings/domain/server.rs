@@ -13,7 +13,7 @@ use super::validation::{ValidationError, ValidationResult, require_http_url, req
 const DEFAULT_CLAUDE_BIN: &str = "claude";
 const DEFAULT_CLI_TIMEOUT_SECS: u64 = 600;
 const MAX_CLI_TIMEOUT_SECS: u64 = 6 * 60 * 60;
-const DEFAULT_BIND: &str = "127.0.0.1:8080";
+const DEFAULT_BIND: &str = "127.0.0.1:3690";
 const DEFAULT_ALLOWED_HOSTS: [&str; 2] = ["localhost", "127.0.0.1"];
 const DEFAULT_REPOS_ROOT: &str = "/repos";
 const DEFAULT_SCAN_DEPTH: u32 = 3;
@@ -522,7 +522,7 @@ mod tests {
     fn defaults_are_valid() {
         let config = ServerConfig::default();
         assert!(config.validate().is_ok());
-        assert_eq!(config.dashboard.bind_addr().map(|a| a.port()), Ok(8080));
+        assert_eq!(config.dashboard.bind_addr().map(|a| a.port()), Ok(3690));
         assert_eq!(config.repos.roots, vec!["/repos".to_string()]);
         assert_eq!(config.watch.max_concurrent_reviews, 2);
         assert_eq!(config.watch.remote, "origin");

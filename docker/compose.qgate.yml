@@ -27,13 +27,13 @@ services:
       QGATE_RUNNER_SOCKET: /work/.runner/runner.sock
       QGATE_WORK_DIR: /work
       # Host port, for the login link qgate prints at startup.
-      QGATE_DASHBOARD_PORT: ${QGATE_DASHBOARD_PORT:-8080}
+      QGATE_DASHBOARD_PORT: ${QGATE_DASHBOARD_PORT:-3690}
     depends_on:
       - qgate-runner
     # Dashboard on localhost only: never expose it on your network (it shows code and review results).
     # Every route needs the login cookie (link printed in `docker compose logs qgate`); /healthz is open.
     ports:
-      - "127.0.0.1:${QGATE_DASHBOARD_PORT:-8080}:8080"
+      - "127.0.0.1:${QGATE_DASHBOARD_PORT:-3690}:3690"
     volumes:
       # Your repositories, read-only. Windows: REPOS_PATH=C:/Users/me/code (Docker Desktop file sharing).
       # Docker Desktop bind mounts are slower than on Linux and do not deliver file events reliably;
@@ -74,7 +74,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:8080/healthz || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS -o /dev/null http://127.0.0.1:3690/healthz || exit 1"]
       interval: 30s
       timeout: 5s
       retries: 3
