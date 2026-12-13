@@ -45,6 +45,12 @@ pub const INHERITED_ENV_VARS: &[&str] = &[
     "UV_PYTHON_BIN_DIR",
     "PIP_CACHE_DIR",
     "CI",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

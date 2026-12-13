@@ -3,9 +3,9 @@
 ## Overview
 
 qgate is a local quality gate for your git repositories. It runs on your machine (macOS, Windows or Linux with
-Docker) as **two containers**: `qgate` (holds the secrets, talks to Claude/Jira/Figma, serves the dashboard) and
+Docker) as **three containers**: `qgate` (holds the secrets, talks to Claude/Jira/Figma, serves the dashboard),
 `qgate-runner` (runs untrusted code: model-written tests, repository checks, build scripts; no secrets and no
-`claude`, see "Security notes"). The LLM is the Claude Code CLI on your Claude Max subscription: no Anthropic
+`claude`, see "Security notes") and `qgate-proxy` (the runner's only way to the network, see "Runner network"). The LLM is the Claude Code CLI on your Claude Max subscription: no Anthropic
 API key. It reviews on **`git push`**, not on every local commit: when a watched repository pushes a
 branch, qgate reviews the whole branch (`merge-base(<base-branch>, head)..head`) and:
 
@@ -115,7 +115,7 @@ Useful commands:
 
 | What | Command |
 |---|---|
-| Follow the logs | `docker compose logs -f qgate` (runner: `qgate-runner`) |
+| Follow the logs | `docker compose logs -f qgate` (runner: `qgate-runner`, its network: `qgate-proxy`) |
 | Dashboard login link | `docker compose exec qgate qgate login-url` |
 | Health check | `docker compose exec qgate qgate doctor` |
 | Installed toolchains | `docker compose exec qgate qgate-toolchains status` |
@@ -233,7 +233,22 @@ Inside the `qgate` container: repositories are at `/repos`, data (SQLite history
 volume at `/data`, the server config at `/config`, toolchains in the `qgate-toolchains` volume at `/toolchains`,
 review snapshots in the `qgate-work` volume at `/work`. The `qgate-runner` container sees only `/work`, `/toolchains`
 (read-only) and its own `qgate-runner-cache` volume at `/cache`; `/data`, `/config`, `/reviews` and `/repos` are
-empty and unreadable there. Its network is `QGATE_RUNNER_NETWORK` (default `bridge`; `none` = fully offline).
+empty and unreadable there.
+
+### Runner network
+
+The runner has no internet access of its own: it sits on an internal Docker network and reaches the outside only
+through a third container, `qgate-proxy`. The proxy holds no secrets. It opens HTTPS tunnels (port 443) to the hosts
+listed under **Settings → Runner network** and refuses everything else, including any host that resolves to an
+internal address (localhost, your LAN, cloud metadata, `host.docker.internal`).
+
+- The default list covers npm, Yarn, PyPI, Go, crates.io, Maven Central, Gradle, GitHub and the vulnerability databases used by
+  the quality tools (`api.osv.dev`, `vuln.go.dev`). Changes apply within seconds; an empty list means a fully offline runner.
+- Hosts blocked during a review are named in the report notes, and the Settings page lists recent ones with a button
+  to add them. Two reviews running at the same time share one proxy, so a note can name a host the other review asked for.
+- Every host on the list is also a place reviewed code can send data to. Keep it short.
+- `QGATE_RUNNER_NETWORK=none` in `qgate.env` disconnects the runner from the proxy as well. The old value `bridge` is
+  no longer accepted.
 
 Note on `qgate.env`: `docker-compose.yml` includes the service with `env_file: qgate.env`, so the same file
 both configures the container and provides `REPOS_PATH`, `QGATE_DASHBOARD_PORT` and `QGATE_UID`/`QGATE_GID` to
@@ -394,8 +409,8 @@ settings. Its write endpoints (`PUT /api/settings`, `POST /api/settings/rollback
 `PUT`/`DELETE /api/secrets/{name}`) require `Content-Type: application/json` and the header
 `X-Qgate-Request: settings`, reject an `Origin` that is not an allowed host and limit bodies to 64 KB, so another
 website open in your browser cannot change them. They also need the dashboard session and a per-start API token
-that only logged-in pages carry, so a process that can reach the port (e.g. test code in the runner container via
-`host.docker.internal`) gets neither data nor write access without the login token.
+that only logged-in pages carry, so a process that can reach the port gets neither data nor write access without
+the login token. Test code in the runner container cannot reach the port at all (see "Runner network").
 
 ## Evaluating qgate (P7)
 
@@ -627,9 +642,8 @@ best-effort estimate ("estimated ~N input tokens for this review") in `docker co
   - `checks` and the generated tests execute repository code (tests, linters, build scripts). In Docker they
     run in the separate `qgate-runner` container: no secrets, no access to qgate's database, config, review
     files or your repositories (only a per-commit snapshot; each test scenario gets its own), read-only
-    toolchains, and no login token for the dashboard (it can reach the published port via `host.docker.internal`
-    on Docker Desktop/colima, but every route needs the login cookie; `QGATE_RUNNER_NETWORK=none` makes it fully
-    offline).
+    toolchains, no login token for the dashboard, and no network except the hosts allowed through `qgate-proxy`
+    (see "Runner network"; `QGATE_RUNNER_NETWORK=none` makes it fully offline).
     Natively (`qgate review` without `QGATE_RUNNER_SOCKET`) they run as your user. Only watch repositories you
     trust, or turn off `watch.run_repo_checks` on the Settings page.
 - **Container hardening (docker-compose.yml):** non-root user, read-only root filesystem (`/tmp` is a tmpfs),

@@ -12,6 +12,7 @@ use super::login::{dashboard_secret, login_url};
 use super::merge_watch::{MergeWatchDeps, merge_watcher};
 use super::pipeline::{AppContext, ReviewPipeline, ReviewRequest};
 use super::policy::policy_service;
+use super::proxy::AllowlistPublisher;
 use super::runtime::{
     ChangeDispatcher, LiveNotifier, LiveRepoSource, WatchRuntime, WebhookChangeNotifier, change_limits, watch_config,
 };
@@ -21,6 +22,7 @@ use crate::changeover::application::ChangeoverService;
 use crate::changeover::infrastructure::SqliteJobStore;
 use crate::cli::pipeline::HISTORY_DB_FILE;
 use crate::conventions::{RulebookApiState, router as rulebook_router};
+use crate::egress::{EgressApiState, router as egress_router};
 use crate::eval::infrastructure::SqliteEvalStore;
 use crate::eval::{EvalApiState, router as eval_router};
 use crate::feedback::application::{CriterionVerifications, FeedbackService};
@@ -141,7 +143,9 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         Arc::new(ContextProvenance::new(context.clone())),
         Arc::new(RegisteredRepoModels::new(Arc::new(repo_source(&context)), context.clone())),
     )))
+    .merge(egress_router(EgressApiState::new(context.blocked_hosts())))
     .merge(policy_router(PolicyApiState::new(policy, hosts, token)));
+    let allowlist = AllowlistPublisher::new(context.clone());
     let dashboard_stop = stop_tx.clone();
     let dashboard_shutdown = stopped(stop_rx.clone());
     let access = AccessState::new(secret);
@@ -164,10 +168,11 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         watched_description(&server.repos)
     );
     println!("Dashboard: {login_link}");
-    let (dashboard_result, report, (), ()) = tokio::join!(
+    let (dashboard_result, report, (), (), ()) = tokio::join!(
         dashboard,
         watcher.run(stopped(stop_rx.clone())),
         merges.run(stopped(stop_rx.clone())),
+        allowlist.run(stop_rx.clone()),
         changes.run(stopped(stop_rx))
     );
     println!("qgate: stopped after {} review(s), {} aborted", report.reviews_completed, report.reviews_aborted);

@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
@@ -38,6 +39,7 @@ pub enum Command {
         key: String,
     },
     Runner(RunnerArgs),
+    Proxy(ProxyArgs),
     Eval(EvalArgs),
 }
 
@@ -149,6 +151,16 @@ pub struct RunnerArgs {
     pub work_root: Option<PathBuf>,
     #[arg(long, default_value_t = 4)]
     pub max_jobs: usize,
+    #[arg(long)]
+    pub check: bool,
+}
+
+#[derive(Debug, clap::Args)]
+pub struct ProxyArgs {
+    #[arg(long, default_value = "0.0.0.0:3128")]
+    pub listen: SocketAddr,
+    #[arg(long, value_name = "DIR", help = "folder shared with qgate: allowlist in, blocked hosts out")]
+    pub dir: PathBuf,
     #[arg(long)]
     pub check: bool,
 }

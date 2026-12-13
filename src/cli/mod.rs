@@ -9,6 +9,7 @@ mod login;
 mod merge_watch;
 mod pipeline;
 mod policy;
+mod proxy;
 mod render;
 #[cfg(unix)]
 mod runner;
@@ -50,6 +51,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         #[cfg(not(unix))]
         anyhow::bail!("qgate runner needs Unix sockets (socket {})", args.socket.display());
     }
+    if let Command::Proxy(args) = &cli.command {
+        return proxy::proxy(args).await;
+    }
     let context = Arc::new(AppContext::load()?);
     match cli.command {
         Command::Serve => serve::serve(context).await.map(|()| ExitCode::from(EXIT_OK)),
@@ -60,7 +64,7 @@ pub async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::LoginUrl => login::print_login_url(&context),
         Command::Ticket { key } => commands::fetch_ticket(context, key).await,
         Command::Eval(args) => Ok(eval::eval(context, args).await),
-        Command::Init(_) | Command::Runner(_) => unreachable!("handled above"),
+        Command::Init(_) | Command::Runner(_) | Command::Proxy(_) => unreachable!("handled above"),
     }
 }
 

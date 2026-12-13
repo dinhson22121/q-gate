@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Container entrypoint (run under tini): prepare volumes, install the toolchains chosen in qgate.env,
-# then exec the command (default: qgate serve). `qgate runner` (the isolated runner container) skips all
-# of that: it has no /data or /config and mounts /toolchains read-only (qgate installs them).
+# then exec the command (default: qgate serve). `qgate runner` (the isolated runner container) and `qgate proxy`
+# skip all of that: they have no /data or /config, and the runner mounts /toolchains read-only (qgate installs them).
 set -euo pipefail
 
 TOOLCHAIN_SCRIPTS=/opt/qgate/toolchains
@@ -53,12 +53,61 @@ install_toolchains() {
 prepare_runner() {
   if ! mkdir -p "${HOME:?}" 2>/dev/null || [[ ! -w "$HOME" ]]; then
     permission_hint "$HOME"
+    return
   fi
+  configure_git || log "WARNING: could not write the runner's git config"
+  configure_jvm_proxy || log "WARNING: could not write the runner's Maven/Gradle proxy config"
+}
+
+# Public dependencies declared over ssh are fetched over https: the runner has no SSH key.
+configure_git() {
+  rm -f "$HOME/.gitconfig"
+  cat >"$HOME/.gitconfig" <<'EOF'
+[url "https://github.com/"]
+	insteadOf = git@github.com:
+	insteadOf = ssh://git@github.com/
+EOF
+}
+
+# Maven and Gradle ignore HTTPS_PROXY, so the same proxy goes into their own config files.
+configure_jvm_proxy() {
+  [[ -n "${HTTPS_PROXY:-}" ]] || return 0
+  local address="${HTTPS_PROXY#*://}" gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
+  address="${address%/}"
+  local host="${address%:*}" port="${address##*:}"
+  mkdir -p "$HOME/.m2" "$gradle_home"
+  rm -f "$HOME/.m2/settings.xml" "$gradle_home/gradle.properties"
+  cat >"$HOME/.m2/settings.xml" <<EOF
+<settings>
+  <proxies>
+    <proxy>
+      <id>qgate</id>
+      <active>true</active>
+      <protocol>https</protocol>
+      <host>$host</host>
+      <port>$port</port>
+      <nonProxyHosts>localhost|127.0.0.1</nonProxyHosts>
+    </proxy>
+  </proxies>
+</settings>
+EOF
+  cat >"$gradle_home/gradle.properties" <<EOF
+systemProp.https.proxyHost=$host
+systemProp.https.proxyPort=$port
+systemProp.https.nonProxyHosts=localhost|127.0.0.1
+systemProp.http.proxyHost=$host
+systemProp.http.proxyPort=$port
+systemProp.http.nonProxyHosts=localhost|127.0.0.1
+EOF
 }
 
 if [[ "${1:-}" == "qgate" && "${2:-}" == "runner" ]]; then
   prepare_runner
   log "starting: $*"
+  exec "$@"
+fi
+
+if [[ "${1:-}" == "qgate" && "${2:-}" == "proxy" ]]; then
   exec "$@"
 fi
 

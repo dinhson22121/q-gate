@@ -327,6 +327,11 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
       f("watch.poll_interval_secs", "Poll interval (seconds)", "int"),
       f("watch.max_concurrent_reviews", "Reviews running at the same time (1-16)", "int"),
     ] },
+    { id: "runner", title: "Runner network", blocks: [
+      { intro: "Tests and checks run in a container without internet access. Only these hosts are reachable, over HTTPS, through qgate-proxy. Changes apply within seconds, without a restart." },
+      f("runner.allowed_hosts", "Allowed hosts (one per line)", "lines", { hint: "For example registry.npmjs.org, or *.example.com for every subdomain. Empty: the runner is fully offline. Reviewed code can send data to any host listed here." }),
+      { egress: true },
+    ] },
     { id: "eval", title: "Eval cases", blocks: [
       { intro: "When a PR whose last scan passed (gate passed, every acceptance criterion met, every generated test passed) is merged, qgate stores it as a local eval case. The case references the commits; no code is copied. It is noticed after the next fetch or pull of the local clone." },
       f("eval.auto_import", "Store merged, passing PRs as local eval cases", "bool"),
@@ -677,6 +682,29 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     updatePreview();
   }
 
+  function renderBlockedHosts() {
+    const box = el("div", { class: "card", role: "note", "aria-labelledby": "blocked-h" },
+      el("strong", { id: "blocked-h" }, "Recently blocked"), el("p", { class: "muted" }, "Loading…"));
+    request("GET", "/api/egress/blocked").then((data) => {
+      const rows = data.blocked.map((b) => el("li", {}, el("code", {}, b.host + ":" + b.port),
+        " " + b.reason + ", " + b.count + "×, last " + new Date(b.last_at * 1000).toLocaleString() + " ",
+        b.reason === "not on the allowlist" ? el("button", { type: "button", onclick: () => allowHost(b.host) }, "Add to the list") : null));
+      const empty = data.enabled ? "Nothing has been blocked since the proxy started." : "qgate-proxy is not configured for this instance.";
+      replace(box, el("strong", { id: "blocked-h" }, "Recently blocked"),
+        rows.length ? el("ul", {}, rows) : el("p", { class: "muted" }, empty));
+    }).catch((err) => replace(box, el("strong", { id: "blocked-h" }, "Recently blocked"),
+      el("p", { class: "muted" }, "Could not load the blocked hosts: " + err.message)));
+    return box;
+  }
+
+  function allowHost(host) {
+    const area = $(fieldId("runner.allowed_hosts"));
+    if (!area || area.disabled) return;
+    if (!lines(area.value).includes(host)) area.value = [...lines(area.value), host].join("\n");
+    area.focus();
+    setStatus(host + " added. Save to apply.");
+  }
+
   function renderBlock(block) {
     if (block.path) return renderField(block);
     if (block.preview) return renderPreview(block.preview);
@@ -685,6 +713,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     if (block.webhook) return renderWebhook();
     if (block.jiraOauth) return renderJiraOauth();
     if (block.evidence) return renderEvidence();
+    if (block.egress) return renderBlockedHosts();
     return null;
   }
 
@@ -701,7 +730,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
         flush();
         body = [el("h3", { class: "sub" }, block.sub), block.intro ? el("p", { class: "muted" }, block.intro) : null];
         cards.push(body);
-      } else if (block.secret || block.evidence || block.webhook || block.jiraOauth || block.preview || block.intro || block.kind === "set" || block.kind === "bool" || block.kind === "checks") {
+      } else if (block.secret || block.evidence || block.egress || block.webhook || block.jiraOauth || block.preview || block.intro || block.kind === "set" || block.kind === "bool" || block.kind === "checks") {
         flush();
         body.push(renderBlock(block));
       } else {

@@ -46,6 +46,11 @@ enabled = true
 # Re-run the repository's tests on the base commit to flag newly failing tests. Env: QGATE_REGRESSION_ENABLED.
 enabled = true
 
+[runner]
+# Hosts that tests and checks may reach, over HTTPS, through qgate-proxy ("*.example.com" = every subdomain).
+# Leave it out for the built-in list (npm, PyPI, Go, crates.io, Maven, Gradle, GitHub); [] = fully offline.
+# allowed_hosts = ["registry.npmjs.org"]
+
 [eval]
 # Store a merged PR's last passing scan as a local eval case. Detected from the local clone after you fetch/pull, so it can lag behind the web merge.
 auto_import = true

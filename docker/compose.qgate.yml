@@ -4,10 +4,9 @@
 # Untrusted code (repository checks, model-written tests and the build scripts they trigger: build.rs,
 # conftest.py, mvnw, ...) never runs in the qgate container. qgate exports each commit into the shared
 # qgate-work volume and asks qgate-runner, over a Unix socket in that volume, to run the command there.
-# The runner has no secrets (no env_file), no access to /data, /config, /reviews or /repos, read-only
-# toolchains, and sits on Docker's default bridge network. It can still reach the host's published dashboard
-# port (host.docker.internal on Docker Desktop/colima), so every dashboard route requires a login cookie whose
-# token lives in /data (not mounted in the runner) or in qgate.env (not passed to the runner).
+# The runner has no secrets (no env_file), no access to /data, /config, /reviews or /repos, and read-only
+# toolchains. Its network is internal: no internet, no host, no LAN. The only way out is qgate-proxy, which
+# holds no secrets and opens HTTPS tunnels to the hosts allowed on the Settings page, never to internal addresses.
 services:
   qgate:
     build:
@@ -26,10 +25,13 @@ services:
       # (never a silent fallback to this container).
       QGATE_RUNNER_SOCKET: /work/.runner/runner.sock
       QGATE_WORK_DIR: /work
+      # Shared with qgate-proxy: allowed hosts go out, blocked hosts come back.
+      QGATE_EGRESS_DIR: /egress
       # Host port, for the login link qgate prints at startup.
       QGATE_DASHBOARD_PORT: ${QGATE_DASHBOARD_PORT:-3690}
     depends_on:
       - qgate-runner
+      - qgate-proxy
     # Dashboard on localhost only: never expose it on your network (it shows code and review results).
     # Every route needs the login cookie (link printed in `docker compose logs qgate`); /healthz is open.
     ports:
@@ -57,6 +59,7 @@ services:
       - qgate-data:/data
       # Commit snapshots, shared with qgate-runner (which runs checks/tests in them).
       - qgate-work:/work
+      - qgate-egress:/egress
       # Toolchains installed on first start (QGATE_TOOLCHAINS); shared (read-only) with qgate-runner.
       - qgate-toolchains:/toolchains
       # Server config: ./config/qgate.toml is created from the template on first start and imported once into
@@ -104,6 +107,12 @@ services:
     # NO env_file: the runner holds no secrets. Only toolchain/cache locations, all in its own volumes.
     environment:
       QGATE_WORK_DIR: /work
+      HTTP_PROXY: http://qgate-proxy:3128
+      HTTPS_PROXY: http://qgate-proxy:3128
+      NO_PROXY: localhost,127.0.0.1,::1
+      http_proxy: http://qgate-proxy:3128
+      https_proxy: http://qgate-proxy:3128
+      no_proxy: localhost,127.0.0.1,::1
       HOME: /cache/home
       XDG_CACHE_HOME: /cache
       GOPATH: /cache/go
@@ -121,10 +130,10 @@ services:
       # Build caches (Go modules, ~/.m2, Gradle, npm, pip, cargo registry): written by untrusted code, so
       # kept apart from everything qgate reads.
       - qgate-runner-cache:/cache
-    # Docker's default bridge, NOT the compose network: dependency downloads work; the dashboard/API is not on this
-    # network, and its published host port requires a login the runner never gets.
-    # QGATE_RUNNER_NETWORK=none in qgate.env for fully offline runs (dependencies must be cached).
-    network_mode: ${QGATE_RUNNER_NETWORK:-bridge}
+    # `runner` (default): only qgate-proxy is reachable. QGATE_RUNNER_NETWORK=none in qgate.env joins an empty
+    # network instead, for fully offline runs (dependencies must be cached).
+    networks:
+      - ${QGATE_RUNNER_NETWORK:-runner}
     user: "${QGATE_UID:-1000}:${QGATE_GID:-1000}"
     read_only: true
     tmpfs:
@@ -160,7 +169,62 @@ services:
     # CPU cap: Docker refuses values above the cores the Docker VM has, so it is opt-in. Uncomment to use:
     # cpus: ${QGATE_CPUS:-2}
 
+  qgate-proxy:
+    # Same image as the runner. Holds no secrets: no env_file, no repositories, only the exchange volume.
+    build:
+      context: .
+      target: runner
+      args:
+        QGATE_UID: ${QGATE_UID:-1000}
+        QGATE_GID: ${QGATE_GID:-1000}
+    image: qgate-runner:local
+    pull_policy: never
+    command: ["qgate", "proxy", "--listen", "0.0.0.0:3128", "--dir", "/egress"]
+    volumes:
+      - qgate-egress:/egress
+    networks:
+      - runner
+      - egress
+    user: "${QGATE_UID:-1000}:${QGATE_GID:-1000}"
+    read_only: true
+    tmpfs:
+      # Empty, root-owned and unreadable: hides the image's VOLUME paths (no anonymous volumes).
+      - /data:size=4k,mode=0000
+      - /config:size=4k,mode=0000
+      - /toolchains:size=4k,mode=0000
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "qgate", "proxy", "--check", "--listen", "0.0.0.0:3128", "--dir", "/egress"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+      start_interval: 2s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    pids_limit: 128
+    mem_limit: 256m
+
+networks:
+  # Runner and proxy only; `internal` removes the route to the internet and the host.
+  runner:
+    internal: true
+  # Empty on purpose: the runner joins it when QGATE_RUNNER_NETWORK=none.
+  none:
+    internal: true
+  # The proxy's way out.
+  egress:
+
 volumes:
+  qgate-egress:
   qgate-data:
   qgate-work:
   qgate-toolchains:
