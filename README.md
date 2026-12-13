@@ -56,6 +56,12 @@ deterministic checks (secrets, high CVEs, approved architecture rules) and model
 concrete reproduce steps** (input, expected, actual) block. A model finding that claims critical without reproduce
 steps is demoted to major and marked as such. Turn the demotion off on the Settings page (`gate.require_reproduce_for_critical`).
 
+### Auditor
+
+Before findings are reported, an auditor tries to refute each one against the code (`llm.audit_findings`). By default
+it runs on the reviewer's model and effort. `llm.audit_model` and `llm.audit_effort` on the Settings page give it its
+own, for example a stronger model, or a different one that does not share the reviewer's blind spots.
+
 ### Feedback
 
 A finding dismissed by a user never blocks the gate. A dismissed security finding stays in the handoff as a warning;
