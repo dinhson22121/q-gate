@@ -76,6 +76,14 @@ removes it from the gate, and `clarified` feeds the note to the next review as e
 Mutations need the same `X-Qgate-Request: feedback` and `X-Qgate-Token` headers as finding feedback. A verdict is keyed
 by repository, criterion id and the whitespace-normalised criterion text, so editing the criterion's text invalidates it.
 
+### Architecture rules on large changes
+
+The architecture review checks a change in batches of 120,000 bytes of diff, at most 8 per review; a larger file is
+split at line boundaries. Files it could not check (beyond the last batch, a single line over the limit, or a failed
+model call) are named in the report notes, and the rules covering them are not reported as compliant. When approved
+rules block (`agents.architecture.on_violation = "block"`), such files make the review incomplete, and
+`gate.fail_on_incomplete` decides whether that fails the gate.
+
 ## What is checked beyond the model review
 
 Two deterministic checks cover what SonarQube does not. They run in the runner container and fold into the review
