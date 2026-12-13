@@ -116,6 +116,8 @@ services:
       https_proxy: http://qgate-proxy:3128
       no_proxy: localhost,127.0.0.1,::1
       HOME: /cache/home
+      # Java takes user.home from the passwd entry (/data/home), not from HOME.
+      MAVEN_OPTS: -Duser.home=/cache/home
       XDG_CACHE_HOME: /cache
       GOPATH: /cache/go
       GOCACHE: /cache/go-build
@@ -172,7 +174,8 @@ services:
     # cpus: ${QGATE_CPUS:-2}
 
   qgate-proxy:
-    # Built like the runner, under its own tag so build args set for one never change the other. Holds no secrets: no env_file, no repositories, only the exchange volume.
+    # Built like the runner, under its own tag so build args set for one never change the other.
+    # Holds no secrets: no env_file, no repositories, only the exchange volume.
     build:
       context: .
       target: runner
