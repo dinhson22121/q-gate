@@ -49,7 +49,10 @@ impl RulebookReviewer {
             match result {
                 Ok(found) => violations.extend(found),
                 Err(e) => {
-                    notes.push(format!("architecture review failed: {e}"));
+                    let note = format!("architecture review failed: {e}");
+                    if !notes.contains(&note) {
+                        notes.push(note);
+                    }
                     missed.extend(batch.iter().map(|f| f.path.as_str()));
                 }
             }

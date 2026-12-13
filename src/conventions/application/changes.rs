@@ -6,6 +6,7 @@ use crate::review::domain::change_set::{ChangeStatus, DiffLine, FileChange};
 
 pub const DIFF_CHAR_LIMIT: usize = 120_000;
 pub const MAX_BATCHES: usize = 8;
+const HUNK_MARKER: &str = "@@";
 
 #[derive(Debug, Default)]
 pub struct BatchPlan {
@@ -54,14 +55,22 @@ pub fn plan_batches(files: &[FileChange]) -> BatchPlan {
 fn split_diff(diff: &str) -> (Vec<String>, bool) {
     let mut parts = Vec::new();
     let mut part = String::new();
+    let mut hunk_header = "";
     let mut complete = true;
     for line in diff.split_inclusive('\n') {
-        if line.len() > DIFF_CHAR_LIMIT {
+        let starts_hunk = line.starts_with(HUNK_MARKER);
+        if starts_hunk {
+            hunk_header = line;
+        }
+        if hunk_header.len() + line.len() > DIFF_CHAR_LIMIT {
             complete = false;
             continue;
         }
         if part.len() + line.len() > DIFF_CHAR_LIMIT {
             parts.push(std::mem::take(&mut part));
+            if !starts_hunk {
+                part.push_str(hunk_header);
+            }
         }
         part.push_str(line);
     }
@@ -153,7 +162,7 @@ mod tests {
     }
 
     #[test]
-    fn a_single_oversized_file_is_split_at_line_boundaries() {
+    fn a_single_oversized_file_is_split_at_line_boundaries_and_every_part_names_its_hunk() {
         let line = "x".repeat(DIFF_CHAR_LIMIT / 4);
         let change = file("big.rs", 1, (1..=6).map(|n| added(n, &line)).collect(), None);
         let whole = render_diff(&change);
@@ -163,7 +172,7 @@ mod tests {
         assert_eq!(batch_paths(&plan), [["big.rs"], ["big.rs"]]);
         let parts: Vec<&str> = plan.batches.iter().flatten().map(|f| f.diff.as_str()).collect();
         assert!(parts.iter().all(|p| p.len() <= DIFF_CHAR_LIMIT && p.ends_with('\n')));
-        assert_eq!(parts.concat(), whole);
+        assert_eq!(format!("{}{}", parts[0], parts[1].strip_prefix("@@\n").unwrap()), whole);
         assert!(plan.unchecked.is_empty());
     }
 
