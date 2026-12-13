@@ -144,6 +144,12 @@ pub struct RuleAssessment {
     pub status: RuleComplianceStatus,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UncheckedFile {
+    pub path: String,
+    pub approved_rules: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct AgentReport {
     pub brief: Option<TicketBrief>,
@@ -151,6 +157,8 @@ pub struct AgentReport {
     pub violations: Vec<RuleViolation>,
     #[serde(default)]
     pub rule_assessments: Vec<RuleAssessment>,
+    #[serde(default)]
+    pub unchecked: Vec<UncheckedFile>,
     pub design: Vec<DesignMismatch>,
     pub notes: Vec<String>,
     pub cost_usd: Option<f64>,
