@@ -103,6 +103,8 @@ services:
         QGATE_GID: ${QGATE_GID:-1000}
     image: qgate-runner:local
     pull_policy: never
+    depends_on:
+      - qgate-proxy
     command: ["qgate", "runner", "--socket", "/work/.runner/runner.sock", "--max-jobs", "${QGATE_RUNNER_MAX_JOBS:-4}"]
     # NO env_file: the runner holds no secrets. Only toolchain/cache locations, all in its own volumes.
     environment:
