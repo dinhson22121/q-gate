@@ -93,7 +93,9 @@ async fn review(context: &Arc<AppContext>, config: &Config, job: &ReviewJob) -> 
         ReviewChanges::new(source, reviewer, ProcessCheckRunner::new(job.repo.clone(), exec.clone()), settings)?
             .with_callers(Arc::new(CallgraphCallers::new(job.repo.clone())));
     if config.llm.audit_findings {
-        use_case = use_case.with_auditor(Arc::new(ClaudeAuditor::new(context.structured_model(model, effort)?)));
+        let (audit_model, audit_effort) = config.llm.auditor();
+        let auditor = ClaudeAuditor::new(context.structured_model(audit_model, audit_effort.as_str())?);
+        use_case = use_case.with_auditor(Arc::new(auditor));
     }
     if !job.with_tests {
         return Ok(use_case

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::config::{CheckConfig, Effort, GateConfig, ReportConfig, ReviewConfig};
+use super::config::{CheckConfig, Effort, GateConfig, ReportConfig, ReviewConfig, inherited_effort};
 use super::server::ServerConfig;
 use super::validation::ValidationResult;
 
@@ -11,6 +11,10 @@ pub struct PortableLlm {
     pub effort: Effort,
     pub concurrency: usize,
     pub audit_findings: bool,
+    #[serde(default)]
+    pub audit_model: String,
+    #[serde(default, with = "inherited_effort")]
+    pub audit_effort: Option<Effort>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +52,8 @@ impl PortableSettings {
                 effort: server.llm.effort,
                 concurrency: server.llm.concurrency,
                 audit_findings: server.llm.audit_findings,
+                audit_model: server.llm.audit_model.clone(),
+                audit_effort: server.llm.audit_effort,
             },
             gate: server.gate.clone(),
             report: server.report.clone(),
@@ -68,6 +74,8 @@ impl PortableSettings {
         next.llm.effort = self.llm.effort;
         next.llm.concurrency = self.llm.concurrency;
         next.llm.audit_findings = self.llm.audit_findings;
+        next.llm.audit_model.clone_from(&self.llm.audit_model);
+        next.llm.audit_effort = self.llm.audit_effort;
         next.gate = self.gate.clone();
         next.report = self.report.clone();
         next.review = self.review.clone();
@@ -98,6 +106,8 @@ mod tests {
         let mut portable = PortableSettings::from_server(&server);
         portable.gate.fail_on = Severity::Major;
         portable.llm.model = "claude-opus-5-5".into();
+        portable.llm.audit_model = "claude-fable-5-2".into();
+        portable.llm.audit_effort = Some(Effort::Max);
         let applied = portable.applied_to(&server);
         assert_eq!(applied.gate.fail_on, Severity::Major);
         assert_eq!(applied.dashboard.bind, "0.0.0.0:9999");
@@ -111,6 +121,15 @@ mod tests {
         for forbidden in ["claude_bin", "bind", "roots", "webhook", "base_url", "allowed_hosts"] {
             assert!(!text.contains(forbidden), "{forbidden} leaked into {text}");
         }
+    }
+
+    #[test]
+    fn exports_written_before_the_auditor_settings_still_load() {
+        let current = PortableSettings::from_server(&ServerConfig::default());
+        let mut value = serde_json::to_value(&current).unwrap();
+        let llm = value["llm"].as_object_mut().unwrap();
+        assert!(llm.remove("audit_model").is_some() && llm.remove("audit_effort").is_some());
+        assert_eq!(serde_json::from_value::<PortableSettings>(value).unwrap(), current);
     }
 
     #[test]
