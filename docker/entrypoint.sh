@@ -61,7 +61,7 @@ prepare_runner() {
 
 # Public dependencies declared over ssh are fetched over https: the runner has no SSH key.
 configure_git() {
-  rm -f "$HOME/.gitconfig"
+  rm -f "$HOME/.gitconfig" || return 1
   cat >"$HOME/.gitconfig" <<'EOF'
 [url "https://github.com/"]
 	insteadOf = git@github.com:
@@ -75,9 +75,9 @@ configure_jvm_proxy() {
   local address="${HTTPS_PROXY#*://}" gradle_home="${GRADLE_USER_HOME:-$HOME/.gradle}"
   address="${address%/}"
   local host="${address%:*}" port="${address##*:}"
-  mkdir -p "$HOME/.m2" "$gradle_home"
-  rm -f "$HOME/.m2/settings.xml" "$gradle_home/gradle.properties"
-  cat >"$HOME/.m2/settings.xml" <<EOF
+  mkdir -p "$HOME/.m2" "$gradle_home" || return 1
+  rm -f "$HOME/.m2/settings.xml" "$gradle_home/gradle.properties" || return 1
+  cat >"$HOME/.m2/settings.xml" <<EOF || return 1
 <settings>
   <proxies>
     <proxy>

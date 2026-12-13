@@ -57,7 +57,9 @@ impl BlockedLog {
     }
 
     pub fn since(&self, start: i64) -> Vec<&BlockedHost> {
-        self.entries.iter().filter(|e| e.last_at >= start).collect()
+        let mut recent: Vec<&BlockedHost> = self.entries.iter().filter(|e| e.last_at >= start).collect();
+        recent.sort_by_key(|e| std::cmp::Reverse(e.last_at));
+        recent
     }
 
     pub fn latest_first(mut self) -> Vec<BlockedHost> {
@@ -94,10 +96,11 @@ mod tests {
     }
 
     #[test]
-    fn since_keeps_only_recent_blocks() {
+    fn since_keeps_only_recent_blocks_newest_first() {
         let mut log = BlockedLog::default();
         log.record("old.com", 443, BlockReason::NotAllowed, 10);
         log.record("new.com", 443, BlockReason::NotAllowed, 20);
-        assert_eq!(log.since(20).iter().map(|e| e.host.as_str()).collect::<Vec<_>>(), ["new.com"]);
+        log.record("newest.com", 443, BlockReason::NotAllowed, 30);
+        assert_eq!(log.since(20).iter().map(|e| e.host.as_str()).collect::<Vec<_>>(), ["newest.com", "new.com"]);
     }
 }

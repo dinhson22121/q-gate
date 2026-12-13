@@ -19,6 +19,7 @@ const MAX_HEAD_BYTES: usize = 8 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const TUNNEL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(200);
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 const HEAD_END: &[u8] = b"\r\n\r\n";
 const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
@@ -70,7 +71,10 @@ impl ProxyServer {
                             let _ = server.handle(client).await;
                         });
                     }
-                    Err(e) => eprintln!("qgate proxy: accept failed: {e}"),
+                    Err(e) => {
+                        eprintln!("qgate proxy: accept failed: {e}");
+                        tokio::time::sleep(ACCEPT_RETRY_DELAY).await;
+                    }
                 },
             }
         }
