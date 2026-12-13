@@ -172,14 +172,14 @@ services:
     # cpus: ${QGATE_CPUS:-2}
 
   qgate-proxy:
-    # Same image as the runner. Holds no secrets: no env_file, no repositories, only the exchange volume.
+    # Built like the runner, under its own tag so build args set for one never change the other. Holds no secrets: no env_file, no repositories, only the exchange volume.
     build:
       context: .
       target: runner
       args:
         QGATE_UID: ${QGATE_UID:-1000}
         QGATE_GID: ${QGATE_GID:-1000}
-    image: qgate-runner:local
+    image: qgate-proxy:local
     pull_policy: never
     command: ["qgate", "proxy", "--listen", "0.0.0.0:3128", "--dir", "/egress"]
     volumes:
