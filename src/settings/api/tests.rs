@@ -506,7 +506,17 @@ async fn auditor_settings_are_saved_cleared_and_validated_over_http() {
     let (status, text) = server.put_config(json!({ "config": config })).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let saved = server.store.load_raw().unwrap().unwrap();
-    assert_eq!(saved.review_config().llm.auditor().0, "claude-fable-5-2");
+    let llm = saved.review_config().llm;
+    let (model, effort) = llm.auditor();
+    assert_eq!((model, effort.as_str()), ("claude-fable-5-2", "max"));
+
+    let mut config = server.settings().await["config"].clone();
+    config["llm"]["audit_model"] = json!("");
+    config["llm"]["audit_effort"] = json!("");
+    let (status, text) = server.put_config(json!({ "config": config })).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let llm = server.store.load_raw().unwrap().unwrap().review_config().llm;
+    assert_eq!(llm.auditor(), (llm.model.as_str(), llm.effort));
 
     let mut config = server.settings().await["config"].clone();
     config["llm"]["audit_model"] = json!("opus");
