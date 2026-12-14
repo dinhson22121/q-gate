@@ -144,7 +144,8 @@ impl GatePolicy {
         let failed_checks: Vec<String> =
             input.checks.iter().filter(|c| c.is_blocking()).map(|c| c.name.clone()).collect();
         let criteria_ok = !self.fail_on_unmet_criteria || unmet_criteria.is_empty();
-        let completeness_ok = self.is_advisory() || !self.fail_on_incomplete || !input.incomplete;
+        let incomplete = input.incomplete || input.agents.is_some_and(|a| self.has_unchecked_rules(a));
+        let completeness_ok = self.is_advisory() || !self.fail_on_incomplete || !incomplete;
         let (rule_violations, design_mismatches) =
             input.agents.map_or_else(Default::default, |a| self.agent_violations(a));
         let (tests_block, failed_tests, advisory_tests) =
@@ -157,13 +158,17 @@ impl GatePolicy {
             blocking,
             unmet_criteria,
             failed_checks,
-            incomplete: input.incomplete,
+            incomplete,
             failed_tests,
             advisory_tests,
             rule_violations,
             design_mismatches,
             unverified_criteria,
         }
+    }
+
+    fn has_unchecked_rules(&self, agents: &AgentReport) -> bool {
+        self.fail_on_rule_violation && agents.unchecked.iter().any(|f| f.approved_rules)
     }
 
     fn is_advisory(&self) -> bool {
@@ -597,6 +602,31 @@ mod tests {
     fn stricter_policy_blocks_major() {
         let policy = GatePolicy { fail_on: Severity::Major, ..GatePolicy::default() };
         assert!(policy.is_blocking(&finding("a.go", 1, Severity::Major, "x")));
+    }
+
+    #[test]
+    fn files_unchecked_against_approved_rules_make_a_blocking_review_incomplete() {
+        use crate::review::domain::agent_results::UncheckedFile;
+        let decide = |policy: GatePolicy, approved_rules: bool| {
+            let agents = AgentReport {
+                unchecked: vec![UncheckedFile { path: "big.go".into(), approved_rules }],
+                ..AgentReport::default()
+            };
+            let decision = policy.decide(GateInput {
+                findings: &[],
+                requirements: None,
+                checks: &[],
+                incomplete: false,
+                agents: Some(&agents),
+            });
+            (decision.passed, decision.incomplete)
+        };
+        let blocking = GatePolicy { fail_on_rule_violation: true, ..GatePolicy::default() };
+        assert_eq!(decide(blocking.clone(), true), (false, true));
+        assert_eq!(decide(blocking.clone(), false), (true, false), "inferred rules never block");
+        assert_eq!(decide(GatePolicy::default(), true), (true, false), "warn-only rules leave the gate alone");
+        let lenient = GatePolicy { fail_on_incomplete: false, ..blocking };
+        assert_eq!(decide(lenient, true), (true, true));
     }
 
     #[test]
