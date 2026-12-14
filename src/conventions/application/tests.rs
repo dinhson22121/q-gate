@@ -8,8 +8,8 @@ use chrono::Utc;
 use super::fakes::{FakeModel, MemoryRepo, MemoryStore};
 use super::*;
 use crate::conventions::domain::rulebook::{FileLine, RuleDraft, RuleKind, RuleStatus, Rulebook};
-use crate::review::application::RuleComplianceStatus;
 use crate::review::application::agent_ports::{AgentInput, ArchitectureReviewer};
+use crate::review::application::{RuleComplianceStatus, UncheckedFile};
 use crate::review::domain::change_set::FileChange;
 use crate::review::domain::change_set::fixtures::{added, context, file};
 
@@ -358,4 +358,62 @@ async fn reviewer_reports_build_failures_as_agent_errors() {
     let files = [change()];
     let err = reviewer.review(&input(&files, &h.root)).await.unwrap_err();
     assert!(err.0.contains("model down"));
+}
+
+fn filler(path: &str, line: &str) -> FileChange {
+    let body = "x".repeat(super::changes::DIFF_CHAR_LIMIT - 1_000);
+    file(path, 1, vec![added(1, line), added(2, &body)], None)
+}
+
+fn pool_import(path: &str) -> ViolationDraft {
+    ViolationDraft { file: path.into(), line: 1, ..violation("R1", "use crate::infra::db::Pool;") }
+}
+
+#[tokio::test]
+async fn a_large_change_is_checked_in_batches_and_every_batch_reports() {
+    let h = standard("review-batches");
+    *h.model.violations.lock().unwrap() = vec![pool_import("src/a.rs"), pool_import("src/b.rs")];
+    let reviewer = RulebookReviewer::with_service(h.service.clone(), true, 7);
+    let files = [filler("src/a.rs", "use crate::infra::db::Pool;"), filler("src/b.rs", "use crate::infra::db::Pool;")];
+
+    let review = reviewer.review(&input(&files, &h.root)).await.unwrap();
+
+    assert_eq!(*h.model.checked_paths.lock().unwrap(), [["src/a.rs"], ["src/b.rs"]]);
+    assert_eq!(review.violations.iter().map(|v| v.file.as_str()).collect::<Vec<_>>(), ["src/a.rs", "src/b.rs"]);
+    assert!(review.unchecked.is_empty() && review.notes.is_empty());
+}
+
+#[tokio::test]
+async fn files_of_a_failed_batch_are_named_and_their_rules_are_not_compliant() {
+    let model = FakeModel { fail_check_on: Some("src/b.rs"), ..FakeModel::drafting(standard_drafts()) };
+    let h = harness("review-failed-batch", model);
+    let reviewer = RulebookReviewer::with_service(h.service.clone(), true, 7);
+    let files = [filler("src/a.rs", "use a::b;"), filler("src/b.rs", "use c::d;")];
+
+    let review = reviewer.review(&input(&files, &h.root)).await.unwrap();
+
+    assert_eq!(review.unchecked, [UncheckedFile { path: "src/b.rs".into(), approved_rules: true }]);
+    assert_eq!(
+        review.notes,
+        [
+            "architecture review failed: rule model failed: model down",
+            "architecture rules not fully checked for 1 file(s): src/b.rs"
+        ]
+    );
+    assert!(review.assessments.is_empty(), "both rules cover src/b.rs");
+}
+
+#[tokio::test]
+async fn unchecked_files_only_count_for_the_rules_that_cover_them() {
+    let h = standard("review-unchecked-scope");
+    let reviewer = RulebookReviewer::with_service(h.service.clone(), true, 7);
+    let huge = "x".repeat(super::changes::DIFF_CHAR_LIMIT);
+    let files = [change(), file("web/app.min.js", 1, vec![added(1, &huge)], None)];
+
+    let review = reviewer.review(&input(&files, &h.root)).await.unwrap();
+
+    assert_eq!(review.unchecked, [UncheckedFile { path: "web/app.min.js".into(), approved_rules: false }]);
+    let assessed: Vec<(&str, RuleComplianceStatus)> =
+        review.assessments.iter().map(|a| (a.rule_id.as_str(), a.status)).collect();
+    assert_eq!(assessed, [("R1", RuleComplianceStatus::Compliant)], "R2 covers the unchecked file");
 }

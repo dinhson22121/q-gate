@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 use futures::{StreamExt, stream};
 
-use super::agent_ports::{AgentInput, ArchitectureReviewer, DesignReviewer, TestAgent, TicketAnalyst};
+use super::agent_ports::{
+    AgentInput, ArchitectureReview, ArchitectureReviewer, DesignReviewer, TestAgent, TicketAnalyst,
+};
 use crate::review::domain::agent_results::{AgentReport, TicketBrief, TicketContext};
 use crate::review::domain::callers::CallerSite;
 use crate::review::domain::change_set::FileChange;
@@ -70,14 +72,15 @@ pub async fn run_agents(
     let ((brief, mut tests, mut notes), architecture, design) = futures::join!(ticket_tests, architecture, design);
     tests.sort_by_key(|t| natural_key(&t.scenario_id));
 
-    let (violations, rule_assessments) = match architecture {
-        Some(Ok(review)) => (review.violations, review.assessments),
+    let architecture = match architecture {
+        Some(Ok(review)) => review,
         Some(Err(e)) => {
             notes.push(format!("architecture review failed: {e}"));
-            (Vec::new(), Vec::new())
+            ArchitectureReview::default()
         }
-        None => (Vec::new(), Vec::new()),
+        None => ArchitectureReview::default(),
     };
+    notes.extend(architecture.notes);
     let design = match design {
         Some(Ok(mismatches)) => mismatches,
         Some(Err(e)) => {
@@ -86,7 +89,16 @@ pub async fn run_agents(
         }
         None => Vec::new(),
     };
-    AgentReport { brief, tests, violations, rule_assessments, design, notes, cost_usd: None }
+    AgentReport {
+        brief,
+        tests,
+        violations: architecture.violations,
+        rule_assessments: architecture.assessments,
+        unchecked: architecture.unchecked,
+        design,
+        notes,
+        cost_usd: None,
+    }
 }
 
 async fn analyze(suite: &AgentSuite, input: &AgentInput<'_>, notes: &mut Vec<String>) -> Option<TicketBrief> {
@@ -151,7 +163,7 @@ mod tests {
     use futures::future::BoxFuture;
 
     use super::*;
-    use crate::review::application::agent_ports::{AgentError, ArchitectureReview};
+    use crate::review::application::agent_ports::AgentError;
     use crate::review::domain::agent_results::*;
     use crate::review::domain::requirements::AcceptanceCriterion;
 
@@ -210,7 +222,8 @@ mod tests {
     struct Arch(Result<Vec<RuleViolation>, AgentError>);
     impl ArchitectureReviewer for Arch {
         fn review<'a>(&'a self, _input: &'a AgentInput<'a>) -> BoxFuture<'a, Result<ArchitectureReview, AgentError>> {
-            let result = self.0.clone().map(|violations| ArchitectureReview { violations, assessments: Vec::new() });
+            let result =
+                self.0.clone().map(|violations| ArchitectureReview { violations, ..ArchitectureReview::default() });
             Box::pin(async move { result })
         }
     }
@@ -318,6 +331,27 @@ mod tests {
             .await
             .expect("the three agents run at the same time");
         assert_eq!(report.notes, vec!["ticket analysis failed: Claude unavailable"]);
+    }
+
+    struct PartialArch;
+    impl ArchitectureReviewer for PartialArch {
+        fn review<'a>(&'a self, _input: &'a AgentInput<'a>) -> BoxFuture<'a, Result<ArchitectureReview, AgentError>> {
+            Box::pin(async {
+                Ok(ArchitectureReview {
+                    unchecked: vec![UncheckedFile { path: "big.go".into(), approved_rules: true }],
+                    notes: vec!["not checked: big.go".into()],
+                    ..ArchitectureReview::default()
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn unchecked_architecture_files_and_their_note_reach_the_report() {
+        let suite = AgentSuite { architecture: Some(Arc::new(PartialArch)), ..AgentSuite::default() };
+        let report = run(&suite, None).await;
+        assert_eq!(report.unchecked, [UncheckedFile { path: "big.go".into(), approved_rules: true }]);
+        assert!(report.notes.iter().any(|n| n == "not checked: big.go"));
     }
 
     #[test]

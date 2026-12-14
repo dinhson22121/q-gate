@@ -233,6 +233,7 @@ mod tests {
                 suggestion: Some(S.into()),
             }],
             rule_assessments: Vec::new(),
+            unchecked: Vec::new(),
             design: vec![DesignMismatch {
                 kind: DesignMismatchKind::Copy,
                 frame: "f".into(),
