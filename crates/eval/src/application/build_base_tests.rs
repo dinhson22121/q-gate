@@ -76,6 +76,7 @@ struct FakeModel {
     extracted: Mutex<Vec<String>>,
     fail_on: Mutex<Option<String>>,
     doubtful: bool,
+    one_part: bool,
 }
 
 impl FakeModel {
@@ -91,6 +92,10 @@ impl BaseModel for FakeModel {
     ) -> BoxFuture<'a, Result<Costed<Vec<SectionDraft>>, EvalError>> {
         let files: Vec<String> = request.files.iter().map(|file| file.path.clone()).collect();
         self.splits.lock().unwrap().push(files.clone());
+        if self.one_part {
+            let all = SectionDraft { id: "all".into(), title: "All".into(), files, context: Vec::new() };
+            return Box::pin(async move { Ok(Costed { value: vec![all], cost_usd: 1.0 }) });
+        }
         let drafts = files
             .into_iter()
             .map(|path| SectionDraft {
@@ -353,11 +358,46 @@ async fn another_repository_with_the_same_name_is_refused() {
     assert!(matches!(result, Err(EvalError::InvalidInput(m)) if m.contains(REPO)));
 }
 
-#[test]
-fn files_beyond_the_budget_are_left_out() {
-    let file = |path: &str, size: usize| CodeFile { path: path.into(), content: "x".repeat(size) };
+#[tokio::test]
+async fn a_higher_limit_gives_unassigned_files_another_chance() {
+    let fixture = Fixture::first_commit();
+    let one = BuildOptions { max_sections: 1, ..options() };
+    fixture.use_case().execute(&one, &Quiet).await.unwrap();
+    fixture.model.extracted();
 
-    let kept = within_budget(vec![file("a", 6), file("b", 6), file("c", 4), file("d", 0)], 10);
+    let summary = fixture.build().await.unwrap();
 
-    assert_eq!(kept.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["a", "c"]);
+    assert_eq!(fixture.model.extracted(), ["login.go", "orders.go"]);
+    assert_eq!((summary.unchanged, summary.unassigned.len()), (1, 0));
+}
+
+fn big_part() -> Fixture {
+    let model = Arc::new(FakeModel { one_part: true, ..FakeModel::default() });
+    let fixture = Fixture { model, ..Fixture::default() };
+    let half = "x".repeat(MAX_SECTION_BYTES / 2 + 1);
+    fixture.codebase.commit("c1", &[("a.go", &half), ("b.go", &half), ("empty.go", "")]);
+    fixture
+}
+
+#[tokio::test]
+async fn a_part_that_is_too_big_is_continued_in_another_part() {
+    let fixture = big_part();
+
+    let summary = fixture.build().await.unwrap();
+
+    assert_eq!(summary.built, ["shop-all", "shop-all-2"]);
+    assert_eq!(fixture.model.extracted(), ["a.go", "b.go"]);
+    assert_eq!(summary.unassigned, ["empty.go"]);
+}
+
+#[tokio::test]
+async fn files_that_were_not_read_are_reported_when_no_part_is_left() {
+    let fixture = big_part();
+    let options = BuildOptions { max_sections: 1, ..options() };
+
+    let summary = fixture.use_case().execute(&options, &Quiet).await.unwrap();
+
+    assert_eq!(summary.built, ["shop-all"]);
+    assert_eq!(summary.unassigned, ["empty.go", "b.go"]);
+    assert_eq!(fixture.store.load().unwrap().unwrap().sections[0].files, ["a.go"]);
 }
