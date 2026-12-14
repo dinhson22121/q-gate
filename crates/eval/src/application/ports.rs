@@ -8,6 +8,8 @@ use crate::domain::case::{CaseError, GoldenCase};
 use crate::domain::local_case::{LocalCase, LocalCaseStatus};
 use crate::domain::merge_import::{MergeEvidence, RunFacts};
 use crate::domain::run::EvalRun;
+use crate::domain::scoring::CaseScore;
+use crate::domain::unfinished::{RunSetup, UnfinishedRun};
 use qgate_history::application::RunProvenance;
 use qgate_review::application::{Category, Requirements, ReviewReport, Severity, TicketContext};
 
@@ -117,8 +119,17 @@ pub trait EvalStore: Send + Sync {
     fn latest(&self) -> Result<Option<EvalRun>, EvalError>;
     fn latest_full(&self) -> Result<Option<EvalRun>, EvalError>;
     fn previous_full_to(&self, id: i64) -> Result<Option<EvalRun>, EvalError>;
-    fn latest_for(&self, provenance: &RunProvenance) -> Result<Option<EvalRun>, EvalError>;
+    fn latest_full_for(&self, provenance: &RunProvenance) -> Result<Option<EvalRun>, EvalError>;
+    fn latest_full_with(&self, model: &str, prompt_hash: &str) -> Result<Option<EvalRun>, EvalError>;
     fn list(&self, limit: u32) -> Result<Vec<EvalRun>, EvalError>;
+}
+
+/// Results of runs that did not end yet, kept apart so they can never serve as a baseline.
+pub trait UnfinishedRuns: Send + Sync {
+    fn begin(&self, setup: &RunSetup, at: DateTime<Utc>) -> Result<i64, EvalError>;
+    fn record(&self, id: i64, result: &CaseScore) -> Result<(), EvalError>;
+    fn find_unfinished(&self, setup: &RunSetup) -> Result<Option<UnfinishedRun>, EvalError>;
+    fn finish(&self, id: i64, setup: &RunSetup) -> Result<(), EvalError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

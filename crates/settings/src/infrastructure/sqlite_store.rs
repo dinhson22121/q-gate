@@ -10,16 +10,19 @@ use crate::domain::ServerConfig;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE server_settings (
         version     INTEGER PRIMARY KEY AUTOINCREMENT,
         config_json TEXT    NOT NULL,
         changed_by  TEXT,
         created_at  TEXT    NOT NULL
     );
-"];
+",
+    "ALTER TABLE server_settings ADD COLUMN unmeasured_models TEXT NOT NULL DEFAULT '[]';",
+];
 
-const COLUMNS: &str = "version, config_json, changed_by, created_at";
+const COLUMNS: &str = "version, config_json, changed_by, created_at, unmeasured_models";
 
 pub struct SqliteServerConfigStore {
     conn: Mutex<Connection>,
@@ -78,15 +81,22 @@ fn encode(config: &ServerConfig) -> Result<String, SettingsError> {
     serde_json::to_string(config).map_err(storage)
 }
 
-fn read_row(row: &Row<'_>) -> rusqlite::Result<(i64, String, Option<String>, String)> {
-    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+type RawRow = (i64, String, Option<String>, String, String);
+
+fn read_row(row: &Row<'_>) -> rusqlite::Result<RawRow> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
 }
 
-fn decode(raw: (i64, String, Option<String>, String)) -> Result<StoredSettings, SettingsError> {
-    let (version, json, changed_by, created_at) = raw;
-    let config = serde_json::from_str(&json)
-        .map_err(|e| SettingsError::Storage(format!("settings version {version} cannot be read: {e}")))?;
-    Ok(StoredSettings { version, changed_by: changed_by.unwrap_or_default(), created_at, config })
+fn decode(raw: RawRow) -> Result<StoredSettings, SettingsError> {
+    let (version, json, changed_by, created_at, unmeasured) = raw;
+    let unreadable = |e| SettingsError::Storage(format!("settings version {version} cannot be read: {e}"));
+    Ok(StoredSettings {
+        version,
+        changed_by: changed_by.unwrap_or_default(),
+        created_at,
+        config: serde_json::from_str(&json).map_err(unreadable)?,
+        unmeasured_models: serde_json::from_str(&unmeasured).map_err(unreadable)?,
+    })
 }
 
 impl ServerConfigStore for SqliteServerConfigStore {
@@ -94,12 +104,18 @@ impl ServerConfigStore for SqliteServerConfigStore {
         Ok(self.recent(1)?.into_iter().next().map(|s| s.config))
     }
 
-    fn save_raw(&self, config: &ServerConfig, changed_by: &str) -> Result<i64, SettingsError> {
+    fn save(
+        &self,
+        config: &ServerConfig,
+        changed_by: &str,
+        unmeasured_models: &[String],
+    ) -> Result<i64, SettingsError> {
         let json = encode(config)?;
+        let unmeasured = serde_json::to_string(unmeasured_models).map_err(storage)?;
         let conn = self.lock()?;
         conn.execute(
-            "INSERT INTO server_settings (config_json, changed_by, created_at) VALUES (?1, ?2, ?3)",
-            params![json, changed_by, now()],
+            "INSERT INTO server_settings (config_json, changed_by, created_at, unmeasured_models) VALUES (?1, ?2, ?3, ?4)",
+            params![json, changed_by, now(), unmeasured],
         )
         .map_err(storage)?;
         Ok(conn.last_insert_rowid())
@@ -189,6 +205,28 @@ mod tests {
         let store = SqliteServerConfigStore::open(&path).unwrap();
         assert!(store.load_raw().unwrap().is_some());
         assert_eq!(history.schema_version().unwrap(), 4, "history schema untouched");
+    }
+
+    #[test]
+    fn a_database_from_before_the_model_confirmations_upgrades_and_then_records_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qgate.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE settings_schema_version (version INTEGER NOT NULL PRIMARY KEY);
+             INSERT INTO settings_schema_version VALUES (1);
+             INSERT INTO server_settings (config_json, created_at) VALUES ('{}', 'then');",
+        )
+        .unwrap();
+        drop(conn);
+
+        let store = SqliteServerConfigStore::open(&path).unwrap();
+        store.save(&ServerConfig::default(), "page", &["llm.model: x".into()]).unwrap();
+
+        let recent = store.recent(10).unwrap();
+        assert_eq!(recent[0].unmeasured_models, ["llm.model: x"]);
+        assert!(recent[1].unmeasured_models.is_empty());
     }
 
     #[test]

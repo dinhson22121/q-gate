@@ -12,6 +12,7 @@ pub(crate) mod test_support;
 pub use crate::domain::case::{GoldenCase, parse_case, render_case};
 pub use crate::domain::compare::{Comparison, DEFAULT_MAX_DROP, compare};
 pub use crate::domain::run::EvalRun;
+pub use crate::domain::unfinished::{RunSetup, UnfinishedRun};
 pub use auto_import::{AutoImportMerged, AutoImported, RepoScan, WatchMerges};
 pub use baseline::{BaselineRef, CompareToBaseline};
 pub use import::{FileImportSink, ImportRun, ImportSink, ImportedCase, LocalImportSink, StoredCase};
@@ -21,7 +22,9 @@ pub use ports::{
     Clock, CommitWorkspace, CurrentProvenance, EvalError, EvalStore, ExportedChange, FindingJudgment, ImportCriterion,
     ImportFinding, ImportTicket, ImportableRun, Insertion, LoadedCase, LocalCaseFilter, LocalCaseStore,
     MaterializedRepo, MergeCandidate, MergeCandidates, MergeDetector, MergeWatchedRepo, MergeWatchedRepos, NewCase,
-    RepoModel, RepoModels, ReviewJob, ReviewRunner, RunSource,
+    RepoModel, RepoModels, ReviewJob, ReviewRunner, RunSource, UnfinishedRuns,
 };
-pub use queries::{EvalStatus, GetEvalRun, ListEvalRuns, ModelCoverage, RunDetail, RunEntry, StatusView};
+pub use queries::{
+    CheckModelEval, EvalStatus, GetEvalRun, ListEvalRuns, ModelCoverage, ModelEval, RunDetail, RunEntry, StatusView,
+};
 pub use run_eval::{EvalOptions, EvalProgress, LocalCaseSource, MAX_RUNS, NoEvalProgress, RunEval};

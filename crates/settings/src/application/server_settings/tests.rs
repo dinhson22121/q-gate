@@ -498,3 +498,46 @@ fn widened_loosenings_need_confirmation_on_save_and_rollback_and_reach_the_histo
     assert!(reasons.iter().any(|r| r.starts_with("review.guidelines")), "{reasons:?}");
     assert!(RollbackSettings::new(&f.deps).execute(1, true).is_ok());
 }
+
+struct NeverMeasured;
+
+impl ModelEvidence for NeverMeasured {
+    fn concern(&self, in_use: &str, candidate: &str) -> Option<String> {
+        (candidate != "claude-opus-5-5").then(|| format!("{in_use} -> {candidate}"))
+    }
+}
+
+#[test]
+fn an_unmeasured_model_needs_confirmation_which_the_history_keeps() {
+    let f = fixture(&[]);
+    let f = Fixture { deps: f.deps.with_model_evidence(Arc::new(NeverMeasured)), ..f };
+    let mut patch = page_patch(&f);
+    patch.llm.model = "claude-sonnet-5-5".into();
+    let expected = vec!["claude-opus-5-5 -> claude-sonnet-5-5".to_string()];
+
+    let refused = UpdateSettings::new(&f.deps).execute(patch.clone(), WebhookChange::Keep, false).unwrap_err();
+    assert_eq!(refused, SettingsError::LooseningUnconfirmed(expected.clone()));
+    assert_eq!(f.store.rows.lock().unwrap().len(), 1, "nothing was saved");
+
+    let applied = UpdateSettings::new(&f.deps).execute(patch, WebhookChange::Keep, true).unwrap();
+    assert_eq!(applied.unmeasured_models, expected);
+    let history = SettingsHistory::new(&f.deps).execute(20).unwrap();
+    assert_eq!(history[0].unmeasured_models, expected);
+    assert!(history[0].loosened.is_empty() && history[1].unmeasured_models.is_empty());
+}
+
+#[test]
+fn a_measured_model_or_an_unchanged_one_needs_no_confirmation() {
+    let mut raw = ServerConfig::default();
+    raw.llm.model = "claude-sonnet-5-5".into();
+    let f = fixture_with(raw, &[]);
+    let f = Fixture { deps: f.deps.with_model_evidence(Arc::new(NeverMeasured)), ..f };
+    let mut patch = page_patch(&f);
+    patch.agents.max_parallel = 2;
+    assert!(UpdateSettings::new(&f.deps).execute(patch.clone(), WebhookChange::Keep, false).is_ok());
+
+    patch.llm.model = "claude-opus-5-5".into();
+    assert!(UpdateSettings::new(&f.deps).execute(patch, WebhookChange::Keep, false).is_ok());
+    let refused = RollbackSettings::new(&f.deps).execute(1, false).unwrap_err();
+    assert!(matches!(refused, SettingsError::LooseningUnconfirmed(_)), "a rollback to it asks again");
+}

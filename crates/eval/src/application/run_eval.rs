@@ -3,13 +3,14 @@ use std::time::Instant;
 
 use super::ports::{
     CaseRepository, CaseWorkspace, Clock, CommitWorkspace, EvalError, EvalStore, LoadedCase, LocalCaseFilter,
-    LocalCaseStore, MaterializedRepo, ReviewJob, ReviewRunner,
+    LocalCaseStore, MaterializedRepo, ReviewJob, ReviewRunner, UnfinishedRuns,
 };
 use crate::domain::case::{GoldenCase, criterion_id};
 use crate::domain::local_case::{LocalCase, LocalCaseStatus};
 use crate::domain::run::{EvalRun, SkippedCase};
-use crate::domain::scoring::{CaseScore, CaseSource, ObservedFinding, RunMeasure, score_case};
+use crate::domain::scoring::{CaseScore, CaseSource, CriterionVerdict, ObservedFinding, RunMeasure, score_case};
 use crate::domain::test_outcome::TestsOutcome;
+use crate::domain::unfinished::{RunSetup, UnfinishedRun};
 use qgate_history::application::RunProvenance;
 use qgate_review::application::{CriterionStatus, ReviewReport, TicketContext};
 
@@ -21,11 +22,33 @@ pub struct EvalOptions {
     pub runs: u32,
     pub with_tests: bool,
     pub custom_cases: bool,
+    pub settings_hash: String,
+    pub resume: bool,
+}
+
+impl EvalOptions {
+    fn setup(&self, provenance: RunProvenance) -> RunSetup {
+        RunSetup {
+            provenance,
+            settings_hash: self.settings_hash.clone(),
+            runs_per_case: self.runs,
+            with_tests: self.with_tests,
+            custom_cases: self.custom_cases,
+            only: self.only.clone(),
+        }
+    }
 }
 
 impl Default for EvalOptions {
     fn default() -> Self {
-        Self { only: Vec::new(), runs: 1, with_tests: false, custom_cases: false }
+        Self {
+            only: Vec::new(),
+            runs: 1,
+            with_tests: false,
+            custom_cases: false,
+            settings_hash: String::new(),
+            resume: false,
+        }
     }
 }
 
@@ -49,6 +72,7 @@ pub struct RunEval {
     workspace: Arc<dyn CaseWorkspace>,
     runner: Arc<dyn ReviewRunner>,
     store: Arc<dyn EvalStore>,
+    unfinished: Arc<dyn UnfinishedRuns>,
     clock: Clock,
     local: LocalCaseSource,
 }
@@ -100,10 +124,28 @@ impl RunEval {
         workspace: Arc<dyn CaseWorkspace>,
         runner: Arc<dyn ReviewRunner>,
         store: Arc<dyn EvalStore>,
+        unfinished: Arc<dyn UnfinishedRuns>,
         clock: Clock,
         local: LocalCaseSource,
     ) -> Self {
-        Self { cases, workspace, runner, store, clock, local }
+        Self { cases, workspace, runner, store, unfinished, clock, local }
+    }
+
+    /// Number of stored results that `resume` can build on for exactly this setup.
+    pub fn resumable(&self, options: &EvalOptions, provenance: &RunProvenance) -> Result<usize, EvalError> {
+        let found = self.unfinished.find_unfinished(&options.setup(provenance.clone()))?;
+        Ok(found.map_or(0, |run| run.results.len()))
+    }
+
+    fn open_run(&self, setup: &RunSetup, resume: bool) -> Result<UnfinishedRun, EvalError> {
+        if !resume {
+            return Ok(UnfinishedRun { id: self.unfinished.begin(setup, (self.clock)())?, results: Vec::new() });
+        }
+        self.unfinished.find_unfinished(setup)?.ok_or_else(|| {
+            EvalError::NotFound(
+                "no unfinished eval run to resume with this model, CLI version, prompts, settings and options".into(),
+            )
+        })
     }
 
     pub async fn execute(
@@ -117,8 +159,18 @@ impl RunEval {
         }
         let Selection { selected, mut skipped } = self.select(&options.only, !options.custom_cases)?;
         let total = selected.len() * options.runs as usize;
+        let setup = options.setup(provenance);
+        let unfinished = self.open_run(&setup, options.resume)?;
         let mut results = Vec::with_capacity(total);
         for chosen in &selected {
+            let content_hash = chosen.content_hash();
+            let stored: Vec<Option<&CaseScore>> = (0..options.runs)
+                .map(|repetition| unfinished.finished(chosen.id(), &content_hash, repetition))
+                .collect();
+            if stored.iter().all(Option::is_some) {
+                results.extend(stored.into_iter().flatten().cloned());
+                continue;
+            }
             let repo = match self.materialize(chosen).await {
                 Ok(repo) => repo,
                 Err(EvalError::CommitUnavailable(reason)) => {
@@ -127,7 +179,11 @@ impl RunEval {
                 }
                 Err(error) => return Err(error),
             };
-            for repetition in 0..options.runs {
+            for (repetition, stored) in (0..options.runs).zip(stored) {
+                if let Some(score) = stored {
+                    results.push(score.clone());
+                    continue;
+                }
                 let job = review_job(chosen.case(), &repo, options.with_tests);
                 let started = Instant::now();
                 let report = self.runner.run(&job).await.map_err(|e| EvalError::Review {
@@ -141,15 +197,17 @@ impl RunEval {
                     cost_usd: report.estimated_cost_usd.unwrap_or(0.0),
                 };
                 let score = score_report(chosen, &report, measure, options.with_tests);
+                self.unfinished.record(unfinished.id, &score)?;
                 progress.scored(&score, results.len() + 1, total);
                 results.push(score);
             }
         }
         let partial = options.custom_cases || !options.only.is_empty();
-        let mut run = EvalRun::new((self.clock)(), provenance, options.runs, options.with_tests, results)
+        let mut run = EvalRun::new((self.clock)(), setup.provenance.clone(), options.runs, options.with_tests, results)
             .with_partial(partial)
             .with_skipped(skipped);
         run.id = self.store.save(&run)?;
+        self.unfinished.finish(unfinished.id, &setup)?;
         Ok(run)
     }
 
@@ -231,11 +289,23 @@ fn score_report(chosen: &Selected, report: &ReviewReport, measure: RunMeasure, w
             .collect(),
         _ => Vec::new(),
     };
-    CaseScore {
+    let mut score = CaseScore {
         content_hash: chosen.content_hash(),
         source: chosen.source(),
         tests: with_tests.then(|| TestsOutcome::from_report(report.agents.as_ref())),
         ..score_case(case, &findings, &statuses, measure)
+    };
+    explain_wrong_criteria(case, report, &mut score);
+    score
+}
+
+fn explain_wrong_criteria(case: &GoldenCase, report: &ReviewReport, score: &mut CaseScore) {
+    let (Some(ticket), Some(requirements)) = (&case.ticket, &report.requirements) else { return };
+    for outcome in score.criteria.iter_mut().filter(|c| c.verdict != CriterionVerdict::Correct) {
+        let id = criterion_id(&ticket.key, outcome.index);
+        if let Some(assessment) = requirements.assessments.iter().find(|a| a.criterion_id == id) {
+            outcome.explanation.clone_from(&assessment.explanation);
+        }
     }
 }
 
@@ -243,8 +313,8 @@ fn score_report(chosen: &Selected, report: &ReviewReport, measure: RunMeasure, w
 mod tests {
     use super::*;
     use crate::application::test_support::{
-        FakeCases, FakeCommits, FakeWorkspace, MemoryLocalCases, MemoryStore, ScriptedRunner, fixed_clock, provenance,
-        report_with,
+        FakeCases, FakeCommits, FakeWorkspace, MemoryLocalCases, MemoryStore, MemoryUnfinished, ScriptedRunner,
+        fixed_clock, provenance, report_with,
     };
     use crate::domain::local_case::{LocalCaseInput, LocalCaseOrigin};
     use qgate_review::application::{Category, Severity};
@@ -257,6 +327,7 @@ mod tests {
         workspace: Arc<FakeWorkspace>,
         runner: Arc<ScriptedRunner>,
         store: Arc<MemoryStore>,
+        unfinished: Arc<MemoryUnfinished>,
         local: Arc<MemoryLocalCases>,
         commits: Arc<FakeCommits>,
     }
@@ -268,6 +339,7 @@ mod tests {
                 workspace: Arc::new(FakeWorkspace::default()),
                 runner: Arc::new(ScriptedRunner::new(reports)),
                 store: Arc::new(MemoryStore::default()),
+                unfinished: Arc::new(MemoryUnfinished::default()),
                 local: Arc::new(MemoryLocalCases::default()),
                 commits: Arc::new(FakeCommits::default()),
             }
@@ -285,6 +357,7 @@ mod tests {
                 self.workspace.clone(),
                 self.runner.clone(),
                 self.store.clone(),
+                self.unfinished.clone(),
                 fixed_clock(),
                 LocalCaseSource { store: self.local.clone(), workspace: self.commits.clone() },
             )
@@ -528,7 +601,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_failed_review_aborts_without_storing_a_partial_run() {
+    async fn a_failed_review_aborts_without_storing_a_finished_run() {
         let failure = EvalError::Storage("boom".into());
         let fixture = Fixture::new(&[("a-case", SECURITY_AT_12)], vec![Err(failure)]);
 
@@ -537,6 +610,82 @@ mod tests {
 
         assert!(matches!(&error, EvalError::Review { case_id, repetition: 0, .. } if case_id == "a-case"));
         assert!(fixture.store.latest().unwrap().is_none());
+    }
+
+    fn boom() -> EvalError {
+        EvalError::Storage("boom".into())
+    }
+
+    fn resume(runs: u32) -> EvalOptions {
+        EvalOptions { runs, resume: true, ..EvalOptions::default() }
+    }
+
+    #[tokio::test]
+    async fn a_stopped_run_resumes_without_repeating_finished_results() {
+        let b = SECURITY_AT_12.replace("a-case", "b-case");
+        let replies = vec![Ok(catching()), Ok(catching()), Ok(catching()), Err(boom()), Ok(catching())];
+        let fixture = Fixture::new(&[("a-case", SECURITY_AT_12), ("b-case", b.as_str())], replies);
+        let use_case = fixture.use_case();
+        let first = EvalOptions { runs: 2, ..EvalOptions::default() };
+        use_case.execute(&first, provenance(), &NoEvalProgress).await.unwrap_err();
+        assert_eq!(use_case.resumable(&first, &provenance()).unwrap(), 3);
+        assert!(fixture.store.latest().unwrap().is_none(), "an unfinished run is not a finished one");
+
+        let run = use_case.execute(&resume(2), provenance(), &NoEvalProgress).await.unwrap();
+
+        let order: Vec<(&str, u32)> = run.results.iter().map(|r| (r.case_id.as_str(), r.repetition)).collect();
+        assert_eq!(order, [("a-case", 0), ("a-case", 1), ("b-case", 0), ("b-case", 1)]);
+        assert_eq!(fixture.runner.jobs().len(), 5, "three finished, one failed, one resumed");
+        assert_eq!(fixture.workspace.materialized(), 3, "a finished case is not checked out again");
+        assert!(!run.partial);
+        assert_eq!(fixture.unfinished.count(), 0);
+    }
+
+    #[tokio::test]
+    async fn resuming_needs_an_unfinished_run_with_the_same_setup() {
+        let fixture = Fixture::new(&[("a-case", SECURITY_AT_12)], vec![Ok(catching()), Err(boom())]);
+        let use_case = fixture.use_case();
+        let first = EvalOptions { runs: 2, ..EvalOptions::default() };
+        use_case.execute(&first, provenance(), &NoEvalProgress).await.unwrap_err();
+        let other_model = RunProvenance { model: "other".into(), ..provenance() };
+        let other_settings = EvalOptions { settings_hash: "changed".into(), ..resume(2) };
+
+        for (options, provenance) in
+            [(resume(2), other_model), (other_settings, provenance()), (resume(3), provenance())]
+        {
+            let error = use_case.execute(&options, provenance, &NoEvalProgress).await.unwrap_err();
+            assert!(matches!(error, EvalError::NotFound(_)), "{options:?}");
+        }
+        assert_eq!(fixture.runner.jobs().len(), 2, "nothing was reviewed again");
+    }
+
+    #[tokio::test]
+    async fn a_case_edited_since_the_stop_is_reviewed_again() {
+        let fixture = Fixture::new(&[("a-case", SECURITY_AT_12)], vec![Ok(catching())]);
+        let setup = EvalOptions::default().setup(provenance());
+        let id = fixture.unfinished.begin(&setup, fixed_clock()()).unwrap();
+        fixture.unfinished.record(id, &crate::domain::fixtures::score("a-case", 0, &[false], 0)).unwrap();
+
+        let run = fixture.use_case().execute(&resume(1), provenance(), &NoEvalProgress).await.unwrap();
+
+        assert_eq!(fixture.runner.jobs().len(), 1);
+        assert!(run.results[0].expected[0].caught);
+    }
+
+    #[tokio::test]
+    async fn criteria_judged_differently_than_expected_keep_the_explanation() {
+        let toml = "id = \"a-case\"\nlanguage = \"go\"\n[ticket]\nkey = \"KAN-1\"\n[[ac]]\ntext = \"one\"\nexpect = \"met\"\n[[ac]]\ntext = \"two\"\nexpect = \"met\"\n";
+        let mut report =
+            report_with(&[], &[("KAN-1/AC-1", CriterionStatus::Met), ("KAN-1/AC-2", CriterionStatus::Unclear)], 0.0);
+        for assessment in &mut report.requirements.as_mut().unwrap().assessments {
+            assessment.explanation = format!("why {}", assessment.criterion_id);
+        }
+        let fixture = Fixture::new(&[("a-case", toml)], vec![Ok(report)]);
+
+        let run = fixture.use_case().execute(&EvalOptions::default(), provenance(), &NoEvalProgress).await.unwrap();
+
+        let explanations: Vec<&str> = run.results[0].criteria.iter().map(|c| c.explanation.as_str()).collect();
+        assert_eq!(explanations, ["", "why KAN-1/AC-2"]);
     }
 
     #[tokio::test]

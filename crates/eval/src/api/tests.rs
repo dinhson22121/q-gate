@@ -178,7 +178,10 @@ async fn storage_failures_do_not_leak_details() {
         fn latest(&self) -> Result<Option<crate::domain::run::EvalRun>, EvalError> {
             Err(EvalError::Storage("secret path".into()))
         }
-        fn latest_for(&self, _: &RunProvenance) -> Result<Option<crate::domain::run::EvalRun>, EvalError> {
+        fn latest_full_for(&self, _: &RunProvenance) -> Result<Option<crate::domain::run::EvalRun>, EvalError> {
+            Err(EvalError::Storage("secret path".into()))
+        }
+        fn latest_full_with(&self, _: &str, _: &str) -> Result<Option<crate::domain::run::EvalRun>, EvalError> {
             Err(EvalError::Storage("secret path".into()))
         }
         fn latest_full(&self) -> Result<Option<crate::domain::run::EvalRun>, EvalError> {

@@ -749,12 +749,14 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
   function renderHistory(entries) {
     const rows = entries.map((entry, index) => {
       const loosened = entry.loosened || [];
+      const unmeasured = entry.unmeasured_models || [];
       return el("tr", {},
         el("td", { class: "num" }, "v" + entry.version),
         el("td", { class: "num" }, when(entry.created_at)),
         el("td", {}, entry.changed_by),
         el("td", {}, el("span", { class: "mono" }, entry.changed_fields.length ? entry.changed_fields.join(", ") : "no changes"),
-          loosened.length ? el("span", { class: "chip warn", title: loosened.join("; ") }, "loosened gate") : null),
+          loosened.length ? el("span", { class: "chip warn", title: loosened.join("; ") }, "loosened gate") : null,
+          unmeasured.length ? el("span", { class: "chip warn", title: unmeasured.join("; ") }, "unmeasured model") : null),
         el("td", {}, index === 0 ? chip("current", "ok") : el("button", { type: "button",
           "aria-label": "Roll back to version " + entry.version, onclick: () => rollback(entry.version) }, "Roll back")));
     });
@@ -836,7 +838,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
       return await send(preConfirmed);
     } catch (err) {
       if (preConfirmed || err.code !== "loosening_unconfirmed") throw err;
-      const confirmed = await askConfirm("This change loosens the quality gate or review coverage", err.loosening || [], "Confirm", true);
+      const confirmed = await askConfirm("This change can lower the quality of reviews", err.loosening || [], "Confirm", true);
       return confirmed ? send(true) : null;
     }
   }
@@ -1103,7 +1105,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
         el("div", { id: "import-result", role: "status", "aria-live": "polite" }),
         el("div", { id: "import-ack-row", class: "opt", hidden: true },
           el("input", { type: "checkbox", id: "import-ack", onchange: syncImportQueue }),
-          el("label", { for: "import-ack" }, "I accept that this import loosens the quality gate or review coverage")),
+          el("label", { for: "import-ack" }, "I accept that this import can lower the quality of reviews")),
         el("div", { id: "import-checks-ack-row", class: "opt", hidden: true },
           el("input", { type: "checkbox", id: "import-checks-ack", onchange: syncImportQueue }),
           el("label", { for: "import-checks-ack" }, "I accept that qgate will run these check commands in its sandbox")),
@@ -1161,7 +1163,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
           el("td", { class: "mono" }, c.field),
           el("td", { class: "mono" }, showValue(c.from)),
           el("td", { class: "mono" }, showValue(c.to))))))) : el("p", { class: "empty" }, "No differences from the current settings."),
-      loosened.length ? el("div", { class: "banner warn" }, el("strong", {}, "This import loosens the quality gate or review coverage:"),
+      loosened.length ? el("div", { class: "banner warn" }, el("strong", {}, "This import can lower the quality of reviews:"),
         el("ul", {}, loosened.map((item) => el("li", {}, item)))) : null,
       checkCommands.length ? el("div", { class: "banner warn" }, el("strong", {}, "This import adds or changes check commands. qgate runs them in its sandbox on every reviewed repository:"),
         el("ul", {}, checkCommands.map((item) => el("li", { class: "mono" }, item)))) : null,

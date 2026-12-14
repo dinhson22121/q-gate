@@ -173,6 +173,10 @@ Loosening the quality gate asks for a confirmation and is recorded in the histor
 to advisory. On the Policy page, "Approve" applies a proposal to the global settings the same way (a new version, with
 the same confirmation); "Export settings" stays.
 
+Choosing another reviewer model (`llm.model`) asks for the same confirmation unless the newest full eval of that model
+with the current prompts did at least as well as the model in use (see "Evaluating qgate"). The confirmation is kept in
+the history as "unmeasured model". An eval does not record the auditor or agent model, so changing those does not ask.
+
 Checks are part of the settings (`name`, `command`, `required`, `timeout_secs`). A check with
 `when_files = ["go.mod"]` runs only when the checked-out tree contains one of those files. Checks still run only inside
 the `qgate-runner` sandbox.
@@ -507,7 +511,7 @@ applies every `change.patch` to its `base/` so a broken case fails the build.
 ### Commands
 
 ```
-qgate eval [--cases DIR] [--only CASE_ID]... [--runs 1..10] [--with-tests]
+qgate eval [--cases DIR] [--only CASE_ID]... [--runs 1..10] [--with-tests] [--resume]
            [--baseline latest|ID] [--max-drop 0.05] [--json]
            [--model ID] [--effort low|medium|high|xhigh|max]
 qgate eval list                                   past eval runs
@@ -531,6 +535,13 @@ of the golden set baked into the Docker image. Inside the container:
 docker compose exec qgate qgate eval --runs 2 --baseline latest
 ```
 
+### Stopped runs
+
+Each finished case is stored at once, apart from the finished runs. When a run stops part-way (a usage limit, an error,
+Ctrl-C), repeat the same command with `--resume`: cases that are done and unchanged are not reviewed again, and the
+result is stored as one normal run. Resuming needs the same model, CLI version, prompts, settings and options;
+otherwise it stops with an error and reviews nothing. Without `--resume` a new run starts from the first case.
+
 ### Baselines and regressions
 
 `--baseline latest` (the newest stored run when the command starts) or `--baseline ID` compares the new run with a
@@ -540,8 +551,8 @@ in the baseline is no longer caught, or when a criterion judged correctly in the
 model, CLI version or prompt hash, and of `--runs`/`--with-tests`, are printed as notes because they explain a
 difference rather than hide it.
 
-Exit codes of `qgate eval`: `0` ok (or no baseline given), `2` regression against the baseline, `1` error (nothing
-is stored when a review fails part-way, since a partial run would corrupt later baselines). Note that this differs
+Exit codes of `qgate eval`: `0` ok (or no baseline given), `2` regression against the baseline, `1` error (a
+run that fails part-way is not listed and never serves as a baseline, but can be resumed). Note that this differs
 from `qgate review`, where `1` is a failed gate and `2` an error.
 
 ### Growing the set from real reviews

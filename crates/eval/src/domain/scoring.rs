@@ -47,6 +47,8 @@ pub struct CriterionOutcome {
     pub expect: ExpectedStatus,
     pub actual: CriterionStatus,
     pub verdict: CriterionVerdict,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub explanation: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,7 +196,14 @@ fn score_criteria(case: &GoldenCase, statuses: &[Option<CriterionStatus>]) -> Ve
                 status if expect.matches(status) => CriterionVerdict::Correct,
                 _ => CriterionVerdict::Incorrect,
             };
-            Some(CriterionOutcome { index, text: criterion.text.clone(), expect, actual, verdict })
+            Some(CriterionOutcome {
+                index,
+                text: criterion.text.clone(),
+                expect,
+                actual,
+                verdict,
+                explanation: String::new(),
+            })
         })
         .collect()
 }

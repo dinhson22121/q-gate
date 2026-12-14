@@ -10,14 +10,24 @@ pub struct StoredSettings {
     pub changed_by: String,
     pub created_at: String,
     pub config: ServerConfig,
+    pub unmeasured_models: Vec<String>,
 }
 
 pub trait ServerConfigStore: Send + Sync {
     fn load_raw(&self) -> Result<Option<ServerConfig>, SettingsError>;
-    fn save_raw(&self, config: &ServerConfig, changed_by: &str) -> Result<i64, SettingsError>;
+    fn save(&self, config: &ServerConfig, changed_by: &str, unmeasured_models: &[String])
+    -> Result<i64, SettingsError>;
+    fn save_raw(&self, config: &ServerConfig, changed_by: &str) -> Result<i64, SettingsError> {
+        self.save(config, changed_by, &[])
+    }
     fn seed(&self, config: &ServerConfig, changed_by: &str) -> Result<Option<i64>, SettingsError>;
     fn version(&self, version: i64) -> Result<Option<StoredSettings>, SettingsError>;
     fn recent(&self, limit: u32) -> Result<Vec<StoredSettings>, SettingsError>;
+}
+
+pub trait ModelEvidence: Send + Sync {
+    /// Why `candidate` should not replace the model in use without a confirmation, if there is a reason.
+    fn concern(&self, in_use: &str, candidate: &str) -> Option<String>;
 }
 
 pub trait SeedConfigSource: Send + Sync {
@@ -37,7 +47,7 @@ pub enum SettingsError {
     SecretFromEnv { name: &'static str, env_var: &'static str },
     #[error("invalid secret: {0}")]
     InvalidSecret(&'static str),
-    #[error("this change loosens the quality gate and needs confirmation: {}", .0.join("; "))]
+    #[error("this change loosens the quality gate or uses an unmeasured model and needs confirmation: {}", .0.join("; "))]
     LooseningUnconfirmed(Vec<String>),
     #[error("settings version {0} does not exist")]
     VersionNotFound(i64),

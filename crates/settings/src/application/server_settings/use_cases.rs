@@ -47,6 +47,7 @@ pub struct Applied {
     pub changed_fields: Vec<String>,
     pub restart_required: Vec<String>,
     pub loosened: Vec<String>,
+    pub unmeasured_models: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -56,6 +57,7 @@ pub struct HistoryEntry {
     pub created_at: String,
     pub changed_fields: Vec<String>,
     pub loosened: Vec<String>,
+    pub unmeasured_models: Vec<String>,
 }
 
 fn locked_fields(deps: &SettingsDeps) -> Vec<LockedField> {
@@ -139,14 +141,19 @@ fn commit(
     let effective = deps.effective(raw.clone());
     validate(&effective)?;
     let loosened = config_loosenings(previous, &raw);
-    if !loosened.is_empty() && !confirmed {
-        return Err(SettingsError::LooseningUnconfirmed(loosened));
+    let unmeasured_models = deps.unmeasured_models(previous, &raw);
+    if !confirmed && !(loosened.is_empty() && unmeasured_models.is_empty()) {
+        return Err(SettingsError::LooseningUnconfirmed([loosened, unmeasured_models].concat()));
     }
     let changed_fields = changed_paths(&to_json(previous)?, &to_json(&raw)?);
-    let version = if force || !changed_fields.is_empty() { Some(deps.store.save_raw(&raw, changed_by)?) } else { None };
+    let version = if force || !changed_fields.is_empty() {
+        Some(deps.store.save(&raw, changed_by, &unmeasured_models)?)
+    } else {
+        None
+    };
     let restart_required = pending_restart(deps, &effective)?;
     deps.replace_shared(effective);
-    Ok(Applied { version, changed_fields, restart_required, loosened })
+    Ok(Applied { version, changed_fields, restart_required, loosened, unmeasured_models })
 }
 
 pub struct GetSettings<'a> {
@@ -270,6 +277,7 @@ impl<'a> SettingsHistory<'a> {
             changed_by: String::new(),
             created_at: String::new(),
             config: ServerConfig::default(),
+            unmeasured_models: Vec::new(),
         };
         rows.iter()
             .take(limit as usize)
@@ -282,6 +290,7 @@ impl<'a> SettingsHistory<'a> {
                     created_at: row.created_at.clone(),
                     changed_fields: changed_paths(&to_json(&previous.config)?, &to_json(&row.config)?),
                     loosened: config_loosenings(&previous.config, &row.config),
+                    unmeasured_models: row.unmeasured_models.clone(),
                 })
             })
             .collect()

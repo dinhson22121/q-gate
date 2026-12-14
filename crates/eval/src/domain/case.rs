@@ -57,6 +57,13 @@ pub enum ExpectedStatus {
 }
 
 impl ExpectedStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Met => "met",
+            Self::NotMet => "not_met",
+        }
+    }
+
     pub fn matches(self, status: CriterionStatus) -> bool {
         matches!((self, status), (Self::Met, CriterionStatus::Met) | (Self::NotMet, CriterionStatus::NotMet))
     }

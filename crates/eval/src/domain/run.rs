@@ -289,6 +289,7 @@ mod tests {
             expect: ExpectedStatus::Met,
             actual: CriterionStatus::Met,
             verdict,
+            explanation: String::new(),
         }
     }
 

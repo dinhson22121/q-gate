@@ -7,10 +7,11 @@ use chrono::Utc;
 
 use super::agents::{apply_agent_policy, build_agents, effort_name};
 use super::caching::{ReviewCache, cache_tags, wrap_test_agent};
-use super::fingerprint::current_provenance;
+use super::fingerprint::{current_provenance, prompt_hash};
 use super::tickets::{TicketLoad, load_ticket_context};
 use crate::adapters::{
-    GitScenarioSnapshots, StoredFeedback, StoredHumanVerifications, languages_from_settings, rulebook_boundaries,
+    GitScenarioSnapshots, StoredFeedback, StoredHumanVerifications, StoredModelEvals, languages_from_settings,
+    rulebook_boundaries,
 };
 use qgate_cache::application::NoCacheTrailer;
 use qgate_changeover::application::RunActivity;
@@ -18,6 +19,8 @@ use qgate_conventions::application::{RulebookStore, repo_key};
 use qgate_conventions::infrastructure::SqliteRulebookStore;
 use qgate_egress::application::{BlockedHostsSource, ListBlockedHosts};
 use qgate_egress::infrastructure::{ExchangeDir, exchange_dir};
+use qgate_eval::application::EvalStore;
+use qgate_eval::infrastructure::SqliteEvalStore;
 use qgate_feedback::application::{CriterionVerifications, FeedbackService};
 use qgate_feedback::infrastructure::SqliteFeedbackStore;
 use qgate_handoff::application::{RunMeta as HandoffRunMeta, render_review_markdown};
@@ -108,12 +111,15 @@ impl AppContext {
     pub fn settings_deps(&self) -> Arc<SettingsDeps> {
         self.settings
             .get_or_init(|| {
-                Arc::new(SettingsDeps::new(
+                let db = self.paths.data_dir.join(HISTORY_DB_FILE);
+                let open_evals = move || SqliteEvalStore::open(&db).map(|store| Arc::new(store) as Arc<dyn EvalStore>);
+                let deps = SettingsDeps::new(
                     self.settings_store.clone(),
                     self.store.clone(),
                     self.server.clone(),
                     self.env.clone(),
-                ))
+                );
+                Arc::new(deps.with_model_evidence(Arc::new(StoredModelEvals::new(open_evals, prompt_hash))))
             })
             .clone()
     }

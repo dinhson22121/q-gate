@@ -126,11 +126,39 @@ impl EvalStatus {
         }
         for coverage in &mut models {
             let provenance = RunProvenance { model: coverage.model.clone(), ..current.clone() };
-            let latest = self.store.latest_for(&provenance)?;
+            let latest = self.store.latest_full_for(&provenance)?;
             coverage.has_eval = latest.is_some();
             coverage.latest_eval_id = latest.map(|run| run.id);
         }
         Ok(models)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelEval {
+    Passed { run_id: i64 },
+    Regressed { run_id: i64 },
+    Missing,
+}
+
+/// Says whether a model was measured with the given prompts before it replaces the one in use.
+pub struct CheckModelEval {
+    store: Arc<dyn EvalStore>,
+}
+
+impl CheckModelEval {
+    pub fn new(store: Arc<dyn EvalStore>) -> Self {
+        Self { store }
+    }
+
+    pub fn execute(&self, in_use: &str, candidate: &str, prompt_hash: &str) -> Result<ModelEval, EvalError> {
+        let Some(run) = self.store.latest_full_with(candidate, prompt_hash)? else { return Ok(ModelEval::Missing) };
+        let baseline = match self.store.latest_full_with(in_use, prompt_hash)? {
+            Some(found) => Some(found),
+            None => self.store.previous_full_to(run.id)?,
+        };
+        let regressed = baseline.is_some_and(|baseline| compare(&run, &baseline, DEFAULT_MAX_DROP).regressed);
+        Ok(if regressed { ModelEval::Regressed { run_id: run.id } } else { ModelEval::Passed { run_id: run.id } })
     }
 }
 
@@ -278,6 +306,51 @@ mod tests {
                 ("haiku", vec!["c"], false, None)
             ]
         );
+    }
+
+    fn save_for(store: &MemoryStore, model: &str, caught: &[bool], partial: bool) {
+        let run = EvalRun { provenance: RunProvenance { model: model.into(), ..provenance() }, ..sample_run(caught) };
+        store.save(&run.with_partial(partial)).unwrap();
+    }
+
+    #[test]
+    fn a_partial_run_does_not_count_as_an_eval_of_the_model() {
+        let store = Arc::new(MemoryStore::default());
+        save_for(&store, "m", &[true], true);
+
+        let status = EvalStatus::new(store).execute(provenance(), &[]).unwrap();
+
+        assert!(!status.models[0].has_eval);
+    }
+
+    #[test]
+    fn a_new_model_is_judged_against_the_newest_full_run_of_the_model_in_use() {
+        let store = Arc::new(MemoryStore::default());
+        save_for(&store, "opus", &[true, true], false);
+        save_for(&store, "worse", &[true, false], false);
+        save_for(&store, "worse", &[true, false], false);
+        save_for(&store, "equal", &[true, true], false);
+        save_for(&store, "partly", &[true, true], true);
+        let check = CheckModelEval::new(store);
+        let result = |model: &str| check.execute("opus", model, &provenance().prompt_hash).unwrap();
+
+        assert_eq!(result("worse"), ModelEval::Regressed { run_id: 3 }, "repeating a bad run does not make it pass");
+        assert_eq!(result("equal"), ModelEval::Passed { run_id: 4 });
+        assert_eq!(result("partly"), ModelEval::Missing);
+        assert_eq!(result("unknown"), ModelEval::Missing);
+        assert_eq!(check.execute("opus", "equal", "other prompts").unwrap(), ModelEval::Missing);
+    }
+
+    #[test]
+    fn without_a_run_of_the_model_in_use_the_previous_full_run_is_the_baseline() {
+        let store = Arc::new(MemoryStore::default());
+        save_for(&store, "older", &[true, true], false);
+        save_for(&store, "new", &[true, false], false);
+        let check = CheckModelEval::new(store);
+
+        let result = check.execute("never-measured", "new", &provenance().prompt_hash).unwrap();
+
+        assert_eq!(result, ModelEval::Regressed { run_id: 2 });
     }
 
     #[test]

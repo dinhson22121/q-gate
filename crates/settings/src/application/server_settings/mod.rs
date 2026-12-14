@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 
 pub use effective::{EffectiveConfig, ResolveEffectiveConfig};
 pub use load::{DEFAULTS_ORIGIN, LoadEffectiveSettings};
-pub use ports::{EnvLookup, SeedConfigSource, ServerConfigStore, SettingsError, StoredSettings};
+pub use ports::{EnvLookup, ModelEvidence, SeedConfigSource, ServerConfigStore, SettingsError, StoredSettings};
 pub use secrets::{ClearSecret, SecretSource, SecretStatus, SetSecret};
 pub use use_cases::{
     Applied, GetSettings, HistoryEntry, LockedField, PAGE_CHANGED_BY, RollbackSettings, SettingsHistory, SettingsView,
@@ -32,6 +32,7 @@ pub struct SettingsDeps {
     env: EnvLookup,
     boot: RwLock<ServerConfig>,
     write_lock: Mutex<()>,
+    model_evidence: Option<Arc<dyn ModelEvidence>>,
 }
 
 impl SettingsDeps {
@@ -42,7 +43,27 @@ impl SettingsDeps {
         env: EnvLookup,
     ) -> Self {
         let boot = read_shared(&shared);
-        Self { store, credentials, shared, env, boot: RwLock::new(boot), write_lock: Mutex::new(()) }
+        Self {
+            store,
+            credentials,
+            shared,
+            env,
+            boot: RwLock::new(boot),
+            write_lock: Mutex::new(()),
+            model_evidence: None,
+        }
+    }
+
+    pub fn with_model_evidence(self, evidence: Arc<dyn ModelEvidence>) -> Self {
+        Self { model_evidence: Some(evidence), ..self }
+    }
+
+    pub(crate) fn unmeasured_models(&self, current: &ServerConfig, next: &ServerConfig) -> Vec<String> {
+        let (in_use, candidate) = (&current.llm.model, &next.llm.model);
+        if in_use == candidate {
+            return Vec::new();
+        }
+        self.model_evidence.iter().filter_map(|evidence| evidence.concern(in_use, candidate)).collect()
     }
 
     pub fn credential_store(&self) -> Arc<dyn CredentialStore> {
