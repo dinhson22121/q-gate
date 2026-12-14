@@ -14,6 +14,7 @@ use crate::application::RunRepository;
 use qgate_web::ApiToken;
 
 pub const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3690);
+pub const HEALTH_PATH: &str = "/healthz";
 pub const DEFAULT_ALLOWED_HOSTS: [&str; 2] = ["localhost", "127.0.0.1"];
 
 #[derive(Clone)]
@@ -45,12 +46,9 @@ pub fn router(state: DashboardState) -> Router {
 }
 
 pub fn router_with(state: DashboardState, extra: Router) -> Router {
-    router_guarded(state, extra, |app| app)
-}
-
-pub fn router_guarded(state: DashboardState, extra: Router, guard: impl FnOnce(Router) -> Router) -> Router {
-    let app = Router::new()
+    Router::new()
         .route("/", get(handlers::index))
+        .route(HEALTH_PATH, get(handlers::healthz))
         .route("/api/summary", get(handlers::summary))
         .route("/api/runs", get(handlers::list_runs))
         .route("/api/runs/{id}", get(handlers::get_run))
@@ -60,8 +58,7 @@ pub fn router_guarded(state: DashboardState, extra: Router, guard: impl FnOnce(R
         .with_state(state.clone())
         .merge(extra)
         .merge(qgate_web::ui::art_router())
-        .fallback(handlers::not_found);
-    guard(app)
+        .fallback(handlers::not_found)
         .layer(middleware::from_fn_with_state(state, security::check_host))
         .layer(middleware::map_response(security::security_headers))
 }
@@ -88,18 +85,8 @@ pub async fn serve_on_with(
     extra: Router,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    serve_router(listener, router_with(state, extra), shutdown).await
+    axum::serve(listener, router_with(state, extra)).with_graceful_shutdown(shutdown).await
 }
 
-pub async fn serve_router(
-    listener: TcpListener,
-    router: Router,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
-    axum::serve(listener, router).with_graceful_shutdown(shutdown).await
-}
-
-#[cfg(test)]
-mod access_tests;
 #[cfg(test)]
 mod tests;

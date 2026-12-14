@@ -1,8 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
 
-use qgate_access::domain::constant_time_eq;
-
 pub const TOKEN_HEADER: &str = "x-qgate-token";
 pub const TOKEN_PLACEHOLDER: &str = "__QGATE_TOKEN__";
 const TOKEN_BYTES: usize = 32;
@@ -35,6 +33,13 @@ impl fmt::Debug for ApiToken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("ApiToken(<redacted>)")
     }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -71,6 +76,8 @@ mod tests {
         let token = ApiToken::generate().unwrap();
         let html = token.inject(r#"<meta name="qgate-token" content="__QGATE_TOKEN__">"#);
         assert_eq!(html, format!(r#"<meta name="qgate-token" content="{}">"#, token.expose()));
-        assert!(constant_time_eq(b"abc", b"abc") && !constant_time_eq(b"abc", b"abd"));
+        assert!(
+            constant_time_eq(b"abc", b"abc") && !constant_time_eq(b"abc", b"abd") && !constant_time_eq(b"abc", b"ab")
+        );
     }
 }

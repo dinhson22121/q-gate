@@ -1,4 +1,5 @@
 mod local;
+mod network;
 #[cfg(unix)]
 mod remote;
 #[cfg(unix)]
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub use local::LocalBackend;
+pub use network::has_default_route;
 #[cfg(unix)]
 pub use remote::RemoteBackend;
 #[cfg(unix)]

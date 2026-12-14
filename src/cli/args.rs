@@ -34,6 +34,7 @@ pub enum Command {
         #[command(subcommand)]
         action: AuthAction,
     },
+    #[command(hide = true)]
     LoginUrl,
     Ticket {
         key: String,

@@ -7,8 +7,8 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use super::agents::{redteam_service, rulebook_service};
+use super::dashboard_url::{dashboard_url, exposure_warning};
 use super::eval::runner::{ContextProvenance, RegisteredRepoModels};
-use super::login::{dashboard_secret, login_url};
 use super::merge_watch::{MergeWatchDeps, merge_watcher};
 use super::pipeline::{AppContext, ReviewPipeline, ReviewRequest};
 use super::policy::policy_service;
@@ -17,7 +17,6 @@ use super::runtime::{
     ChangeDispatcher, LiveNotifier, LiveRepoSource, WatchRuntime, WebhookChangeNotifier, change_limits, watch_config,
 };
 use crate::cli::pipeline::HISTORY_DB_FILE;
-use qgate_access::api::{AccessState, protect};
 use qgate_changeover::api::{ChangeoverApiState, router as changeover_router};
 use qgate_changeover::application::ChangeoverService;
 use qgate_changeover::infrastructure::SqliteJobStore;
@@ -28,7 +27,7 @@ use qgate_eval::{EvalApiState, router as eval_router};
 use qgate_feedback::application::{CriterionVerifications, FeedbackService};
 use qgate_feedback::infrastructure::SqliteFeedbackStore;
 use qgate_feedback::{FeedbackApiState, router as feedback_router};
-use qgate_history::api::{DashboardState, router_guarded, serve_router};
+use qgate_history::api::{DashboardState, serve_on_with};
 use qgate_history::application::{RunRepository, Trigger};
 use qgate_policy::{PolicyApiState, router as policy_router};
 use qgate_redteam::api::{RedteamApiState, redteam_router};
@@ -67,8 +66,10 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     sweep_stale_snapshots(&context.work_dir());
     let server = context.server();
     let addr = server.dashboard.bind_addr()?;
-    let secret = dashboard_secret(&context)?;
-    let login_link = login_url(&context, &secret)?;
+    let dashboard_link = dashboard_url(&context)?;
+    if let Some(warning) = exposure_warning(&context, addr) {
+        eprintln!("qgate: {warning}");
+    }
     let listener = TcpListener::bind(addr).await.with_context(|| format!("cannot listen on {addr}"))?;
 
     let stop_tx = Arc::new(watch::channel(false).0);
@@ -156,10 +157,8 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     let allowlist = AllowlistPublisher::new(context.clone());
     let dashboard_stop = stop_tx.clone();
     let dashboard_shutdown = stopped(stop_rx.clone());
-    let access = AccessState::new(secret);
-    let app = router_guarded(state, settings_page, |routes| protect(routes, access));
     let dashboard = async move {
-        let result = serve_router(listener, app, dashboard_shutdown).await;
+        let result = serve_on_with(listener, state, settings_page, dashboard_shutdown).await;
         let _ = dashboard_stop.send(true);
         result
     };
@@ -175,7 +174,7 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         "qgate: dashboard on http://{addr} · settings on http://{addr}/settings · watching {}",
         watched_description(&server.repos)
     );
-    println!("Dashboard: {login_link}");
+    println!("Dashboard: {dashboard_link}");
     let (dashboard_result, report, (), (), ()) = tokio::join!(
         dashboard,
         watcher.run(stopped(stop_rx.clone())),

@@ -2,15 +2,20 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 
 use super::args::RunnerArgs;
 use super::serve::wait_for_termination;
 use super::{EXIT_ERROR, EXIT_OK};
 use qgate_sandbox::application::RunConfined;
-use qgate_sandbox::infrastructure::{ENV_WORK_DIR, LocalBackend, RemoteBackend, RunnerServer, bind_socket};
+use qgate_sandbox::infrastructure::{
+    ENV_WORK_DIR, LocalBackend, RemoteBackend, RunnerServer, bind_socket, has_default_route,
+};
 
 const DEFAULT_WORK_ROOT: &str = "/work";
+const OPEN_NETWORK: &str = "refusing to start: this container has a route to other networks, so untrusted code could \
+     reach the dashboard, which has no login. Attach qgate-runner only to an internal Docker network, as in \
+     docker/compose.qgate.yml, or set QGATE_RUNNER_NETWORK=none";
 
 pub async fn runner(args: &RunnerArgs) -> Result<ExitCode> {
     if args.check {
@@ -25,6 +30,7 @@ pub async fn runner(args: &RunnerArgs) -> Result<ExitCode> {
     let root = work_root(args.work_root.as_deref(), |name| std::env::var(name).ok());
     let use_case = RunConfined::new(Arc::new(LocalBackend), &root)
         .with_context(|| format!("work root {} does not exist", root.display()))?;
+    ensure!(!has_default_route(), OPEN_NETWORK);
     let listener = bind_socket(&args.socket)?;
     eprintln!(
         "qgate runner: listening on {} (work root {}, {} jobs at a time)",

@@ -1541,7 +1541,6 @@ dependencies = [
  "futures",
  "libc",
  "owo-colors",
- "qgate-access",
  "qgate-cache",
  "qgate-changeover",
  "qgate-conventions",
@@ -1568,19 +1567,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "qgate-access"
-version = "0.1.0"
-dependencies = [
- "axum",
- "getrandom 0.4.3",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "tempfile",
- "thiserror",
 ]
 
 [[package]]
@@ -1746,7 +1732,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
- "qgate-access",
  "qgate-review",
  "qgate-web",
  "reqwest",
@@ -1978,7 +1963,6 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "getrandom 0.4.3",
- "qgate-access",
  "tokio",
 ]
 
