@@ -795,7 +795,7 @@ mod tests {
         use_case.execute(None, &NoProgress).await.unwrap();
 
         let callers = vec!["api.go".to_string(), "job.go".to_string()];
-        assert_eq!(*use_case.reviewer.callers_seen.lock().unwrap(), [callers.clone()]);
+        assert_eq!(*use_case.reviewer.callers_seen.lock().unwrap(), std::slice::from_ref(&callers));
         assert_eq!(*auditor.0.lock().unwrap(), [("Prefer explicit errors.".to_string(), callers)]);
     }
 
