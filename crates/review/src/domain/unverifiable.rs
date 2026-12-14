@@ -17,10 +17,11 @@ pub enum UnverifiableReason {
     TestUnrepairable,
     TestEvidenceMissing,
     ReviewFailed,
+    NeedsConfirmation,
 }
 
 impl UnverifiableReason {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::AmbiguousRequirement,
         Self::NeedsContext,
         Self::NoEvidence,
@@ -31,6 +32,7 @@ impl UnverifiableReason {
         Self::TestUnrepairable,
         Self::TestEvidenceMissing,
         Self::ReviewFailed,
+        Self::NeedsConfirmation,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -45,6 +47,7 @@ impl UnverifiableReason {
             Self::TestUnrepairable => "test_unrepairable",
             Self::TestEvidenceMissing => "test_evidence_missing",
             Self::ReviewFailed => "review_failed",
+            Self::NeedsConfirmation => "needs_confirmation",
         }
     }
 
@@ -66,6 +69,9 @@ impl UnverifiableReason {
             Self::TestUnrepairable => "Make the code under test easier to exercise, or verify the scenario manually",
             Self::TestEvidenceMissing => "Re-run the review to regenerate the failing test with complete evidence",
             Self::ReviewFailed => "Re-run the review for this file",
+            Self::NeedsConfirmation => {
+                "Read the generated tests. If they check the right behaviour, choose \"Verified manually\" on the dashboard"
+            }
         }
     }
 }
