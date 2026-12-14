@@ -39,6 +39,8 @@ pub enum FieldAccess {
 
 const SETTABLE_FIELDS: &[(&str, Option<Sensitivity>)] = &[
     ("llm.audit_findings", None),
+    ("llm.audit_model", None),
+    ("llm.audit_effort", None),
     ("llm.model", None),
     ("llm.effort", None),
     ("llm.concurrency", None),

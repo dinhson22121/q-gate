@@ -493,6 +493,37 @@ fn settings_html_renders_admin_only_fields_read_only() {
     }
 }
 
+#[tokio::test]
+async fn auditor_settings_are_saved_cleared_and_validated_over_http() {
+    let html = include_str!("assets/settings.html");
+    assert!(html.contains("f(\"llm.audit_model\"") && html.contains("f(\"llm.audit_effort\""));
+
+    let server = TestServer::start(&[]).await;
+    let mut config = server.settings().await["config"].clone();
+    assert_eq!((&config["llm"]["audit_model"], &config["llm"]["audit_effort"]), (&json!(""), &json!("")));
+    config["llm"]["audit_model"] = json!("claude-fable-5-2");
+    config["llm"]["audit_effort"] = json!("max");
+    let (status, text) = server.put_config(json!({ "config": config })).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let saved = server.store.load_raw().unwrap().unwrap();
+    let llm = saved.review_config().llm;
+    let (model, effort) = llm.auditor();
+    assert_eq!((model, effort.as_str()), ("claude-fable-5-2", "max"));
+
+    let mut config = server.settings().await["config"].clone();
+    config["llm"]["audit_model"] = json!("");
+    config["llm"]["audit_effort"] = json!("");
+    let (status, text) = server.put_config(json!({ "config": config })).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let llm = server.store.load_raw().unwrap().unwrap().review_config().llm;
+    assert_eq!(llm.auditor(), (llm.model.as_str(), llm.effort));
+
+    let mut config = server.settings().await["config"].clone();
+    config["llm"]["audit_model"] = json!("opus");
+    let (status, text) = server.put_config(json!({ "config": config })).await;
+    assert!(status.is_client_error() && text.contains("llm.audit_model"), "{text}");
+}
+
 #[test]
 fn settings_html_has_the_quality_and_regression_toggles() {
     let html = include_str!("assets/settings.html");

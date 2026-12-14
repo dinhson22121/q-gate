@@ -4,7 +4,9 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::agents::{AgentsConfig, FigmaConfig};
-use super::config::{CheckConfig, Config, Effort, GateConfig, LlmConfig, ReportConfig, ReviewConfig, WatchConfig};
+use super::config::{
+    CheckConfig, Config, Effort, GateConfig, LlmConfig, ReportConfig, ReviewConfig, WatchConfig, inherited_effort,
+};
 use super::jira::{JiraConfig, JiraOverride};
 use super::legacy::LegacyField;
 use super::output::OutputConfig;
@@ -252,6 +254,9 @@ pub struct ServerLlmConfig {
     pub effort: Effort,
     pub concurrency: usize,
     pub audit_findings: bool,
+    pub audit_model: String,
+    #[serde(with = "inherited_effort")]
+    pub audit_effort: Option<Effort>,
     #[serde(default, skip_serializing, rename = "base_url")]
     legacy_base_url: LegacyField,
 }
@@ -266,6 +271,8 @@ impl Default for ServerLlmConfig {
             effort: review.effort,
             concurrency: review.concurrency,
             audit_findings: review.audit_findings,
+            audit_model: review.audit_model,
+            audit_effort: review.audit_effort,
             legacy_base_url: LegacyField,
         }
     }
@@ -344,6 +351,8 @@ impl ServerConfig {
         llm.effort = self.llm.effort;
         llm.concurrency = self.llm.concurrency;
         llm.audit_findings = self.llm.audit_findings;
+        llm.audit_model.clone_from(&self.llm.audit_model);
+        llm.audit_effort = self.llm.audit_effort;
         Config {
             llm,
             gate: self.gate.clone(),
@@ -538,6 +547,17 @@ mod tests {
         assert!(written["llm"].get("base_url").is_none());
         let json: ServerConfig = serde_json::from_str(r#"{"llm":{"base_url":"http://127.0.0.1:4000"}}"#).unwrap();
         assert_eq!(json.llm.claude_bin, "claude");
+    }
+
+    #[test]
+    fn the_auditor_settings_reach_the_review_and_are_validated() {
+        let mut config: ServerConfig =
+            toml::from_str("[llm]\naudit_model = \"claude-fable-5-2\"\naudit_effort = \"max\"\n").unwrap();
+        assert!(config.validate().is_ok());
+        assert_eq!(config.review_config().llm.auditor(), ("claude-fable-5-2", Effort::Max));
+        assert_eq!(config.review_config().llm.model, ServerConfig::default().llm.model);
+        config.llm.audit_model = "opus".into();
+        assert_eq!(config.validate().unwrap_err().field, "llm.audit_model");
     }
 
     #[test]
