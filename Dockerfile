@@ -13,22 +13,30 @@
 ############################
 # Builder
 ############################
+FROM rust:1-slim-bookworm AS manifests
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+RUN find crates -type f ! -name Cargo.toml -delete && find crates -type d -empty -delete
+
 FROM rust:1-slim-bookworm AS builder
 WORKDIR /src
 
-# Dependency layer: compiled against a stub crate, so it is rebuilt only when Cargo.toml/Cargo.lock change.
+# Dependency layer: compiled against stub crates, so it is rebuilt only when a Cargo.toml or Cargo.lock changes.
 # (Plain layer caching instead of BuildKit cache mounts: works with the classic builder too.)
-COPY Cargo.toml Cargo.lock ./
+COPY --from=manifests /src ./
 RUN mkdir -p src \
     && echo 'fn main() {}' > src/main.rs \
     && touch src/lib.rs \
+    && for crate in crates/*; do mkdir -p "$crate/src" && touch "$crate/src/lib.rs"; done \
     && cargo build --release --locked \
-    && rm -rf src target/release/.fingerprint/qgate-* target/release/deps/qgate-* target/release/deps/libqgate-*
+    && rm -rf src target/release/.fingerprint/qgate-* target/release/deps/qgate-* target/release/deps/libqgate*
 
 COPY src ./src
-# Copied sources keep their (older) host mtimes, so force cargo to rebuild the crate instead of
+COPY crates ./crates
+# Copied sources keep their (older) host mtimes, so force cargo to rebuild the crates instead of
 # reusing the stub binary, then fail the build if the result is not the real qgate.
-RUN touch src/main.rs src/lib.rs \
+RUN find src crates -name '*.rs' -exec touch {} + \
     && rm -f target/release/qgate \
     && cargo build --release --locked --bin qgate \
     && target/release/qgate --version | grep -q '^qgate ' \

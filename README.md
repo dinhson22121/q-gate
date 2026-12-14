@@ -674,11 +674,11 @@ best-effort estimate ("estimated ~N input tokens for this review") in `docker co
 
 ## Development
 
-Build and test the crate (Rust, edition 2024):
+Build and test the workspace (Rust, edition 2024):
 
 ```sh
 cargo build
-cargo test
+cargo test --workspace
 cargo run -- serve        # watcher + dashboard on 127.0.0.1:3690 (prints the login link)
 cargo run -- login-url    # print the dashboard login link again
 cargo run -- doctor       # health check
@@ -692,6 +692,7 @@ docker compose up -d --build                        # rebuild and restart
 docker compose run --rm qgate qgate-toolchains status
 ```
 
-Layout: `src/<context>/{domain,application,infrastructure,api}` (bounded contexts: `watch`, `review`, `tickets`, `handoff`,
-`history`, `settings`, `cli`); container files in `Dockerfile`, `docker-compose.yml`, `docker/` (service
+Layout: a Cargo workspace with one crate per bounded context, `crates/<context>/src/{domain,application,infrastructure,api}`
+(`watch`, `review`, `tickets`, `history`, `settings`, ...). The `qgate` crate in `src/` wires them together (`cli`) and
+holds the adapters that connect two contexts (`adapters`). `cargo test -p qgate-<context>` tests one context. Container files in `Dockerfile`, `docker-compose.yml`, `docker/` (service
 definition, entrypoint, toolchain installers) and `config/qgate.toml.example` (first-start seed of the settings).

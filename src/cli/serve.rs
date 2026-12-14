@@ -16,44 +16,45 @@ use super::proxy::AllowlistPublisher;
 use super::runtime::{
     ChangeDispatcher, LiveNotifier, LiveRepoSource, WatchRuntime, WebhookChangeNotifier, change_limits, watch_config,
 };
-use crate::access::api::{AccessState, protect};
-use crate::changeover::api::{ChangeoverApiState, router as changeover_router};
-use crate::changeover::application::ChangeoverService;
-use crate::changeover::infrastructure::SqliteJobStore;
 use crate::cli::pipeline::HISTORY_DB_FILE;
-use crate::conventions::{RulebookApiState, router as rulebook_router};
-use crate::egress::{EgressApiState, router as egress_router};
-use crate::eval::infrastructure::SqliteEvalStore;
-use crate::eval::{EvalApiState, router as eval_router};
-use crate::feedback::application::{CriterionVerifications, FeedbackService};
-use crate::feedback::infrastructure::SqliteFeedbackStore;
-use crate::feedback::{FeedbackApiState, router as feedback_router};
-use crate::history::api::{DashboardState, router_guarded, serve_router};
-use crate::history::application::{RunRepository, Trigger};
-use crate::policy::{PolicyApiState, router as policy_router};
-use crate::redteam::api::{RedteamApiState, redteam_router};
-use crate::review::application::NoProgress;
-use crate::review::infrastructure::local_git::DiffTarget;
-use crate::review::infrastructure::snapshot::sweep_stale_snapshots;
-use crate::settings::api::{SettingsApiState, router as settings_router};
-use crate::settings::application::transfer::KeyRing;
-use crate::settings::domain::ReposConfig;
-use crate::settings::infrastructure::SqliteKeyRing;
-use crate::tickets::infrastructure::JiraOauthClient;
-use crate::watch::api::{ReposApiState, router as repos_router};
-use crate::watch::application::pick_ticket::{
+use qgate_access::api::{AccessState, protect};
+use qgate_changeover::api::{ChangeoverApiState, router as changeover_router};
+use qgate_changeover::application::ChangeoverService;
+use qgate_changeover::infrastructure::SqliteJobStore;
+use qgate_conventions::{RulebookApiState, router as rulebook_router};
+use qgate_egress::{EgressApiState, router as egress_router};
+use qgate_eval::infrastructure::SqliteEvalStore;
+use qgate_eval::{EvalApiState, router as eval_router};
+use qgate_feedback::application::{CriterionVerifications, FeedbackService};
+use qgate_feedback::infrastructure::SqliteFeedbackStore;
+use qgate_feedback::{FeedbackApiState, router as feedback_router};
+use qgate_history::api::{DashboardState, router_guarded, serve_router};
+use qgate_history::application::{RunRepository, Trigger};
+use qgate_policy::{PolicyApiState, router as policy_router};
+use qgate_redteam::api::{RedteamApiState, redteam_router};
+use qgate_review::application::NoProgress;
+use qgate_review::infrastructure::local_git::DiffTarget;
+use qgate_review::infrastructure::snapshot::sweep_stale_snapshots;
+use qgate_settings::api::{SettingsApiState, router as settings_router};
+use qgate_settings::application::transfer::KeyRing;
+use qgate_settings::domain::ReposConfig;
+use qgate_settings::infrastructure::SqliteKeyRing;
+use qgate_tickets::api::{JiraOauthApiState, router as jira_oauth_router};
+use qgate_tickets::infrastructure::JiraOauthClient;
+use qgate_watch::api::{ReposApiState, router as repos_router};
+use qgate_watch::application::pick_ticket::{
     ListMainTickets, MainTicketList, ManualScanner, PickError, ResolveTicketScan, TicketScan,
 };
-use crate::watch::application::ports::{CommitEvent, CommitReviewer, CommitVerdict, WatchError};
-use crate::watch::application::watch_commits::WatchCommits;
-use crate::watch::infrastructure::composite_registry::CompositeRegistry;
-use crate::watch::infrastructure::fs_browser::repos_root_from_env;
-use crate::watch::infrastructure::git_inspector::GitRepoInspector;
-use crate::watch::infrastructure::instance_guard::InstanceGuard;
-use crate::watch::infrastructure::main_history::GitMainHistory;
-use crate::watch::infrastructure::scan_registry::ScanRepoRegistry;
-use crate::watch::infrastructure::toml_registry::TomlRepoRegistry;
-use crate::web::ApiToken;
+use qgate_watch::application::ports::{CommitEvent, CommitReviewer, CommitVerdict, WatchError};
+use qgate_watch::application::watch_commits::WatchCommits;
+use qgate_watch::infrastructure::composite_registry::CompositeRegistry;
+use qgate_watch::infrastructure::fs_browser::repos_root_from_env;
+use qgate_watch::infrastructure::git_inspector::GitRepoInspector;
+use qgate_watch::infrastructure::instance_guard::InstanceGuard;
+use qgate_watch::infrastructure::main_history::GitMainHistory;
+use qgate_watch::infrastructure::scan_registry::ScanRepoRegistry;
+use qgate_watch::infrastructure::toml_registry::TomlRepoRegistry;
+use qgate_web::ApiToken;
 
 const LOCK_FILE: &str = "watch.lock";
 pub const REPOS_FILE: &str = "repos.toml";
@@ -117,34 +118,41 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         },
     ));
     changes.recover()?;
-    let settings_page = settings_router(SettingsApiState::new(
-        settings_deps,
-        hosts.clone(),
-        token.clone(),
+    let jira_oauth = JiraOauthApiState::new(
         Arc::new(JiraOauthClient::atlassian()),
-        keys,
-        changes.clone(),
-    ))
-    .merge(changeover_router(ChangeoverApiState::new(changes.clone(), hosts.clone(), token.clone())))
-    .merge(rulebook_router(RulebookApiState::new(rulebooks, hosts.clone(), token.clone())))
-    .merge(repos_router(
-        ReposApiState::new(
-            TomlRepoRegistry::new(context.paths.config_dir.join(REPOS_FILE)),
-            repos_root_from_env(),
-            hosts.clone(),
-            token.clone(),
-        )
-        .with_scanner(scanner),
-    ))
-    .merge(redteam_router(RedteamApiState::new(redteam, hosts.clone(), token.clone())))
-    .merge(feedback_router(FeedbackApiState::new(feedback, criteria, history.clone(), hosts.clone(), token.clone())))
-    .merge(eval_router(EvalApiState::new(
-        eval_store,
-        Arc::new(ContextProvenance::new(context.clone())),
-        Arc::new(RegisteredRepoModels::new(Arc::new(repo_source(&context)), context.clone())),
-    )))
-    .merge(egress_router(EgressApiState::new(context.blocked_hosts())))
-    .merge(policy_router(PolicyApiState::new(policy, hosts, token)));
+        settings_deps.credential_store(),
+        &hosts,
+        token.clone(),
+    );
+    let settings_page =
+        settings_router(SettingsApiState::new(settings_deps, hosts.clone(), token.clone(), keys, changes.clone()))
+            .merge(jira_oauth_router(jira_oauth))
+            .merge(changeover_router(ChangeoverApiState::new(changes.clone(), hosts.clone(), token.clone())))
+            .merge(rulebook_router(RulebookApiState::new(rulebooks, hosts.clone(), token.clone())))
+            .merge(repos_router(
+                ReposApiState::new(
+                    TomlRepoRegistry::new(context.paths.config_dir.join(REPOS_FILE)),
+                    repos_root_from_env(),
+                    hosts.clone(),
+                    token.clone(),
+                )
+                .with_scanner(scanner),
+            ))
+            .merge(redteam_router(RedteamApiState::new(redteam, hosts.clone(), token.clone())))
+            .merge(feedback_router(FeedbackApiState::new(
+                feedback,
+                criteria,
+                history.clone(),
+                hosts.clone(),
+                token.clone(),
+            )))
+            .merge(eval_router(EvalApiState::new(
+                eval_store,
+                Arc::new(ContextProvenance::new(context.clone())),
+                Arc::new(RegisteredRepoModels::new(Arc::new(repo_source(&context)), context.clone())),
+            )))
+            .merge(egress_router(EgressApiState::new(context.blocked_hosts())))
+            .merge(policy_router(PolicyApiState::new(policy, hosts, token)));
     let allowlist = AllowlistPublisher::new(context.clone());
     let dashboard_stop = stop_tx.clone();
     let dashboard_shutdown = stopped(stop_rx.clone());
@@ -327,12 +335,12 @@ fn review_target(event: &CommitEvent) -> DiffTarget {
     }
 }
 
-fn summarize(report: &crate::review::application::ReviewReport, note: Option<&str>) -> String {
+fn summarize(report: &qgate_review::application::ReviewReport, note: Option<&str>) -> String {
     let prefix = note.map(|n| format!("{n}; ")).unwrap_or_default();
     format!("{prefix}{}", summarize_report(report))
 }
 
-fn summarize_report(report: &crate::review::application::ReviewReport) -> String {
+fn summarize_report(report: &qgate_review::application::ReviewReport) -> String {
     let criteria = report
         .requirements
         .as_ref()
@@ -383,7 +391,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::watch::application::ports::{RepoRegistry, RepoSource};
+    use qgate_watch::application::ports::{RepoRegistry, RepoSource};
 
     #[tokio::test]
     async fn stopped_resolves_after_signal() {
@@ -395,7 +403,7 @@ mod tests {
 
     #[test]
     fn review_target_covers_the_whole_pushed_branch() {
-        use crate::watch::application::ports::WatchedRepo;
+        use qgate_watch::application::ports::WatchedRepo;
         let mut event = CommitEvent {
             repo: WatchedRepo::from_path(PathBuf::from("/repos/a")),
             sha: "c4".into(),
@@ -430,7 +438,7 @@ mod tests {
 
     #[test]
     fn summarize_prefixes_a_note_when_present() {
-        let report = crate::review::application::ReviewReport::default();
+        let report = qgate_review::application::ReviewReport::default();
         assert!(summarize(&report, Some("no merge-base; reviewing whole branch")).starts_with("no merge-base;"));
         assert!(!summarize(&report, None).starts_with(';'));
     }

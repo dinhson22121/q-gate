@@ -11,8 +11,8 @@ use super::args::ProxyArgs;
 use super::pipeline::AppContext;
 use super::serve::wait_for_termination;
 use super::{EXIT_ERROR, EXIT_OK};
-use crate::egress::application::PublishAllowlist;
-use crate::egress::infrastructure::{ExchangeDir, ProxyServer, SystemResolver};
+use qgate_egress::application::PublishAllowlist;
+use qgate_egress::infrastructure::{ExchangeDir, ProxyServer, SystemResolver};
 
 const PUBLISH_INTERVAL: Duration = Duration::from_secs(2);
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);

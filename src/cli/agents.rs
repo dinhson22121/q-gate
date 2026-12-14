@@ -7,32 +7,32 @@ use anyhow::{Context, Result};
 use futures::future::BoxFuture;
 
 use super::pipeline::{AppContext, HISTORY_DB_FILE};
-use crate::conventions::application::{
+use qgate_conventions::application::{
     CheckRequest, ConventionsError, DraftRequest, RuleDraft, RuleModel, RulebookReviewer, RulebookService,
     ViolationDraft,
 };
-use crate::conventions::infrastructure::{ClaudeRuleModel, FsRepoReader, SqliteRulebookStore};
-use crate::design::application::DesignCheckKind;
-use crate::design::infrastructure::{
+use qgate_conventions::infrastructure::{ClaudeRuleModel, FsRepoReader, SqliteRulebookStore};
+use qgate_design::application::DesignCheckKind;
+use qgate_design::infrastructure::{
     FigmaDesignReviewer, FigmaRestConfig, FigmaRestSource, FigmaToken, SqliteDesignCache,
 };
-use crate::llm::{CliConfig, MeteredModel, StructuredModel, UsageMeter};
-use crate::redteam::application::{RedteamService, RunPentest, TargetPolicy};
-use crate::redteam::domain::ScanBudget;
-use crate::redteam::infrastructure::{AllowlistTargetPolicy, ClaudeAttackModel, ReqwestProbe, SqliteScanStore};
-use crate::review::application::{AgentSuite, Category, DesignMismatchKind, GatePolicy};
-use crate::sandbox::application::ExecBackend;
-use crate::settings::application::{
+use qgate_llm::{CliConfig, MeteredModel, StructuredModel, UsageMeter};
+use qgate_redteam::application::{RedteamService, RunPentest, TargetPolicy};
+use qgate_redteam::domain::ScanBudget;
+use qgate_redteam::infrastructure::{AllowlistTargetPolicy, ClaudeAttackModel, ReqwestProbe, SqliteScanStore};
+use qgate_review::application::{AgentSuite, Category, DesignMismatchKind, GatePolicy};
+use qgate_sandbox::application::ExecBackend;
+use qgate_settings::application::{
     AgentEffort, CredentialName, CredentialStore, DesignCheck, FailAction, FigmaProvider, ServerConfig,
     TestLanguage as SettingsLanguage,
 };
-use crate::settings::infrastructure::resolve_credential;
-use crate::testing::application::metered_loop::MeteredToolLoop;
-use crate::testing::application::ports::ScenarioSnapshots;
-use crate::testing::infrastructure::CliToolLoop;
-use crate::testing::{ClaudeTestAgent, TestAgentSettings, TestLanguage};
-use crate::tickets::application::InferCriteria;
-use crate::tickets::infrastructure::{ClaudeCriteriaInferrer, ClaudeTicketAnalyst, SqliteTicketCache};
+use qgate_settings::infrastructure::resolve_credential;
+use qgate_testing::application::metered_loop::MeteredToolLoop;
+use qgate_testing::application::ports::ScenarioSnapshots;
+use qgate_testing::infrastructure::CliToolLoop;
+use qgate_testing::{ClaudeTestAgent, TestAgentSettings, TestLanguage};
+use qgate_tickets::application::InferCriteria;
+use qgate_tickets::infrastructure::{ClaudeCriteriaInferrer, ClaudeTicketAnalyst, SqliteTicketCache};
 
 const TEST_AGENT_MAX_TURNS: u32 = 30;
 const TEST_AGENT_MODEL_TIME: Duration = Duration::from_secs(600);
@@ -261,10 +261,10 @@ fn mismatch_kind(check: DesignCheck) -> Option<DesignMismatchKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::llm::FakeModel;
-    use crate::review::infrastructure::snapshot::GitScenarioSnapshots;
-    use crate::sandbox::infrastructure::LocalBackend;
-    use crate::settings::infrastructure::FileStore;
+    use crate::adapters::GitScenarioSnapshots;
+    use qgate_llm::FakeModel;
+    use qgate_sandbox::infrastructure::LocalBackend;
+    use qgate_settings::infrastructure::FileStore;
 
     fn build(server: &ServerConfig, dir: &Path, store: &FileStore) -> Option<Agents> {
         let snapshots = Arc::new(GitScenarioSnapshots::new(dir.join("work")));

@@ -11,20 +11,20 @@ use anyhow::{Context, Result};
 
 use super::args::{CaseAction, CasesArgs, DEFAULT_CASES_DIR, EvalAction, EvalArgs, EvalRunArgs, IMAGE_CASES_DIR};
 use super::pipeline::{AppContext, HISTORY_DB_FILE};
-use crate::eval::application::{
+use qgate_eval::application::{
     AddLocalCase, AddOutcome, CompareToBaseline, EvalOptions, EvalProgress, FileImportSink, ImportRun, ImportSink,
     ImportedCase, ListEvalRuns, LocalCaseFilter, LocalCaseSource, LocalImportSink, ManageLocalCases, RunEval,
     StoredCase,
 };
-use crate::eval::domain::scoring::CaseScore;
-use crate::eval::infrastructure::{
+use qgate_eval::domain::scoring::CaseScore;
+use qgate_eval::infrastructure::{
     FsCaseRepository, GitChangeExporter, GitCommitWorkspace, GitWorkspace, HistoryRunSource, SqliteEvalStore,
 };
-use crate::feedback::application::{CriterionVerifications, FeedbackService};
-use crate::feedback::infrastructure::SqliteFeedbackStore;
-use crate::review::application::ReviewPreflight;
-use crate::review::infrastructure::claude_preflight::ClaudePreflight;
-use crate::settings::application::Config;
+use qgate_feedback::application::{CriterionVerifications, FeedbackService};
+use qgate_feedback::infrastructure::SqliteFeedbackStore;
+use qgate_review::application::ReviewPreflight;
+use qgate_review::infrastructure::claude_preflight::ClaudePreflight;
+use qgate_settings::application::Config;
 use render::{render_list, render_local_cases, render_run};
 use runner::CliReviewRunner;
 

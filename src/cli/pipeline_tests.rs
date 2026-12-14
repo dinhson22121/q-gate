@@ -7,10 +7,10 @@ use serde_json::Value;
 use serde_json::json;
 
 use super::*;
-use crate::history::application::GetRun;
-use crate::llm::{LlmError, Structured, Usage};
-use crate::review::application::{NoProgress, ToolOutcome};
-use crate::settings::infrastructure::FileStore;
+use qgate_history::application::GetRun;
+use qgate_llm::{LlmError, Structured, Usage};
+use qgate_review::application::{NoProgress, ToolOutcome};
+use qgate_settings::infrastructure::FileStore;
 
 const VULNERABLE_LINE: &str = "\tdb.Query(\"SELECT * FROM users WHERE id=\" + id)";
 
@@ -91,8 +91,8 @@ fn findings() -> Value {
     ]})
 }
 
-fn agents_disabled() -> crate::settings::application::AgentsConfig {
-    let mut agents = crate::settings::application::AgentsConfig::default();
+fn agents_disabled() -> qgate_settings::application::AgentsConfig {
+    let mut agents = qgate_settings::application::AgentsConfig::default();
     agents.enabled = false;
     agents
 }
@@ -104,7 +104,7 @@ fn context(dir: &Path) -> AppContext {
         AppPaths::with_dirs(dir.join("config"), dir.join("data")),
         Arc::new(std::sync::RwLock::new(server)),
         Arc::new(store),
-        Arc::new(crate::settings::infrastructure::SqliteServerConfigStore::open(dir.join("data/qgate.db")).unwrap()),
+        Arc::new(qgate_settings::infrastructure::SqliteServerConfigStore::open(dir.join("data/qgate.db")).unwrap()),
         Arc::new(|_: &str| None),
     );
     context.model_override = Some(Arc::new(ScriptedModel));
@@ -169,8 +169,8 @@ async fn commit_review_runs_checks_verifies_findings_and_records_history() {
     assert!(!rules.contains("Never delete paths"), "rules of rejected findings are not learned");
 }
 
-fn check_named(name: &str) -> crate::settings::application::CheckConfig {
-    crate::settings::application::CheckConfig {
+fn check_named(name: &str) -> qgate_settings::application::CheckConfig {
+    qgate_settings::application::CheckConfig {
         name: name.into(),
         command: vec!["git".into(), "--version".into()],
         required: true,
@@ -204,7 +204,7 @@ async fn review_error_is_recorded_and_returned() {
     };
     let error = pipeline.run(&request, &NoProgress).await.err().expect("invalid ignore pattern fails");
     assert!(format!("{error:#}").contains("a["));
-    let runs = history.list(&crate::history::application::RunFilter { limit: 10, ..Default::default() }).unwrap();
+    let runs = history.list(&qgate_history::application::RunFilter { limit: 10, ..Default::default() }).unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status, RunStatus::Error);
 }
@@ -222,7 +222,7 @@ async fn a_repository_qgate_toml_is_ignored_and_the_report_records_the_settings_
     {
         let mut server = context.server.write().unwrap();
         server.output.dir = work.path().join("reviews").display().to_string();
-        server.gate.fail_on = crate::review::application::Severity::Major;
+        server.gate.fail_on = qgate_review::application::Severity::Major;
     }
     let context = Arc::new(context);
     context.settings_store.save_raw(&context.server(), "test").unwrap();
@@ -239,7 +239,7 @@ async fn a_repository_qgate_toml_is_ignored_and_the_report_records_the_settings_
 
     let stamp = outcome.report.settings.expect("the report records the settings it ran with");
     assert_eq!(stamp.version, 1);
-    assert_eq!(stamp.gate.fail_on, crate::review::application::Severity::Major);
+    assert_eq!(stamp.gate.fail_on, qgate_review::application::Severity::Major);
     assert!(!repo.path().join(".qgate").exists(), "nothing is written into the reviewed repository");
 }
 
@@ -252,7 +252,7 @@ async fn a_review_snapshots_the_settings_once_so_later_saves_do_not_change_a_run
     context.server.write().unwrap().output.dir = work.path().join("reviews").display().to_string();
     let context = Arc::new(context);
     let effective = context.effective().unwrap();
-    context.server.write().unwrap().gate.fail_on = crate::review::application::Severity::Info;
+    context.server.write().unwrap().gate.fail_on = qgate_review::application::Severity::Info;
     let request = ReviewRequest {
         repo_root: repo.path().to_path_buf(),
         target: DiffTarget::Commit(head),
@@ -384,7 +384,7 @@ async fn a_rate_limited_preflight_aborts_the_review_before_any_agent_and_records
 
     assert!(format!("{error:#}").contains("waiting for session reset (resets 4:30pm)"), "{error:#}");
     assert_eq!(limited.calls.load(std::sync::atomic::Ordering::SeqCst), 0, "no agent ran");
-    let runs = history.list(&crate::history::application::RunFilter { limit: 10, ..Default::default() }).unwrap();
+    let runs = history.list(&qgate_history::application::RunFilter { limit: 10, ..Default::default() }).unwrap();
     assert_eq!((runs.len(), runs[0].status), (1, RunStatus::Error), "recorded as an error, never as a pass");
     assert!(runs[0].error.as_deref().unwrap().contains("not running"));
 }

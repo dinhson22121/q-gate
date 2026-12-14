@@ -6,15 +6,15 @@ use serde_json::Value;
 
 use super::agents::{apply_agent_policy, effort_name};
 use super::pipeline::{AppContext, HISTORY_DB_FILE};
-use crate::conventions::application::RulebookService;
-use crate::history::application::RunRepository;
-use crate::policy::application::{GatePolicySource, PolicyDeps, PolicyError, PolicyModel, PolicyPrompt, PolicyService};
-use crate::policy::domain::ProposalDraft;
-use crate::policy::infrastructure::{
+use qgate_conventions::application::RulebookService;
+use qgate_history::application::RunRepository;
+use qgate_policy::application::{GatePolicySource, PolicyDeps, PolicyError, PolicyModel, PolicyPrompt, PolicyService};
+use qgate_policy::domain::ProposalDraft;
+use qgate_policy::infrastructure::{
     ClaudePolicyModel, HistoryUseCases, RulebookUseCases, SettingsUseCases, SqliteProposalStore,
 };
-use crate::review::application::GatePolicy;
-use crate::settings::application::{ServerConfig, SettingsDeps};
+use qgate_review::application::GatePolicy;
+use qgate_settings::application::{ServerConfig, SettingsDeps};
 
 pub fn policy_service(
     context: Arc<AppContext>,
@@ -74,12 +74,12 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::history::infrastructure::SqliteRunRepository;
-    use crate::llm::{FakeModel, StructuredModel};
-    use crate::policy::domain::{ApprovalRequest, ProposalStatus};
-    use crate::review::application::Severity;
-    use crate::settings::application::EnvLookup;
-    use crate::settings::infrastructure::{AppPaths, FileStore, SqliteServerConfigStore};
+    use qgate_history::infrastructure::SqliteRunRepository;
+    use qgate_llm::{FakeModel, StructuredModel};
+    use qgate_policy::domain::{ApprovalRequest, ProposalStatus};
+    use qgate_review::application::Severity;
+    use qgate_settings::application::EnvLookup;
+    use qgate_settings::infrastructure::{AppPaths, FileStore, SqliteServerConfigStore};
 
     fn context(dir: &Path, model: Option<Arc<dyn StructuredModel>>, env: EnvLookup) -> Arc<AppContext> {
         let store = FileStore::new(dir.join("config/credentials.toml"));
@@ -118,7 +118,7 @@ mod tests {
         let request = ApprovalRequest { settings: vec![0], ..ApprovalRequest::default() };
         let applied = service.approve(view.proposal.id, request).await.unwrap();
         assert_eq!(applied.proposal.status, ProposalStatus::Applied);
-        assert_eq!(context.server().agents.tests.on_fail, crate::settings::application::FailAction::Block);
+        assert_eq!(context.server().agents.tests.on_fail, qgate_settings::application::FailAction::Block);
         let rows = context.settings_store.recent(1).unwrap();
         assert_eq!(rows[0].changed_by, format!("policy-assistant:p{}", view.proposal.id));
     }

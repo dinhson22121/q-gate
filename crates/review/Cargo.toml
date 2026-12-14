@@ -1,0 +1,29 @@
+[package]
+name = "qgate-review"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+qgate-cache.workspace = true
+qgate-callgraph.workspace = true
+qgate-impact.workspace = true
+qgate-llm.workspace = true
+qgate-quality.workspace = true
+qgate-sandbox.workspace = true
+anyhow.workspace = true
+futures.workspace = true
+globset.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+qgate-cache = { workspace = true, features = ["test-support"] }
+qgate-llm = { workspace = true, features = ["test-support"] }
+qgate-sandbox = { workspace = true, features = ["test-support"] }

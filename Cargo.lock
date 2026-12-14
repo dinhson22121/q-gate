@@ -1536,31 +1536,74 @@ name = "qgate"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "axum",
- "cap-std",
  "chrono",
  "clap",
- "dirs",
- "ed25519-dalek",
  "futures",
- "getrandom 0.4.3",
- "globset",
- "keyring",
  "libc",
  "owo-colors",
+ "qgate-access",
+ "qgate-cache",
+ "qgate-changeover",
+ "qgate-conventions",
+ "qgate-design",
+ "qgate-egress",
+ "qgate-eval",
+ "qgate-feedback",
+ "qgate-handoff",
+ "qgate-history",
+ "qgate-impact",
+ "qgate-llm",
+ "qgate-policy",
+ "qgate-quality",
+ "qgate-redteam",
+ "qgate-review",
+ "qgate-sandbox",
+ "qgate-settings",
+ "qgate-testing",
+ "qgate-tickets",
+ "qgate-watch",
+ "qgate-web",
  "reqwest",
- "rmcp",
- "roxmltree",
  "rpassword",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "qgate-access"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "getrandom 0.4.3",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "qgate-cache"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures",
  "rusqlite",
  "serde",
  "serde_json",
  "sha2 0.11.1",
- "streaming-iterator",
  "tempfile",
  "thiserror",
  "tokio",
- "toml",
+]
+
+[[package]]
+name = "qgate-callgraph"
+version = "0.1.0"
+dependencies = [
+ "streaming-iterator",
+ "tempfile",
  "tree-sitter",
  "tree-sitter-go",
  "tree-sitter-java",
@@ -1569,8 +1612,374 @@ dependencies = [
  "tree-sitter-python",
  "tree-sitter-rust",
  "tree-sitter-typescript",
+]
+
+[[package]]
+name = "qgate-changeover"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures",
+ "qgate-web",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "qgate-conventions"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures",
+ "globset",
+ "qgate-history",
+ "qgate-llm",
+ "qgate-review",
+ "qgate-web",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "qgate-design"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "qgate-llm",
+ "qgate-review",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "wiremock",
+]
+
+[[package]]
+name = "qgate-egress"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "qgate-eval"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures",
+ "qgate-feedback",
+ "qgate-history",
+ "qgate-review",
+ "qgate-web",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "qgate-feedback"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "qgate-history",
+ "qgate-review",
+ "qgate-web",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "qgate-handoff"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "libc",
+ "qgate-review",
+ "qgate-settings",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "qgate-history"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "qgate-access",
+ "qgate-review",
+ "qgate-web",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "qgate-impact"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "qgate-cache",
+ "qgate-sandbox",
+ "roxmltree",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "qgate-llm"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "qgate-policy"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures",
+ "globset",
+ "qgate-conventions",
+ "qgate-history",
+ "qgate-llm",
+ "qgate-review",
+ "qgate-settings",
+ "qgate-web",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "qgate-quality"
+version = "0.1.0"
+dependencies = [
+ "futures",
+ "libc",
+ "qgate-sandbox",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "qgate-redteam"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures",
+ "qgate-history",
+ "qgate-llm",
+ "qgate-web",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
  "url",
  "wiremock",
+]
+
+[[package]]
+name = "qgate-review"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "globset",
+ "qgate-cache",
+ "qgate-callgraph",
+ "qgate-impact",
+ "qgate-llm",
+ "qgate-quality",
+ "qgate-sandbox",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
+name = "qgate-sandbox"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "qgate-settings"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "dirs",
+ "ed25519-dalek",
+ "futures",
+ "getrandom 0.4.3",
+ "keyring",
+ "qgate-changeover",
+ "qgate-egress",
+ "qgate-history",
+ "qgate-llm",
+ "qgate-review",
+ "qgate-web",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "qgate-testing"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "cap-std",
+ "futures",
+ "getrandom 0.4.3",
+ "globset",
+ "libc",
+ "qgate-cache",
+ "qgate-llm",
+ "qgate-review",
+ "qgate-sandbox",
+ "reqwest",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "qgate-tickets"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "futures",
+ "getrandom 0.4.3",
+ "qgate-llm",
+ "qgate-review",
+ "qgate-settings",
+ "qgate-web",
+ "reqwest",
+ "rmcp",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
+ "wiremock",
+]
+
+[[package]]
+name = "qgate-watch"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "dirs",
+ "futures",
+ "qgate-history",
+ "qgate-tickets",
+ "qgate-web",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "wiremock",
+]
+
+[[package]]
+name = "qgate-web"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "getrandom 0.4.3",
+ "qgate-access",
+ "tokio",
 ]
 
 [[package]]

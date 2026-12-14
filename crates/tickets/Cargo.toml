@@ -1,0 +1,32 @@
+[package]
+name = "qgate-tickets"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+qgate-llm.workspace = true
+qgate-review.workspace = true
+qgate-settings.workspace = true
+qgate-web.workspace = true
+axum.workspace = true
+chrono.workspace = true
+futures.workspace = true
+getrandom.workspace = true
+reqwest.workspace = true
+rmcp.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+qgate-web = { workspace = true, features = ["test-support"] }
+qgate-llm = { workspace = true, features = ["test-support"] }
+qgate-review = { workspace = true, features = ["test-support"] }
+qgate-settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+wiremock.workspace = true

@@ -1,10 +1,10 @@
-use crate::settings::application::{CredentialStore, JiraConfig};
+use qgate_settings::application::{CredentialStore, JiraConfig};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::tickets::application::{LoadOptions, LoadTicketContext, LoadedTickets, TicketCache, TicketError, TicketKey};
-use crate::tickets::domain::{MAX_IMPLEMENTED_KEYS, extract_implemented_keys};
-use crate::tickets::infrastructure::{ATLASSIAN_MCP_URL, JiraMcpHttpSource, JiraOauthClient};
+use qgate_tickets::application::{LoadOptions, LoadTicketContext, LoadedTickets, TicketCache, TicketError, TicketKey};
+use qgate_tickets::domain::{MAX_IMPLEMENTED_KEYS, extract_implemented_keys};
+use qgate_tickets::infrastructure::{ATLASSIAN_MCP_URL, JiraMcpHttpSource, JiraOauthClient};
 
 const MCP_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -63,8 +63,8 @@ pub async fn load_ticket_context(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::application::credentials::fakes::MemoryStore;
-    use crate::tickets::application::TicketSource;
+    use qgate_settings::application::credentials::fakes::MemoryStore;
+    use qgate_tickets::application::TicketSource;
 
     fn memory_store() -> Arc<dyn CredentialStore> {
         Arc::new(MemoryStore::default())

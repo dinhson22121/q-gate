@@ -4,12 +4,12 @@ use std::time::Duration;
 
 use tokio::sync::OnceCell;
 
-use crate::cache::application::digest;
-use crate::conventions::infrastructure::prompt_material as conventions_material;
-use crate::history::application::RunProvenance;
-use crate::review::infrastructure::claude::prompt_material as review_material;
-use crate::testing::application::prompt_fingerprint as testing_fingerprint;
-use crate::tickets::infrastructure::prompt_material as tickets_material;
+use qgate_cache::application::digest;
+use qgate_conventions::infrastructure::prompt_material as conventions_material;
+use qgate_history::application::RunProvenance;
+use qgate_review::infrastructure::claude::prompt_material as review_material;
+use qgate_testing::application::prompt_fingerprint as testing_fingerprint;
+use qgate_tickets::infrastructure::prompt_material as tickets_material;
 
 const PROMPT_HASH_VERSION: &str = "1";
 const UNKNOWN_VERSION: &str = "unknown";

@@ -7,8 +7,8 @@ use anyhow::{Context, Result};
 use super::args::RunnerArgs;
 use super::serve::wait_for_termination;
 use super::{EXIT_ERROR, EXIT_OK};
-use crate::sandbox::application::RunConfined;
-use crate::sandbox::infrastructure::{ENV_WORK_DIR, LocalBackend, RemoteBackend, RunnerServer, bind_socket};
+use qgate_sandbox::application::RunConfined;
+use qgate_sandbox::infrastructure::{ENV_WORK_DIR, LocalBackend, RemoteBackend, RunnerServer, bind_socket};
 
 const DEFAULT_WORK_ROOT: &str = "/work";
 

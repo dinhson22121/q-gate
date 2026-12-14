@@ -1,12 +1,12 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use crate::cache::application::{CacheTags, ContentIds, ResultCache};
-use crate::cache::infrastructure::{SqliteResultCache, UnavailableCache};
-use crate::impact::application::BaseRunStore;
-use crate::impact::infrastructure::CachedBaseRuns;
-use crate::review::application::AgentSuite;
-use crate::testing::CachingTestAgent;
+use qgate_cache::application::{CacheTags, ContentIds, ResultCache};
+use qgate_cache::infrastructure::{SqliteResultCache, UnavailableCache};
+use qgate_impact::application::BaseRunStore;
+use qgate_impact::infrastructure::CachedBaseRuns;
+use qgate_review::application::AgentSuite;
+use qgate_testing::CachingTestAgent;
 
 pub struct ReviewCache {
     pub cache: Arc<dyn ResultCache>,
@@ -50,16 +50,16 @@ pub fn cache_tags(model: &str, effort: &str, prompt: String) -> CacheTags {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cache::application::{CacheError, ContentKey};
+    use qgate_cache::application::{CacheError, ContentKey};
 
     struct Stub;
 
-    impl crate::review::application::agent_ports::TestAgent for Stub {
+    impl qgate_review::application::agent_ports::TestAgent for Stub {
         fn run<'a>(
             &'a self,
-            _input: &'a crate::review::application::agent_ports::AgentInput<'a>,
-            _scenario: &'a crate::review::application::TestScenario,
-        ) -> futures::future::BoxFuture<'a, crate::review::application::TestResult> {
+            _input: &'a qgate_review::application::agent_ports::AgentInput<'a>,
+            _scenario: &'a qgate_review::application::TestScenario,
+        ) -> futures::future::BoxFuture<'a, qgate_review::application::TestResult> {
             Box::pin(std::future::pending())
         }
     }
@@ -72,7 +72,7 @@ mod tests {
         let mut suite = AgentSuite::default();
         wrap_test_agent(&mut suite, &cache, ids.clone(), cache_tags("m", "e", "p".into()));
         assert!(suite.tests.is_none());
-        let inner: Arc<dyn crate::review::application::agent_ports::TestAgent> = Arc::new(Stub);
+        let inner: Arc<dyn qgate_review::application::agent_ports::TestAgent> = Arc::new(Stub);
         suite.tests = Some(inner.clone());
         wrap_test_agent(&mut suite, &cache, ids, cache_tags("m", "e", "p".into()));
         assert!(!Arc::ptr_eq(suite.tests.as_ref().unwrap(), &inner));
@@ -125,7 +125,7 @@ mod tests {
 
     #[test]
     fn base_run_store_is_attached_unless_the_cache_is_bypassed() {
-        use crate::impact::application::BaseRunKey;
+        use qgate_impact::application::BaseRunKey;
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("c.db");
         let key = BaseRunKey { base_sha: "a".repeat(40), packages: vec!["m/a".into()] };

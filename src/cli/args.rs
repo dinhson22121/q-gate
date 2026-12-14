@@ -3,10 +3,10 @@ use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
-use crate::eval::application::{BaselineRef, DEFAULT_MAX_DROP};
-use crate::eval::domain::local_case::LocalCaseStatus;
-use crate::llm::is_pinned_model_id;
-use crate::settings::application::Effort;
+use qgate_eval::application::{BaselineRef, DEFAULT_MAX_DROP};
+use qgate_eval::domain::local_case::LocalCaseStatus;
+use qgate_llm::is_pinned_model_id;
+use qgate_settings::application::Effort;
 
 #[derive(Debug, Parser)]
 #[command(

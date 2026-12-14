@@ -3,8 +3,8 @@ use std::fmt::Write as _;
 use owo_colors::OwoColorize;
 use serde_json::json;
 
-use crate::handoff::domain::text::{human_label, reason_label, subject_label};
-use crate::review::application::{
+use qgate_handoff::domain::text::{human_label, reason_label, subject_label};
+use qgate_review::application::{
     CheckOutcome, CheckResult, Confidence, CriterionStatus, Finding, RequirementsReport, ReviewReport, Severity,
 };
 
@@ -306,10 +306,10 @@ fn paint(text: &str, tone: Tone, color: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review::application::{AcceptanceCriterion, Category, Requirements, TokenUsage};
-    use crate::review::domain::finding::FindingSource;
-    use crate::review::domain::gate::GateDecision;
-    use crate::review::domain::requirements::CriterionAssessment;
+    use qgate_review::application::{AcceptanceCriterion, Category, Requirements, TokenUsage};
+    use qgate_review::domain::finding::FindingSource;
+    use qgate_review::domain::gate::GateDecision;
+    use qgate_review::domain::requirements::CriterionAssessment;
 
     fn finding(severity: Severity, confidence: Confidence) -> Finding {
         Finding {
@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn terminal_output_lists_what_could_not_be_verified_with_remedies() {
-        use crate::review::application::{Unverifiable, UnverifiableReason, UnverifiableSubject};
+        use qgate_review::application::{Unverifiable, UnverifiableReason, UnverifiableSubject};
         let mut report = report();
         report.unverifiable = vec![Unverifiable {
             subject: UnverifiableSubject::Criterion,
@@ -450,7 +450,7 @@ mod tests {
 
     #[test]
     fn terminal_output_tags_human_marked_criteria() {
-        use crate::review::application::HumanMark;
+        use qgate_review::application::HumanMark;
         let mut report = report();
         report.requirements.as_mut().unwrap().assessments[0].human = Some(HumanMark::VerifiedMet);
         assert!(plain_view(&report).contains("AC-1 Export CSV [human-verified]"));
@@ -461,7 +461,7 @@ mod tests {
     #[test]
     fn terminal_output_marks_dismissed_findings() {
         let mut report = report();
-        report.findings[0].feedback = Some(crate::review::application::FeedbackMark::Dismissed);
+        report.findings[0].feedback = Some(qgate_review::application::FeedbackMark::Dismissed);
         let view = TerminalView {
             report: &report,
             filter: DisplayFilter { min_severity: Severity::Minor, min_confidence: Confidence::Medium },
@@ -475,8 +475,8 @@ mod tests {
     fn terminal_output_shows_reproduce_and_demotion() {
         let mut report = report();
         report.findings[0].reproduce =
-            crate::review::application::Reproduce::new("id=1 OR 1=1", "one row", "all rows", "curl /u?id=1");
-        report.findings[0].demoted = Some(crate::review::application::Demotion::MissingReproduce);
+            qgate_review::application::Reproduce::new("id=1 OR 1=1", "one row", "all rows", "curl /u?id=1");
+        report.findings[0].demoted = Some(qgate_review::application::Demotion::MissingReproduce);
         let view = TerminalView {
             report: &report,
             filter: DisplayFilter { min_severity: Severity::Minor, min_confidence: Confidence::Medium },
