@@ -13,6 +13,8 @@ use crate::cache::application::NoCacheTrailer;
 use crate::changeover::application::RunActivity;
 use crate::conventions::application::{RulebookStore, repo_key};
 use crate::conventions::infrastructure::SqliteRulebookStore;
+use crate::egress::application::{BlockedHostsSource, ListBlockedHosts};
+use crate::egress::infrastructure::{ExchangeDir, exchange_dir};
 use crate::feedback::application::{CriterionVerifications, FeedbackService};
 use crate::feedback::infrastructure::SqliteFeedbackStore;
 use crate::handoff::application::{RunMeta as HandoffRunMeta, render_review_markdown};
@@ -153,6 +155,14 @@ impl AppContext {
         backend_from_env(|name| (self.env)(name))
     }
 
+    pub fn egress_dir(&self) -> Option<ExchangeDir> {
+        exchange_dir(|name| (self.env)(name))
+    }
+
+    pub fn blocked_hosts(&self) -> ListBlockedHosts {
+        ListBlockedHosts::new(self.egress_dir().map(|dir| Arc::new(dir) as Arc<dyn BlockedHostsSource>))
+    }
+
     pub fn work_dir(&self) -> PathBuf {
         work_dir(|name| (self.env)(name), &self.paths.data_dir)
     }
@@ -259,6 +269,7 @@ impl ReviewPipeline {
         effective: &EffectiveConfig,
         progress: &dyn ReviewProgress,
     ) -> Result<ReviewOutcome> {
+        let started_at = Utc::now().timestamp();
         let root = &request.repo_root;
         let config = effective.review.clone();
         let server = effective.server.clone();
@@ -382,6 +393,7 @@ impl ReviewPipeline {
             let supplementary = self.supplementary_checks(request, &server, &db, &work_dir, &exec, &cache)?;
             supplementary.execute(snapshot.path(), &mut report, policy, in_progress).await;
         }
+        report.notes.extend(self.context.blocked_hosts().note_since(started_at));
         self.redact(&mut report);
         Ok(ReviewOutcome { report, config, ticket_note, run_id: None })
     }

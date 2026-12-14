@@ -11,6 +11,7 @@ use super::jira::{JiraConfig, JiraOverride};
 use super::legacy::LegacyField;
 use super::output::OutputConfig;
 use super::validation::{ValidationError, ValidationResult, require_http_url, require_non_empty, require_range};
+use crate::egress::application::{DEFAULT_ALLOWED_HOSTS as DEFAULT_RUNNER_HOSTS, validate_allowed_hosts};
 
 const DEFAULT_CLAUDE_BIN: &str = "claude";
 const DEFAULT_CLI_TIMEOUT_SECS: u64 = 600;
@@ -285,6 +286,24 @@ impl ServerLlmConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RunnerConfig {
+    pub allowed_hosts: Vec<String>,
+}
+
+impl Default for RunnerConfig {
+    fn default() -> Self {
+        Self { allowed_hosts: DEFAULT_RUNNER_HOSTS.iter().map(|h| h.to_string()).collect() }
+    }
+}
+
+impl RunnerConfig {
+    fn validate(&self) -> ValidationResult {
+        validate_allowed_hosts(&self.allowed_hosts).map_err(|e| ValidationError::new("runner.allowed_hosts", e))
+    }
+}
+
 const DEFAULT_REDTEAM_ALLOWED_TARGETS: [&str; 3] = ["127.0.0.1", "localhost", "::1"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -336,6 +355,7 @@ pub struct ServerConfig {
     pub figma: FigmaConfig,
     pub output: OutputConfig,
     pub redteam: RedteamConfig,
+    pub runner: RunnerConfig,
     pub eval: EvalConfig,
     pub changeover: ChangeoverConfig,
     pub gate: GateConfig,
@@ -384,6 +404,7 @@ impl ServerConfig {
         self.figma.validate()?;
         self.output.validate()?;
         self.redteam.validate()?;
+        self.runner.validate()?;
         self.eval.validate()?;
         self.changeover.validate()
     }
@@ -547,6 +568,16 @@ mod tests {
         assert!(written["llm"].get("base_url").is_none());
         let json: ServerConfig = serde_json::from_str(r#"{"llm":{"base_url":"http://127.0.0.1:4000"}}"#).unwrap();
         assert_eq!(json.llm.claude_bin, "claude");
+    }
+
+    #[test]
+    fn runner_hosts_default_to_package_registries_may_be_empty_and_must_be_host_names() {
+        let mut config = ServerConfig::default();
+        assert!(config.runner.allowed_hosts.iter().any(|h| h == "proxy.golang.org"));
+        config.runner.allowed_hosts.clear();
+        assert!(config.validate().is_ok(), "an empty list is an offline runner");
+        config.runner.allowed_hosts = vec!["https://github.com".into()];
+        assert_eq!(config.validate().unwrap_err().field, "runner.allowed_hosts");
     }
 
     #[test]

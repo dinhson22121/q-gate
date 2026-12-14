@@ -5,6 +5,7 @@ pub mod changeover;
 pub mod cli;
 pub mod conventions;
 pub mod design;
+pub mod egress;
 pub mod eval;
 pub mod feedback;
 pub mod handoff;
