@@ -75,6 +75,10 @@ expires, and expired dismissals still count towards the score). A judgment appli
 "Apply to all repos" makes it apply to the same file and code in every repository, unless a repository has judged that
 finding itself. Undo removes the judgment wherever it applies. Scores stay per repository.
 
+A passing generated test never marks a criterion as met: the model may have misread the criterion and tested the wrong
+thing. When the reviewer cannot verify a criterion but all its generated tests pass, the criterion stays open with the
+reason `needs_confirmation`, and the report names the tests to read.
+
 Acceptance criteria the model cannot verify can be settled by hand. `POST /api/feedback/criteria` records a verdict
 for one criterion of a repository: `verified_met` counts it as met and tags it human-verified, `not_applicable`
 removes it from the gate, and `clarified` feeds the note to the next review as extra context. `DELETE

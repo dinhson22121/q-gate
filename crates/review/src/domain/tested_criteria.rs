@@ -4,20 +4,17 @@ use super::unverifiable::UnverifiableReason;
 
 const NO_TESTS_RAN_MARKERS: [&str; 4] = ["no tests to run", "running 0 tests", "Tests run: 0", "no test files"];
 
-fn promotable(reason: Option<UnverifiableReason>) -> bool {
+/// A failed assessment needs a re-run, and an ambiguous criterion an answer: tests settle neither.
+fn can_ask(reason: Option<UnverifiableReason>) -> bool {
     matches!(
         reason,
         None | Some(
-            UnverifiableReason::NeedsContext
-                | UnverifiableReason::NoEvidence
-                | UnverifiableReason::NotAssessed
-                | UnverifiableReason::ToolError
-                | UnverifiableReason::ReviewFailed
+            UnverifiableReason::NeedsContext | UnverifiableReason::NoEvidence | UnverifiableReason::NotAssessed
         )
     )
 }
 
-fn is_runnable_proof(evidence: &TestEvidence) -> bool {
+fn really_ran(evidence: &TestEvidence) -> bool {
     !evidence.test_source.trim().is_empty()
         && !evidence.command.is_empty()
         && evidence.exit_code == Some(0)
@@ -25,11 +22,11 @@ fn is_runnable_proof(evidence: &TestEvidence) -> bool {
         && !NO_TESTS_RAN_MARKERS.iter().any(|marker| evidence.output.contains(marker))
 }
 
-fn proves(test: &TestResult) -> bool {
-    test.verdict == TestVerdict::Passed && test.evidence.as_ref().is_some_and(is_runnable_proof)
+fn passed(test: &TestResult) -> bool {
+    test.verdict == TestVerdict::Passed && test.evidence.as_ref().is_some_and(really_ran)
 }
 
-fn proving_tests<'a>(agents: &'a AgentReport, criterion_id: &str) -> Option<Vec<&'a TestResult>> {
+fn passing_tests<'a>(agents: &'a AgentReport, criterion_id: &str) -> Option<Vec<&'a TestResult>> {
     let brief = agents.brief.as_ref()?;
     let scenarios: Vec<&str> = brief
         .scenarios
@@ -40,23 +37,22 @@ fn proving_tests<'a>(agents: &'a AgentReport, criterion_id: &str) -> Option<Vec<
     if scenarios.is_empty() {
         return None;
     }
-    let mut proving = Vec::with_capacity(scenarios.len());
+    let mut passing = Vec::with_capacity(scenarios.len());
     for scenario in scenarios {
         let result = agents.tests.iter().find(|t| t.scenario_id == scenario)?;
-        if !proves(result) {
+        if !passed(result) {
             return None;
         }
-        proving.push(result);
+        passing.push(result);
     }
-    Some(proving)
+    Some(passing)
 }
 
-fn corroborate(mut assessment: CriterionAssessment, tests: &[&TestResult]) -> CriterionAssessment {
+fn ask_to_confirm(mut assessment: CriterionAssessment, tests: &[&TestResult]) -> CriterionAssessment {
     let ids: Vec<&str> = tests.iter().map(|t| t.scenario_id.as_str()).collect();
-    assessment.status = CriterionStatus::Met;
-    assessment.reason = None;
+    assessment.reason = Some(UnverifiableReason::NeedsConfirmation);
     assessment.explanation = format!(
-        "{} Verified by the passing generated test{} {}.",
+        "{} Generated test{} {} passed, but a person has to confirm that this proves the criterion.",
         assessment.explanation.trim(),
         if ids.len() == 1 { "" } else { "s" },
         ids.join(", ")
@@ -71,7 +67,11 @@ fn corroborate(mut assessment: CriterionAssessment, tests: &[&TestResult]) -> Cr
     assessment
 }
 
-pub fn corroborate_with_tests(mut report: RequirementsReport, agents: Option<&AgentReport>) -> RequirementsReport {
+/// Passing generated tests never satisfy a criterion: the model that may have misread it also wrote the test.
+pub fn ask_to_confirm_tested_criteria(
+    mut report: RequirementsReport,
+    agents: Option<&AgentReport>,
+) -> RequirementsReport {
     let Some(agents) = agents else { return report };
     report.assessments = report
         .assessments
@@ -79,12 +79,12 @@ pub fn corroborate_with_tests(mut report: RequirementsReport, agents: Option<&Ag
         .map(|assessment| {
             if assessment.status != CriterionStatus::Unclear
                 || assessment.human.is_some()
-                || !promotable(assessment.reason)
+                || !can_ask(assessment.reason)
             {
                 return assessment;
             }
-            match proving_tests(agents, &assessment.criterion_id) {
-                Some(tests) => corroborate(assessment, &tests),
+            match passing_tests(agents, &assessment.criterion_id) {
+                Some(tests) => ask_to_confirm(assessment, &tests),
                 None => assessment,
             }
         })
@@ -178,17 +178,18 @@ mod tests {
     }
 
     #[test]
-    fn an_unclear_criterion_proven_by_a_passing_test_becomes_met() {
+    fn an_unclear_criterion_with_passing_tests_stays_unclear_and_asks_a_person() {
         let agents = agents(vec![test("S1", "KAN-1/AC-1", TestVerdict::Passed)]);
 
-        let out = corroborate_with_tests(report(CriterionStatus::Unclear), Some(&agents));
+        let out = ask_to_confirm_tested_criteria(report(CriterionStatus::Unclear), Some(&agents));
 
         let assessment = &out.assessments[0];
-        assert_eq!(assessment.status, CriterionStatus::Met);
-        assert_eq!(assessment.reason, None);
+        assert_eq!(assessment.status, CriterionStatus::Unclear);
+        assert_eq!(assessment.reason, Some(UnverifiableReason::NeedsConfirmation));
+        assert_eq!(out.unsatisfied(), ["KAN-1/AC-1"], "the gate still sees it as open");
         assert_eq!(
             assessment.explanation,
-            "writeJSON is outside the change. Verified by the passing generated test S1."
+            "writeJSON is outside the change. Generated test S1 passed, but a person has to confirm that this proves the criterion."
         );
         assert_eq!(assessment.evidence[0].file, "health.go");
     }
@@ -198,23 +199,23 @@ mod tests {
         for verdict in [TestVerdict::FailedAssertion, TestVerdict::Inconclusive] {
             let agents = agents(vec![test("S1", "KAN-1/AC-1", TestVerdict::Passed), test("S2", "KAN-1/AC-1", verdict)]);
 
-            let out = corroborate_with_tests(report(CriterionStatus::Unclear), Some(&agents));
+            let out = ask_to_confirm_tested_criteria(report(CriterionStatus::Unclear), Some(&agents));
 
-            assert_eq!(out.assessments[0].status, CriterionStatus::Unclear, "{verdict:?}");
+            assert_eq!(out, report(CriterionStatus::Unclear), "{verdict:?}");
         }
     }
 
     #[test]
-    fn a_not_met_criterion_is_never_overruled_by_a_test() {
+    fn a_judged_criterion_is_never_changed_by_a_test() {
         let agents = agents(vec![test("S1", "KAN-1/AC-1", TestVerdict::Passed)]);
 
-        let out = corroborate_with_tests(report(CriterionStatus::NotMet), Some(&agents));
-
-        assert_eq!(out.assessments[0].status, CriterionStatus::NotMet);
+        for status in [CriterionStatus::Met, CriterionStatus::NotMet] {
+            assert_eq!(ask_to_confirm_tested_criteria(report(status), Some(&agents)), report(status));
+        }
     }
 
     #[test]
-    fn a_passing_test_without_runnable_proof_proves_nothing() {
+    fn a_passing_test_that_did_not_really_run_is_not_mentioned() {
         let mut no_source = test("S2", "KAN-1/AC-1", TestVerdict::Passed);
         no_source.evidence.as_mut().unwrap().test_source.clear();
         let mut no_code = test("S3", "KAN-1/AC-1", TestVerdict::Passed);
@@ -224,14 +225,14 @@ mod tests {
         for broken in [no_source, no_code, nothing_ran] {
             let agents = agents(vec![test("S1", "KAN-1/AC-2", TestVerdict::Passed), broken]);
 
-            let out = corroborate_with_tests(report(CriterionStatus::Unclear), Some(&agents));
+            let out = ask_to_confirm_tested_criteria(report(CriterionStatus::Unclear), Some(&agents));
 
-            assert_eq!(out.assessments[0].status, CriterionStatus::Unclear);
+            assert_eq!(out, report(CriterionStatus::Unclear));
         }
     }
 
     #[test]
-    fn a_planned_scenario_without_a_result_or_evidence_vetoes_the_criterion() {
+    fn a_planned_scenario_without_a_result_or_evidence_leaves_the_criterion_alone() {
         let mut inconclusive = test("S2", "KAN-1/AC-1", TestVerdict::Inconclusive);
         inconclusive.evidence = None;
         let mut with_gap = agents(vec![test("S1", "KAN-1/AC-1", TestVerdict::Passed)]);
@@ -240,34 +241,34 @@ mod tests {
         with_unrun.tests.push(inconclusive);
 
         for agents in [with_gap, with_unrun] {
-            let out = corroborate_with_tests(report(CriterionStatus::Unclear), Some(&agents));
+            let out = ask_to_confirm_tested_criteria(report(CriterionStatus::Unclear), Some(&agents));
 
-            assert_eq!(out.assessments[0].status, CriterionStatus::Unclear);
+            assert_eq!(out, report(CriterionStatus::Unclear));
         }
     }
 
     #[test]
-    fn without_a_brief_or_for_an_ambiguous_requirement_nothing_is_promoted() {
+    fn without_a_brief_or_when_tests_cannot_settle_the_reason_nothing_changes() {
         let mut no_brief = agents(vec![test("S1", "KAN-1/AC-1", TestVerdict::Passed)]);
         no_brief.brief = None;
         let with_brief = agents(vec![test("S1", "KAN-1/AC-1", TestVerdict::Passed)]);
-        let mut ambiguous = report(CriterionStatus::Unclear);
-        ambiguous.assessments[0].reason = Some(UnverifiableReason::AmbiguousRequirement);
 
-        let unbriefed = corroborate_with_tests(report(CriterionStatus::Unclear), Some(&no_brief));
-        let unclear_ask = corroborate_with_tests(ambiguous, Some(&with_brief));
-
-        assert_eq!(unbriefed.assessments[0].status, CriterionStatus::Unclear);
-        assert_eq!(unclear_ask.assessments[0].status, CriterionStatus::Unclear);
+        let unbriefed = ask_to_confirm_tested_criteria(report(CriterionStatus::Unclear), Some(&no_brief));
+        assert_eq!(unbriefed, report(CriterionStatus::Unclear));
+        for reason in [UnverifiableReason::AmbiguousRequirement, UnverifiableReason::ToolError] {
+            let mut open = report(CriterionStatus::Unclear);
+            open.assessments[0].reason = Some(reason);
+            assert_eq!(ask_to_confirm_tested_criteria(open.clone(), Some(&with_brief)), open);
+        }
     }
 
     #[test]
-    fn a_test_for_another_criterion_proves_nothing() {
+    fn a_test_for_another_criterion_changes_nothing() {
         let agents = agents(vec![test("S1", "KAN-1/AC-2", TestVerdict::Passed)]);
 
-        let out = corroborate_with_tests(report(CriterionStatus::Unclear), Some(&agents));
+        let out = ask_to_confirm_tested_criteria(report(CriterionStatus::Unclear), Some(&agents));
 
-        assert_eq!(out.assessments[0].status, CriterionStatus::Unclear);
+        assert_eq!(out, report(CriterionStatus::Unclear));
     }
 
     #[test]
@@ -276,10 +277,10 @@ mod tests {
         let mut marked = report(CriterionStatus::Unclear);
         marked.assessments[0].human = Some(HumanMark::NotApplicable);
 
-        let human = corroborate_with_tests(marked, Some(&agents));
-        let none = corroborate_with_tests(report(CriterionStatus::Unclear), None);
+        let human = ask_to_confirm_tested_criteria(marked.clone(), Some(&agents));
+        let none = ask_to_confirm_tested_criteria(report(CriterionStatus::Unclear), None);
 
-        assert_eq!(human.assessments[0].status, CriterionStatus::Unclear);
-        assert_eq!(none.assessments[0].status, CriterionStatus::Unclear);
+        assert_eq!(human, marked);
+        assert_eq!(none, report(CriterionStatus::Unclear));
     }
 }
