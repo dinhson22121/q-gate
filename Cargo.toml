@@ -8,7 +8,6 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
-qgate-access = { path = "crates/access" }
 qgate-cache = { path = "crates/cache" }
 qgate-callgraph = { path = "crates/callgraph" }
 qgate-changeover = { path = "crates/changeover" }
@@ -75,7 +74,6 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-qgate-access.workspace = true
 qgate-cache.workspace = true
 qgate-changeover.workspace = true
 qgate-conventions.workspace = true

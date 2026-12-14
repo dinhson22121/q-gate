@@ -27,13 +27,13 @@ services:
       QGATE_WORK_DIR: /work
       # Shared with qgate-proxy: allowed hosts go out, blocked hosts come back.
       QGATE_EGRESS_DIR: /egress
-      # Host port, for the login link qgate prints at startup.
+      # Host port, for the dashboard link qgate prints at startup.
       QGATE_DASHBOARD_PORT: ${QGATE_DASHBOARD_PORT:-3690}
     depends_on:
       - qgate-runner
       - qgate-proxy
-    # Dashboard on localhost only: never expose it on your network (it shows code and review results).
-    # Every route needs the login cookie (link printed in `docker compose logs qgate`); /healthz is open.
+    # Dashboard on localhost only: it has no login, so never expose it on your network (it shows code and
+    # review results, and changes the gate).
     ports:
       - "127.0.0.1:${QGATE_DASHBOARD_PORT:-3690}:3690"
     volumes:

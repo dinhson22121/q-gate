@@ -119,9 +119,7 @@ Requires Docker Desktop (macOS/Windows) or Docker Engine with the Compose plugin
    that contains your git repositories, e.g. `/Users/me/code` or `C:/Users/me/code`).
 2. **Start:** `docker compose up -d`
    (the first start builds the image and installs Go + Java into a cache volume: a few minutes).
-3. **Log in once:** open the link from `docker compose logs qgate | grep Dashboard`
-   (`Dashboard: http://localhost:3690/login?token=...`, or run `docker compose exec qgate qgate login-url`).
-   The browser then stays logged in for 30 days; afterwards the dashboard is at <http://localhost:3690>.
+3. **Open the dashboard:** <http://localhost:3690>. There is no login.
 4. **Import** a repository on the `/repos` page (admin), then **push** a branch from it (not main/master): the review appears on the dashboard
    shortly after the push. Local commits alone do not trigger a review.
 
@@ -130,7 +128,6 @@ Useful commands:
 | What | Command |
 |---|---|
 | Follow the logs | `docker compose logs -f qgate` (runner: `qgate-runner`, its network: `qgate-proxy`) |
-| Dashboard login link | `docker compose exec qgate qgate login-url` |
 | Health check | `docker compose exec qgate qgate doctor` |
 | Installed toolchains | `docker compose exec qgate qgate-toolchains status` |
 | Apply changes to `qgate.env` | `docker compose up -d` |
@@ -406,14 +403,10 @@ The dashboard is served at <http://localhost:3690> (change the port with `QGATE_
 reviews of every watched repository: verdict, findings, acceptance-criteria status and check results, plus
 history and recurring issues. The container healthcheck uses `/healthz` (answers `ok`, no data).
 
-**Login.** Every page and API needs a session cookie (Jupyter-style). qgate prints a login link at startup
-(`Dashboard: http://localhost:<port>/login?token=<token>` in `docker compose logs qgate` or the output of
-`qgate serve`); `qgate login-url` prints it again (`docker compose exec qgate qgate login-url`). Opening the link
-sets an `HttpOnly`, `SameSite=Strict` cookie valid for 30 days and redirects to the dashboard; the login page
-also accepts the pasted token. The token is generated on first start and kept in `<data dir>/dashboard-token`
-(mode 0600, in the `qgate-data` volume, so it survives restarts), unless `QGATE_DASHBOARD_TOKEN` is set in
-`qgate.env` (at least 32 URL-safe characters, e.g. `openssl rand -hex 32`). To log every browser out, delete that
-file (or change `QGATE_DASHBOARD_TOKEN`) and restart. Treat the link like a password.
+**No login.** Anyone who can reach the port can read the reviews and change the settings. qgate relies on the port
+being local: test code in `qgate-runner` cannot reach it, and the runner refuses to start on a network that has a
+route out. **Other programs on your machine can still reach it**, for example a malicious package you run yourself,
+or other Docker containers. Do not publish the port on your network.
 
 The port is published on `127.0.0.1` only, so the dashboard is not reachable from your network. The server also
 rejects requests whose `Host` header is not in `dashboard.allowed_hosts` (DNS-rebinding protection).
@@ -422,9 +415,9 @@ The **Settings** page (<http://localhost:3690/settings>, linked from the dashboa
 settings. Its write endpoints (`PUT /api/settings`, `POST /api/settings/rollback/{version}`,
 `PUT`/`DELETE /api/secrets/{name}`) require `Content-Type: application/json` and the header
 `X-Qgate-Request: settings`, reject an `Origin` that is not an allowed host and limit bodies to 64 KB, so another
-website open in your browser cannot change them. They also need the dashboard session and a per-start API token
-that only logged-in pages carry, so a process that can reach the port gets neither data nor write access without
-the login token. Test code in the runner container cannot reach the port at all (see "Runner network").
+website open in your browser cannot change them. They also need a per-start token that qgate puts
+in its own pages, which another website cannot read. Test code in the runner container cannot reach the port at all
+(see "Runner network").
 
 ## Evaluating qgate (P7)
 
@@ -656,7 +649,7 @@ best-effort estimate ("estimated ~N input tokens for this review") in `docker co
   - `checks` and the generated tests execute repository code (tests, linters, build scripts). In Docker they
     run in the separate `qgate-runner` container: no secrets, no access to qgate's database, config, review
     files or your repositories (only a per-commit snapshot; each test scenario gets its own), read-only
-    toolchains, no login token for the dashboard, and no network except the hosts allowed through `qgate-proxy`
+    toolchains, no way to reach the dashboard, and no network except the hosts allowed through `qgate-proxy`
     (see "Runner network"; `QGATE_RUNNER_NETWORK=none` makes it fully offline).
     Natively (`qgate review` without `QGATE_RUNNER_SOCKET`) they run as your user. Only watch repositories you
     trust, or turn off `watch.run_repo_checks` on the Settings page.
@@ -679,8 +672,7 @@ Build and test the workspace (Rust, edition 2024):
 ```sh
 cargo build
 cargo test --workspace
-cargo run -- serve        # watcher + dashboard on 127.0.0.1:3690 (prints the login link)
-cargo run -- login-url    # print the dashboard login link again
+cargo run -- serve        # watcher + dashboard on 127.0.0.1:3690
 cargo run -- doctor       # health check
 ```
 

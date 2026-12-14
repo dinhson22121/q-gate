@@ -146,6 +146,19 @@ async fn recurring_endpoint_returns_a_list() {
 }
 
 #[tokio::test]
+async fn the_dashboard_opens_without_a_login_and_sets_no_cookie() {
+    let server = TestServer::start(None).await;
+    for path in ["/", "/api/summary", HEALTH_PATH] {
+        let response = server.get_with_host(path, "localhost:3690").await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert!(response.headers().get("set-cookie").is_none(), "{path}");
+    }
+    let health = server.get_with_host(HEALTH_PATH, "localhost").await.text().await.unwrap();
+    assert_eq!(health, "ok", "healthz reveals nothing else");
+    assert_eq!(server.get_with_host("/login", "localhost").await.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn rejects_foreign_host_headers() {
     let server = TestServer::start(None).await;
     for host in ["evil.com", "evil.com:8080", "localhost.evil.com", "127.0.0.1.nip.io:80"] {

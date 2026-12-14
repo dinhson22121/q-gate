@@ -2,10 +2,10 @@ mod agents;
 mod args;
 mod caching;
 mod commands;
+mod dashboard_url;
 mod doctor;
 mod eval;
 mod fingerprint;
-mod login;
 mod merge_watch;
 mod pipeline;
 mod policy;
@@ -32,9 +32,13 @@ const INIT_REMOVED: &str = "qgate init was removed: settings now live in the das
 const EVAL_CONFIG_REMOVED: &str =
     "qgate eval --config was removed: settings now live in the dashboard (Settings → Export/Import)";
 
+const LOGIN_URL_REMOVED: &str =
+    "qgate login-url was removed: the dashboard no longer needs a login, open http://localhost:3690";
+
 pub(crate) fn removed_notice(command: &Command) -> Option<&'static str> {
     match command {
         Command::Init(_) => Some(INIT_REMOVED),
+        Command::LoginUrl => Some(LOGIN_URL_REMOVED),
         Command::Eval(args) if args.action.is_none() && args.run.config.is_some() => Some(EVAL_CONFIG_REMOVED),
         _ => None,
     }
@@ -61,10 +65,9 @@ pub async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Doctor => Ok(doctor::doctor(&context).await),
         Command::Repos { action } => commands::repos(context, action).await,
         Command::Auth { action } => commands::auth(&context, action),
-        Command::LoginUrl => login::print_login_url(&context),
         Command::Ticket { key } => commands::fetch_ticket(context, key).await,
         Command::Eval(args) => Ok(eval::eval(context, args).await),
-        Command::Init(_) | Command::Runner(_) | Command::Proxy(_) => unreachable!("handled above"),
+        Command::Init(_) | Command::LoginUrl | Command::Runner(_) | Command::Proxy(_) => unreachable!("handled above"),
     }
 }
 
@@ -83,6 +86,7 @@ mod removed_tests {
     fn removed_commands_parse_and_explain_where_settings_went() {
         assert_eq!(notice(&["init"]), Some(INIT_REMOVED));
         assert_eq!(notice(&["init", "--repo", "."]), Some(INIT_REMOVED));
+        assert_eq!(notice(&["login-url"]), Some(LOGIN_URL_REMOVED));
         assert_eq!(notice(&["eval", "--config", "x.toml"]), Some(EVAL_CONFIG_REMOVED));
         assert!(INIT_REMOVED.contains("Settings → Export/Import"));
     }

@@ -69,6 +69,10 @@ fn parse_param<T: std::str::FromStr>(params: &HashMap<String, String>, name: &st
     }
 }
 
+pub(super) async fn healthz() -> &'static str {
+    "ok"
+}
+
 pub(super) async fn index(State(state): State<DashboardState>) -> Html<String> {
     let html = ui::render(DASHBOARD_HTML, Nav::Dashboard);
     Html(match &state.token {

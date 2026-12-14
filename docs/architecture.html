@@ -115,7 +115,7 @@
         <text x="105" y="73" text-anchor="middle" class="ts">git push</text>
         <rect x="30" y="120" width="150" height="50" rx="6" class="box"/>
         <text x="105" y="142" text-anchor="middle" class="t">Browser</text>
-        <text x="105" y="159" text-anchor="middle" class="ts">localhost:3690 · login</text>
+        <text x="105" y="159" text-anchor="middle" class="ts">localhost:3690</text>
         <rect x="30" y="206" width="150" height="50" rx="6" class="box"/>
         <text x="105" y="228" text-anchor="middle" class="t">REVIEWS_PATH</text>
         <text x="105" y="245" text-anchor="middle" class="ts">.md · rules · .html</text>
@@ -132,7 +132,7 @@
         <text x="595" y="73" text-anchor="middle" class="ts">agents · verify · gate</text>
         <rect x="280" y="120" width="170" height="50" rx="6" class="box"/>
         <text x="365" y="142" text-anchor="middle" class="t">Dashboard · Settings</text>
-        <text x="365" y="159" text-anchor="middle" class="ts">axum · login · Host check</text>
+        <text x="365" y="159" text-anchor="middle" class="ts">axum · Host + CSRF check</text>
         <rect x="510" y="120" width="170" height="50" rx="6" class="store"/>
         <text x="595" y="142" text-anchor="middle" class="t">SQLite</text>
         <text x="595" y="159" text-anchor="middle" class="ts">runs · cache · settings</text>
@@ -211,14 +211,13 @@
         <text x="20" y="446" class="ts">· secret, env_file</text>
         <text x="20" y="464" class="ts">· /data, /config</text>
         <text x="20" y="482" class="ts">· /reviews, /repos</text>
-        <text x="20" y="500" class="ts">· token login dashboard</text>
 
         <rect x="760" y="428" width="170" height="40" rx="6" class="box"/>
         <text x="845" y="453" text-anchor="middle" class="t">Registry dependency</text>
         <line x1="670" y1="448" x2="758" y2="448" class="edge" marker-end="url(#m1)"/>
         <text x="714" y="440" text-anchor="middle" class="te">qgate-proxy</text>
       </svg>
-      <figcaption>Pipeline chỉ chạy khi watcher thấy reflog của <code>refs/remotes/&lt;remote&gt;/*</code> ghi <code>update by push</code> hoặc <code>forced-update</code> (fetch, pull bị bỏ qua), và review cả nhánh <code>merge-base(base, head)..head</code>. Repo chỉ được đọc qua mount <code>:ro</code>; dashboard chỉ publish trên loopback và cần login. Mọi kết nối ra ngoài đều đi từ pipeline trong container <code>qgate</code>: Claude chạy qua CLI <code>claude</code> trên gói Max (không API key), Jira/Figma/Slack tới các endpoint lấy từ config server. Mã không tin cậy (test do model viết, <code>checks</code>, build script, quality gate, regression) chỉ chạy trong <code>qgate-runner</code>: không secret, không mount <code>/data</code>, <code>/config</code>, <code>/reviews</code>, <code>/repos</code>, toolchains chỉ đọc, cache riêng. Hai bên chỉ trao đổi snapshot và kết quả qua Unix socket trên volume <code>qgate-work</code>. Runner nằm trên mạng nội bộ, chỉ ra ngoài qua container <code>qgate-proxy</code> (HTTPS tới các host trong Settings → Runner network, chặn mọi IP nội bộ); <code>QGATE_RUNNER_NETWORK=none</code> = offline hoàn toàn.</figcaption>
+      <figcaption>Pipeline chỉ chạy khi watcher thấy reflog của <code>refs/remotes/&lt;remote&gt;/*</code> ghi <code>update by push</code> hoặc <code>forced-update</code> (fetch, pull bị bỏ qua), và review cả nhánh <code>merge-base(base, head)..head</code>. Repo chỉ được đọc qua mount <code>:ro</code>; dashboard không có login, chỉ publish trên loopback. Mọi kết nối ra ngoài đều đi từ pipeline trong container <code>qgate</code>: Claude chạy qua CLI <code>claude</code> trên gói Max (không API key), Jira/Figma/Slack tới các endpoint lấy từ config server. Mã không tin cậy (test do model viết, <code>checks</code>, build script, quality gate, regression) chỉ chạy trong <code>qgate-runner</code>: không secret, không mount <code>/data</code>, <code>/config</code>, <code>/reviews</code>, <code>/repos</code>, toolchains chỉ đọc, cache riêng. Hai bên chỉ trao đổi snapshot và kết quả qua Unix socket trên volume <code>qgate-work</code>. Runner nằm trên mạng nội bộ, chỉ ra ngoài qua container <code>qgate-proxy</code> (HTTPS tới các host trong Settings → Runner network, chặn mọi IP nội bộ); <code>QGATE_RUNNER_NETWORK=none</code> = offline hoàn toàn.</figcaption>
     </figure>
   </section>
 
@@ -436,8 +435,8 @@
     <ul>
       <li><strong>Repo không đổi được cấu hình nào:</strong> qgate không đọc file cấu hình từ repo (không còn <code>.qgate.toml</code> hay <code>qgate init</code>). Mọi cấu hình là một bộ toàn cục trên trang Settings, áp cho mọi repo.</li>
       <li><strong>Chỉ server (admin) được đặt:</strong> đường dẫn CLI Claude (<code>llm.claude_bin</code>), endpoint của Jira và Figma, lệnh MCP, webhook, <code>watch.base_branch</code> (env <code>QGATE_WATCH_BASE_BRANCH</code>). Đặt qua env/config, chỉ đọc trên UI. HTTP redirect bị tắt.</li>
-      <li><strong>Dashboard cần login:</strong> token riêng của mỗi instance (<code>docker compose exec qgate qgate login-url</code>, cookie 30 ngày); API ghi còn cần token theo từng request.</li>
-      <li><strong>Checks và test agent chạy code của repo</strong> trong container riêng <code>qgate-runner</code> (qua Unix socket trên volume <code>qgate-work</code>): không có secret, không mount <code>/data</code>, <code>/config</code>, <code>/reviews</code>, <code>/repos</code>, toolchains read-only, mạng nội bộ chỉ ra ngoài qua <code>qgate-proxy</code> theo allowlist (<code>QGATE_RUNNER_NETWORK=none</code> = offline), cache riêng, và không có token login dashboard nên không đọc hay ghi được dashboard. Mỗi scenario test có snapshot riêng. Chỉ watch repo bạn tin tưởng.</li>
+      <li><strong>Dashboard không có login:</strong> chỉ nghe trên loopback, kiểm tra Host, API ghi cần đúng Origin và token theo mỗi lần khởi động. Chương trình khác trên cùng máy vẫn gọi được.</li>
+      <li><strong>Checks và test agent chạy code của repo</strong> trong container riêng <code>qgate-runner</code> (qua Unix socket trên volume <code>qgate-work</code>): không có secret, không mount <code>/data</code>, <code>/config</code>, <code>/reviews</code>, <code>/repos</code>, toolchains read-only, mạng nội bộ chỉ ra ngoài qua <code>qgate-proxy</code> theo allowlist (<code>QGATE_RUNNER_NETWORK=none</code> = offline), cache riêng, và không có đường mạng tới dashboard; runner từ chối khởi động nếu mạng của nó có route ra ngoài. Mỗi scenario test có snapshot riêng. Chỉ watch repo bạn tin tưởng.</li>
     </ul>
   </section>
 </main>
