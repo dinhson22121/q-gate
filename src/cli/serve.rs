@@ -8,6 +8,7 @@ use tokio::sync::watch;
 
 use super::agents::{redteam_service, rulebook_service};
 use super::dashboard_url::{dashboard_url, exposure_warning};
+use super::eval::bases::{ServerBaseRefreshConfig, base_refresher, eval_base_service};
 use super::eval::runner::{ContextProvenance, RegisteredRepoModels};
 use super::merge_watch::{MergeWatchDeps, merge_watcher};
 use super::pipeline::{AppContext, ReviewPipeline, ReviewRequest};
@@ -100,6 +101,9 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         runtime.clone(),
         MergeWatchDeps { history: history.clone(), feedback: feedback.clone(), eval_store: eval_store.clone() },
     );
+    let eval_bases = eval_base_service(context.clone());
+    let base_config = Arc::new(ServerBaseRefreshConfig { context: context.clone() });
+    let base_refresh = base_refresher(eval_bases.clone(), base_config.clone());
     let db = context.paths.data_dir.join(HISTORY_DB_FILE);
     let keys: Arc<dyn KeyRing> = Arc::new(SqliteKeyRing::open(&db)?);
     let changes = Arc::new(ChangeoverService::new(
@@ -151,6 +155,10 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
                 eval_store,
                 Arc::new(ContextProvenance::new(context.clone())),
                 Arc::new(RegisteredRepoModels::new(Arc::new(repo_source(&context)), context.clone())),
+                eval_bases,
+                base_config,
+                &hosts,
+                token.clone(),
             )))
             .merge(egress_router(EgressApiState::new(context.blocked_hosts())))
             .merge(policy_router(PolicyApiState::new(policy, hosts, token)));
@@ -175,10 +183,11 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         watched_description(&server.repos)
     );
     println!("Dashboard: {dashboard_link}");
-    let (dashboard_result, report, (), (), ()) = tokio::join!(
+    let (dashboard_result, report, (), (), (), ()) = tokio::join!(
         dashboard,
         watcher.run(stopped(stop_rx.clone())),
         merges.run(stopped(stop_rx.clone())),
+        base_refresh.run(stopped(stop_rx.clone())),
         allowlist.run(stop_rx.clone()),
         changes.run(stopped(stop_rx))
     );

@@ -1,5 +1,8 @@
 pub mod auto_import;
+pub mod base_refresh;
+pub mod base_service;
 pub mod baseline;
+pub mod build_base;
 pub mod import;
 pub mod local_cases;
 pub mod ports;
@@ -14,7 +17,13 @@ pub use crate::domain::compare::{Comparison, DEFAULT_MAX_DROP, compare};
 pub use crate::domain::run::EvalRun;
 pub use crate::domain::unfinished::{RunSetup, UnfinishedRun};
 pub use auto_import::{AutoImportMerged, AutoImported, RepoScan, WatchMerges};
+pub use base_refresh::{BaseRefreshConfig, BaseRefreshSettings, FailedBuilds, RefreshEvalBases};
+pub use base_service::{BaseBuildState, BaseEnvironment, BaseRepo, BaseView, EvalBaseService};
 pub use baseline::{BaselineRef, CompareToBaseline};
+pub use build_base::{
+    BaseModel, BaseStore, BuildEvalBase, BuildOptions, BuildPlan, BuildProgress, BuildSummary, Codebase, Costed,
+    SectionCode, SplitRequest,
+};
 pub use import::{FileImportSink, ImportRun, ImportSink, ImportedCase, LocalImportSink, StoredCase};
 pub use local_cases::{AddLocalCase, AddOutcome, ManageLocalCases};
 pub use ports::{

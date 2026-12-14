@@ -1,5 +1,6 @@
 pub mod case;
 pub mod compare;
+pub mod eval_base;
 pub mod local_case;
 pub mod merge_import;
 pub mod run;

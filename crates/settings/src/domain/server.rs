@@ -27,6 +27,10 @@ const DEFAULT_MAX_CONCURRENT_REVIEWS: usize = 2;
 const MAX_CONCURRENT_REVIEWS: usize = 16;
 const DEFAULT_LOCAL_CASE_CAP: usize = 20;
 const MAX_LOCAL_CASE_CAP: usize = 500;
+const DEFAULT_BASE_REFRESH_DAYS: u32 = 7;
+const MAX_BASE_REFRESH_DAYS: u32 = 90;
+const DEFAULT_BASE_MAX_PARTS: usize = 12;
+const MAX_BASE_MAX_PARTS: usize = 50;
 const DEFAULT_REMOTE: &str = "origin";
 const LIST_SEPARATOR: char = ',';
 const DEFAULT_DRAIN_TIMEOUT_SECS: u64 = 600;
@@ -220,17 +224,29 @@ impl Default for QualityConfig {
 pub struct EvalConfig {
     pub auto_import: bool,
     pub local_case_cap: usize,
+    /// Build and refresh the eval base of every watched project; off by default because it uses quota.
+    pub base_auto_build: bool,
+    pub base_refresh_days: u32,
+    pub base_max_parts: usize,
 }
 
 impl Default for EvalConfig {
     fn default() -> Self {
-        Self { auto_import: true, local_case_cap: DEFAULT_LOCAL_CASE_CAP }
+        Self {
+            auto_import: true,
+            local_case_cap: DEFAULT_LOCAL_CASE_CAP,
+            base_auto_build: false,
+            base_refresh_days: DEFAULT_BASE_REFRESH_DAYS,
+            base_max_parts: DEFAULT_BASE_MAX_PARTS,
+        }
     }
 }
 
 impl EvalConfig {
     fn validate(&self) -> ValidationResult {
-        require_range("eval.local_case_cap", self.local_case_cap, 1, MAX_LOCAL_CASE_CAP)
+        require_range("eval.local_case_cap", self.local_case_cap, 1, MAX_LOCAL_CASE_CAP)?;
+        require_range("eval.base_refresh_days", self.base_refresh_days, 1, MAX_BASE_REFRESH_DAYS)?;
+        require_range("eval.base_max_parts", self.base_max_parts, 1, MAX_BASE_MAX_PARTS)
     }
 }
 
@@ -686,6 +702,12 @@ mod tests {
         let mut c = base.clone();
         c.eval.local_case_cap = MAX_LOCAL_CASE_CAP + 1;
         cases.push((c, "eval.local_case_cap"));
+        let mut c = base.clone();
+        c.eval.base_refresh_days = 0;
+        cases.push((c, "eval.base_refresh_days"));
+        let mut c = base.clone();
+        c.eval.base_max_parts = MAX_BASE_MAX_PARTS + 1;
+        cases.push((c, "eval.base_max_parts"));
         let mut c = base;
         c.output.path_template = "{repo}/{nope}.md".into();
         cases.push((c, "output.path_template"));

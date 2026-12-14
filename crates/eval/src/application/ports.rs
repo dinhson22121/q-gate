@@ -33,6 +33,8 @@ pub enum EvalError {
     Storage(String),
     #[error("{0}")]
     Runner(String),
+    #[error("{0}")]
+    Busy(String),
     #[error("import failed: {0}")]
     Import(String),
 }

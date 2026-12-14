@@ -10,6 +10,7 @@ test-support = []
 [dependencies]
 qgate-feedback.workspace = true
 qgate-history.workspace = true
+qgate-llm.workspace = true
 qgate-review.workspace = true
 qgate-web.workspace = true
 axum.workspace = true
@@ -26,5 +27,7 @@ toml.workspace = true
 
 [dev-dependencies]
 qgate-history = { workspace = true, features = ["test-support"] }
+qgate-llm = { workspace = true, features = ["test-support"] }
 qgate-review = { workspace = true, features = ["test-support"] }
+qgate-web = { workspace = true, features = ["test-support"] }
 reqwest.workspace = true
