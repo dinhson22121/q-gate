@@ -97,7 +97,13 @@ async fn changes(repo: &Path, from: &str, to: &str) -> Result<Option<CodeChanges
     let text = String::from_utf8_lossy(&output);
     let fields: Vec<&str> = text.split('\0').filter(|field| !field.is_empty()).collect();
     let with_status = |wanted: &dyn Fn(&str) -> bool| -> BTreeSet<String> {
-        fields.chunks_exact(2).filter(|pair| wanted(pair[0])).map(|pair| pair[1].to_string()).collect()
+        fields
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|[status, _]| wanted(status))
+            .map(|[_, path]| path.to_string())
+            .collect()
     };
     Ok(Some(CodeChanges {
         modified: with_status(&|status| !matches!(status, "A" | "D")),
