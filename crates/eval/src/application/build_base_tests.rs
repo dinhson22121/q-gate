@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use super::*;
-use crate::domain::case::ExpectedStatus;
 
 const REPO: &str = "/repos/shop";
 
@@ -77,6 +76,8 @@ struct FakeModel {
     fail_on: Mutex<Option<String>>,
     doubtful: bool,
     one_part: bool,
+    gaps: Vec<&'static str>,
+    refute_asked: Mutex<Vec<String>>,
 }
 
 impl FakeModel {
@@ -124,7 +125,13 @@ impl BaseModel for FakeModel {
             file: file.path.clone(),
             quote: file.content.clone(),
         };
-        Box::pin(async move { Ok(Costed { value: vec![criterion], cost_usd: 1.0 }) })
+        let gaps = self.gaps.iter().map(|gap| DraftCriterion {
+            text: gap.to_string(),
+            expect: ExpectedStatus::NotMet,
+            ..criterion.clone()
+        });
+        let criteria = std::iter::once(criterion.clone()).chain(gaps).collect();
+        Box::pin(async move { Ok(Costed { value: criteria, cost_usd: 1.0 }) })
     }
 
     fn judge<'a>(
@@ -132,8 +139,27 @@ impl BaseModel for FakeModel {
         _: &'a SectionCode<'a>,
         criteria: &'a [String],
     ) -> BoxFuture<'a, Result<Costed<Vec<Judgment>>, EvalError>> {
-        let judge = |text: &String| if text.starts_with("doubtful") { Judgment::Unclear } else { Judgment::Met };
+        let judge = |text: &String| match text.split(' ').next() {
+            Some("doubtful") => Judgment::Unclear,
+            Some("gap") => Judgment::NotMet,
+            _ => Judgment::Met,
+        };
         let judgments = criteria.iter().map(judge).collect();
+        Box::pin(async move { Ok(Costed { value: judgments, cost_usd: 1.0 }) })
+    }
+
+    fn refute<'a>(
+        &'a self,
+        _: &'a SectionCode<'a>,
+        criteria: &'a [String],
+    ) -> BoxFuture<'a, Result<Costed<Vec<Judgment>>, EvalError>> {
+        self.refute_asked.lock().unwrap().extend(criteria.iter().cloned());
+        let check = |text: &String| match text.rsplit(' ').next() {
+            Some("guarded") => Judgment::Met,
+            Some("unsure") => Judgment::Unclear,
+            _ => Judgment::NotMet,
+        };
+        let judgments = criteria.iter().map(check).collect();
         Box::pin(async move { Ok(Costed { value: judgments, cost_usd: 1.0 }) })
     }
 }
@@ -142,6 +168,7 @@ impl BaseModel for FakeModel {
 struct MemoryBase {
     base: Mutex<Option<EvalBase>>,
     cases: Mutex<BTreeMap<String, String>>,
+    criteria: Mutex<Vec<String>>,
 }
 
 impl MemoryBase {
@@ -174,6 +201,7 @@ impl BaseStore for MemoryBase {
 
     fn put_case(&self, case: &NewCase) -> Result<String, EvalError> {
         self.cases.lock().unwrap().insert(case.case.id.clone(), case.patch.clone());
+        self.criteria.lock().unwrap().extend(case.case.criteria.iter().map(|criterion| criterion.text.clone()));
         Ok(case.patch.clone())
     }
 
@@ -400,4 +428,31 @@ async fn files_that_were_not_read_are_reported_when_no_part_is_left() {
     assert_eq!(summary.built, ["shop-all"]);
     assert_eq!(summary.unassigned, ["empty.go", "b.go"]);
     assert_eq!(fixture.store.load().unwrap().unwrap().sections[0].files, ["a.go"]);
+}
+
+#[tokio::test]
+async fn a_not_met_label_needs_a_last_check_that_finds_nothing() {
+    let model = Arc::new(FakeModel {
+        one_part: true,
+        gaps: vec!["gap real", "gap guarded", "gap unsure"],
+        ..FakeModel::default()
+    });
+    let fixture = Fixture { model, ..Fixture::default() };
+    fixture.codebase.commit("c1", &[("login.go", "login")]);
+
+    let summary = fixture.build().await.unwrap();
+
+    assert_eq!(*fixture.model.refute_asked.lock().unwrap(), ["gap real", "gap guarded", "gap unsure"]);
+    assert_eq!(*fixture.store.criteria.lock().unwrap(), ["works login.go", "gap real"]);
+    assert_eq!(summary.refuted, ["gap guarded", "gap unsure"]);
+    assert_eq!(summary.cost_usd, 4.0);
+}
+
+#[tokio::test]
+async fn without_not_met_labels_there_is_no_last_check() {
+    let fixture = Fixture::first_commit();
+
+    fixture.build().await.unwrap();
+
+    assert!(fixture.model.refute_asked.lock().unwrap().is_empty());
 }

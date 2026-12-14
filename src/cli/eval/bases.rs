@@ -144,6 +144,10 @@ fn render_summary(repo: &str, summary: &BuildSummary) -> String {
             out.push_str(&format!("{label}: {}\n", ids.join(", ")));
         }
     }
+    if !summary.refuted.is_empty() {
+        out.push_str("Dropped, because the last check did not accept the not_met label:\n");
+        out.extend(summary.refuted.iter().map(|text| format!("- {text}\n")));
+    }
     out
 }
 
@@ -178,6 +182,7 @@ mod tests {
             commit: "c".into(),
             built: vec!["shop-login".into()],
             kept_edited: vec!["shop-orders".into()],
+            refuted: vec!["Codes expire".into()],
             cost_usd: 1.234,
             ..BuildSummary::default()
         };
@@ -186,6 +191,7 @@ mod tests {
 
         assert!(text.contains("1 built") && text.contains("$1.23"));
         assert!(text.contains("edited by hand: shop-orders"));
+        assert!(text.contains("not_met label:\n- Codes expire\n"));
         assert!(!text.contains("belong to no part"));
     }
 }

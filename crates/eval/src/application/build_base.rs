@@ -6,6 +6,7 @@ use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 
 use super::ports::{BaseFile, EvalError, NewCase};
+use crate::domain::case::ExpectedStatus;
 use crate::domain::eval_base::{
     CodeChanges, CodeFile, DraftCriterion, EvalBase, Judgment, MAX_CONTEXT_BYTES, MAX_SECTION_BYTES, Section,
     SectionDraft, SectionState, apply_changes, case_id, confirmed, continued, grounded, is_base_source, patch_adding,
@@ -65,6 +66,12 @@ pub trait BaseModel: Send + Sync {
         code: &'a SectionCode<'a>,
         criteria: &'a [String],
     ) -> BoxFuture<'a, Result<Costed<Vec<Judgment>>, EvalError>>;
+    /// Looks for code that does meet criteria labelled as not met. Only `NotMet` means that none was found.
+    fn refute<'a>(
+        &'a self,
+        code: &'a SectionCode<'a>,
+        criteria: &'a [String],
+    ) -> BoxFuture<'a, Result<Costed<Vec<Judgment>>, EvalError>>;
 }
 
 pub trait BaseStore: Send + Sync {
@@ -110,6 +117,8 @@ pub struct BuildSummary {
     pub built: Vec<String>,
     pub unchanged: usize,
     pub without_criteria: Vec<String>,
+    /// Texts of the criteria labelled as not met that the last check did not accept.
+    pub refuted: Vec<String>,
     pub kept_edited: Vec<String>,
     pub removed: Vec<String>,
     pub unassigned: Vec<String>,
@@ -367,16 +376,32 @@ impl BuildEvalBase {
         if criteria.is_empty() {
             return Ok(criteria);
         }
-        let texts: Vec<String> = criteria.iter().map(|criterion| criterion.text.clone()).collect();
-        let judged = self.model.judge(code, &texts).await?;
+        let judged = self.model.judge(code, &texts(&criteria)).await?;
         summary.cost_usd += judged.cost_usd;
-        Ok(confirmed(criteria, &judged.value))
+        let (not_met, mut kept): (Vec<_>, Vec<_>) = confirmed(criteria, &judged.value)
+            .into_iter()
+            .partition(|criterion| criterion.expect == ExpectedStatus::NotMet);
+        if not_met.is_empty() {
+            return Ok(kept);
+        }
+        let claimed = texts(&not_met);
+        let checked = self.model.refute(code, &claimed).await?;
+        summary.cost_usd += checked.cost_usd;
+        let standing = confirmed(not_met, &checked.value);
+        let survives = |text: &String| standing.iter().any(|criterion| criterion.text == *text);
+        summary.refuted.extend(claimed.into_iter().filter(|text| !survives(text)));
+        kept.extend(standing);
+        Ok(kept)
     }
 
     fn is_edited(&self, case_id: &str, section: &Section) -> Result<bool, EvalError> {
         let on_disk = self.store.case_hash(case_id)?;
         Ok(on_disk.is_some() && on_disk != section.case_hash)
     }
+}
+
+fn texts(criteria: &[DraftCriterion]) -> Vec<String> {
+    criteria.iter().map(|criterion| criterion.text.clone()).collect()
 }
 
 #[cfg(test)]

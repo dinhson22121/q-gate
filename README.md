@@ -550,6 +550,7 @@ turns it into cases of its own. **It calls Claude and consumes your quota**; `--
   its files are the change under review, and its criteria say what the code does (`met`) and what it lacks or
   does differently (`not_met`), at most four of each.
 * A label is kept only when its quote is found in the code and a second call, which is not told the label, agrees.
+  A `not_met` label must also survive a third call that looks for code that does meet the criterion, shared guards included.
   Labels come from a model, so read the cases before relying on them.
 * Cases are folders in the `eval/cases` format under `<data dir>/eval-bases/<project>/cases`. They hold copies of the
   project's source files, stay on your machine and are never written to the project's repository.
