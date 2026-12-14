@@ -56,6 +56,7 @@ fn split_diff(diff: &str) -> (Vec<String>, bool) {
     let mut parts = Vec::new();
     let mut part = String::new();
     let mut hunk_header = "";
+    let mut has_code = false;
     let mut complete = true;
     for line in diff.split_inclusive('\n') {
         let starts_hunk = line.starts_with(HUNK_MARKER);
@@ -68,13 +69,15 @@ fn split_diff(diff: &str) -> (Vec<String>, bool) {
         }
         if part.len() + line.len() > DIFF_CHAR_LIMIT {
             parts.push(std::mem::take(&mut part));
+            has_code = false;
             if !starts_hunk {
                 part.push_str(hunk_header);
             }
         }
         part.push_str(line);
+        has_code |= !starts_hunk;
     }
-    if !part.is_empty() {
+    if has_code {
         parts.push(part);
     }
     (parts, complete)
@@ -182,6 +185,13 @@ mod tests {
         let plan = plan_batches(&[file("min.js", 1, vec![added(1, &huge), added(2, "let y = 1;")], None)]);
         assert_eq!(plan.unchecked, ["min.js"]);
         assert_eq!(plan.batches[0][0].diff, "@@\n    2 + let y = 1;\n");
+    }
+
+    #[test]
+    fn a_file_with_only_oversized_lines_takes_no_batch() {
+        let plan = plan_batches(&[sized("min.js", DIFF_CHAR_LIMIT)]);
+        assert!(plan.batches.is_empty());
+        assert_eq!(plan.unchecked, ["min.js"]);
     }
 
     #[test]
