@@ -1679,6 +1679,7 @@ dependencies = [
  "futures",
  "qgate-feedback",
  "qgate-history",
+ "qgate-llm",
  "qgate-review",
  "qgate-web",
  "reqwest",

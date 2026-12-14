@@ -1,3 +1,4 @@
+pub(super) mod bases;
 mod render;
 pub(super) mod runner;
 #[cfg(test)]
@@ -40,6 +41,7 @@ pub async fn eval(context: Arc<AppContext>, args: EvalArgs) -> ExitCode {
         Some(EvalAction::ImportRun { run_id, out, id }) => import_run(&context, run_id, out.as_deref(), id).await,
         Some(EvalAction::List) => list(&context),
         Some(EvalAction::Cases(args)) => cases(&context, args),
+        Some(EvalAction::Build(args)) => bases::build(context, args).await,
     };
     result.unwrap_or_else(|error| {
         eprintln!("qgate eval: error: {error:#}");
@@ -113,10 +115,14 @@ async fn run(context: Arc<AppContext>, args: EvalRunArgs) -> Result<ExitCode> {
     )))
     .ensure_available()
     .await?;
-    let custom_cases = is_custom_cases(args.cases.as_deref());
+    let custom_cases = args.repo.is_some() || is_custom_cases(args.cases.as_deref());
+    let cases_dir = match &args.repo {
+        Some(repo) => bases::built_cases_dir(&context, repo)?,
+        None => resolve_cases_dir(args.cases.clone()),
+    };
     let local = LocalCaseSource { store: store.clone(), workspace: Arc::new(GitCommitWorkspace) };
     let use_case = RunEval::new(
-        Arc::new(FsCaseRepository::new(resolve_cases_dir(args.cases.clone()))),
+        Arc::new(FsCaseRepository::new(cases_dir)),
         Arc::new(GitWorkspace),
         Arc::new(CliReviewRunner::new(context.clone(), config.clone())),
         store.clone(),

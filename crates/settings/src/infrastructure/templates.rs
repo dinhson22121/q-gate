@@ -56,6 +56,12 @@ enabled = true
 auto_import = true
 # Newest local eval cases kept active per repository (1-500); older ones are archived.
 local_case_cap = 20
+# Build an eval base from the code of every watched project and keep it up to date. Uses your Claude quota.
+base_auto_build = false
+# Update a project's eval base after this many days when its code changed (1-90).
+base_refresh_days = 7
+# Parts a project is split into at most (1-50); each part is one eval case.
+base_max_parts = 12
 
 [llm]
 # Claude Code CLI (runs on your Claude subscription; authenticate with `claude login` or CLAUDE_CODE_OAUTH_TOKEN).

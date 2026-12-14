@@ -15,13 +15,14 @@ use qgate_web::ui::{self, Nav};
 const DEFAULT_LIMIT: u32 = 30;
 const EVAL_HTML: &str = include_str!("assets/eval.html");
 
-pub(super) async fn page() -> Html<String> {
-    Html(ui::render(EVAL_HTML, Nav::Eval))
+pub(super) async fn page(State(state): State<EvalApiState>) -> Html<String> {
+    Html(state.guard.token().inject(&ui::render(EVAL_HTML, Nav::Eval)))
 }
 
 pub(super) enum ApiError {
     BadRequest(String),
-    NotFound,
+    NotFound(String),
+    Conflict(String),
     Internal,
 }
 
@@ -29,6 +30,8 @@ impl From<EvalError> for ApiError {
     fn from(error: EvalError) -> Self {
         match error {
             EvalError::InvalidInput(message) => Self::BadRequest(message),
+            EvalError::NotFound(message) => Self::NotFound(message),
+            EvalError::Busy(message) => Self::Conflict(message),
             other => {
                 eprintln!("qgate eval api: {other}");
                 Self::Internal
@@ -41,7 +44,8 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
-            Self::NotFound => (StatusCode::NOT_FOUND, "not found".into()),
+            Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
+            Self::Conflict(message) => (StatusCode::CONFLICT, message),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal error".into()),
         };
         (status, Json(json!({ "error": message }))).into_response()
@@ -83,7 +87,8 @@ pub(super) async fn get_run(
     State(state): State<EvalApiState>,
     Path(id): Path<i64>,
 ) -> Result<Json<RunDetailView>, ApiError> {
-    let detail = blocking(move || state.get.execute(id)).await?.ok_or(ApiError::NotFound)?;
+    let detail =
+        blocking(move || state.get.execute(id)).await?.ok_or_else(|| ApiError::NotFound("not found".into()))?;
     Ok(Json(detail.into()))
 }
 

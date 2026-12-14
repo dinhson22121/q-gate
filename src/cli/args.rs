@@ -55,6 +55,9 @@ pub struct EvalArgs {
 
 #[derive(Debug, clap::Args)]
 pub struct EvalRunArgs {
+    /// Run the eval base built from this project instead of the shipped and local cases.
+    #[arg(long, value_name = "NAME", conflicts_with = "cases")]
+    pub repo: Option<String>,
     #[arg(long)]
     pub cases: Option<PathBuf>,
     #[arg(long = "only", value_name = "CASE_ID")]
@@ -106,6 +109,32 @@ pub enum EvalAction {
     },
     List,
     Cases(CasesArgs),
+    /// Build or update the eval base of a project from its code, starting at the last checkpoint.
+    Build(BuildArgs),
+}
+
+#[derive(Debug, clap::Args)]
+pub struct BuildArgs {
+    #[arg(long, value_name = "NAME")]
+    pub repo: String,
+    /// Parts at most; the default comes from Settings (eval.base_max_parts).
+    #[arg(long, value_parser = parse_max_sections)]
+    pub max_sections: Option<usize>,
+    /// Ignore the checkpoint and read the whole code base again.
+    #[arg(long)]
+    pub rebuild: bool,
+    /// Only show what would be read; calls no model.
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
+const MAX_SECTIONS_LIMIT: usize = 50;
+
+fn parse_max_sections(raw: &str) -> Result<usize, String> {
+    match raw.parse() {
+        Ok(count) if (1..=MAX_SECTIONS_LIMIT).contains(&count) => Ok(count),
+        _ => Err(format!("must be between 1 and {MAX_SECTIONS_LIMIT}")),
+    }
 }
 
 #[derive(Debug, clap::Args)]
@@ -305,6 +334,23 @@ mod tests {
         let Some(EvalAction::Cases(cases)) = args.action else { panic!("expected cases") };
         assert!(matches!(cases.action, Some(CaseAction::Archive { ref id }) if id == "run-7"));
         assert!(Cli::try_parse_from(["qgate", "eval", "cases", "--status", "bogus"]).is_err());
+    }
+
+    #[test]
+    fn eval_build_takes_a_project_and_a_bounded_number_of_parts() {
+        let build = Cli::try_parse_from(["qgate", "eval", "build", "--repo", "shop", "--dry-run"]).unwrap();
+        let Command::Eval(args) = build.command else { panic!("expected eval") };
+        let Some(EvalAction::Build(build)) = args.action else { panic!("expected build") };
+        assert_eq!((build.repo.as_str(), build.max_sections), ("shop", None));
+        assert!(build.dry_run && !build.rebuild);
+        assert!(Cli::try_parse_from(["qgate", "eval", "build"]).is_err(), "--repo is required");
+        for bad in ["0", "51", "x"] {
+            assert!(
+                Cli::try_parse_from(["qgate", "eval", "build", "--repo", "shop", "--max-sections", bad]).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(Cli::try_parse_from(["qgate", "eval", "--repo", "shop", "--cases", "dir"]).is_err());
     }
 
     #[test]

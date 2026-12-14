@@ -518,6 +518,8 @@ qgate eval list                                   past eval runs
 qgate eval import-run RUN_ID [--out DIR] [--id CASE_ID]
 qgate eval cases [--repo NAME] [--status active|draft|archived|all]
 qgate eval cases archive|activate|delete CASE_ID  change a local case
+qgate eval build --repo NAME [--max-sections N] [--dry-run] [--rebuild]
+qgate eval --repo NAME [--runs 1..10]             run the eval base of a project
 ```
 
 `--with-tests` also runs the test agent (it writes and runs tests for the change in the sandbox), which is
@@ -534,6 +536,32 @@ of the golden set baked into the Docker image. Inside the container:
 ```
 docker compose exec qgate qgate eval --runs 2 --baseline latest
 ```
+
+### Eval base of a project
+
+`qgate eval build --repo NAME`, or the Build button on the Eval page, reads the source code of a watched project and
+turns it into cases of its own. **It calls Claude and consumes your quota**; `--dry-run` shows what would be read.
+
+* It reads the newest commit of the base branch (`origin/<branch>` first), never uncommitted work. Tests, dependencies,
+  generated folders and files that are not source code (such as `.env`) are left out, as are files over 100 KB.
+* Claude groups the files into parts by business capability (at most `--max-sections`, default from Settings). Each part becomes one case:
+  its files are the change under review, and its criteria say what the code does (`met`) and what it clearly lacks
+  (`not_met`).
+* A label is kept only when its quote is found in the code and a second call, which is not told the label, agrees.
+  Labels come from a model, so read the cases before relying on them.
+* Cases are folders in the `eval/cases` format under `<data dir>/eval-bases/<project>/cases`. They hold copies of the
+  project's source files, stay on your machine and are never written to the project's repository.
+* `checkpoint.json` next to them records the commit. The next build asks git what changed since then and reads only the
+  parts that use a changed file, plus new files. It is saved after every part, so a stopped build continues where it
+  was. When the commit is gone (after a rebase), the build starts over.
+* A case you edited is never overwritten or removed.
+* Settings → Eval cases → Project eval base (like the Rulebook): `eval.base_auto_build` (off by default, because it uses
+  quota) lets `qgate serve` build the base of every watched project that has none and update it once it is
+  `eval.base_refresh_days` old (default 7) and the code changed. `eval.base_max_parts` (default 12) limits the parts.
+  Projects are built one at a time; a failed build is tried again after 6 hours.
+
+`qgate eval --repo NAME` runs only these cases. Such a run is recorded as partial, so it does not replace the full eval
+of the shipped cases as the baseline.
 
 ### Stopped runs
 

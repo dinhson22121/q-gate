@@ -118,6 +118,7 @@ fn write_case(cases: &Path) {
 
 fn run_args(cases: &Path) -> EvalRunArgs {
     EvalRunArgs {
+        repo: None,
         cases: Some(cases.to_path_buf()),
         only: Vec::new(),
         runs: 1,

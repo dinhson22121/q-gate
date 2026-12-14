@@ -339,6 +339,10 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
       { intro: "When a PR whose last scan passed (gate passed, every acceptance criterion met, every generated test passed) is merged, qgate stores it as a local eval case. The case references the commits; no code is copied. It is noticed after the next fetch or pull of the local clone." },
       f("eval.auto_import", "Store merged, passing PRs as local eval cases", "bool"),
       f("eval.local_case_cap", "Local cases kept per repository (1-500)", "int"),
+      sub("Project eval base"),
+      f("eval.base_auto_build", "Build and refresh an eval base for every watched project", "bool", { hint: "Reads the whole code base of each project with Claude the first time, then only what changed. Uses your quota." }),
+      f("eval.base_refresh_days", "Update the eval base after (days, 1-90), when the code changed", "int"),
+      f("eval.base_max_parts", "Parts per project at most (1-50), one eval case each", "int"),
     ] },
     { id: "notify", title: "Notifications", blocks: [{ webhook: true }] },
     { id: "dashboard", title: "Dashboard & repositories", blocks: [

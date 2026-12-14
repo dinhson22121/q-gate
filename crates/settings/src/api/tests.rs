@@ -550,7 +550,9 @@ async fn quality_and_regression_toggles_default_on_save_over_http_and_lock_to_en
 #[test]
 fn settings_html_has_the_eval_cases_section() {
     let html = include_str!("assets/settings.html");
-    for needle in ["id: \"eval\"", "f(\"eval.auto_import\"", "f(\"eval.local_case_cap\"", "\"int\""] {
+    for needle in
+        ["id: \"eval\"", "f(\"eval.auto_import\"", "f(\"eval.local_case_cap\"", "f(\"eval.base_auto_build\"", "\"int\""]
+    {
         assert!(html.contains(needle), "settings page must contain {needle}");
     }
 }
