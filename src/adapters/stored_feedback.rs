@@ -84,7 +84,7 @@ mod tests {
         assert!(feedback[0].dismissed);
         assert!(!feedback[1].dismissed);
         assert_eq!(feedback[1].cap, Some(Severity::Minor));
-        assert_eq!(feedback[1].score, Some(10));
+        assert_eq!(feedback[1].score, Some(8));
     }
 
     #[tokio::test]

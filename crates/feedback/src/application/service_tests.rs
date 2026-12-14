@@ -181,7 +181,7 @@ fn assess_keeps_order_and_reports_verdict_score_and_cap() {
     let unknown_kind = facts("bug", "z");
     let result = svc.assess("r", &[fresh, judged, unknown_kind]).unwrap();
     assert_eq!(result.len(), 3);
-    assert_eq!(result[0], Assessment { verdict: None, cap: Some(SeverityCap::Minor), score: Some(10) });
+    assert_eq!(result[0], Assessment { verdict: None, cap: Some(SeverityCap::Minor), score: Some(8) });
     assert_eq!(result[1].verdict, Some(Verdict::Dismissed));
     assert_eq!(result[2], Assessment { verdict: None, cap: None, score: None });
 }
@@ -191,7 +191,7 @@ fn assess_reports_score_without_cap_while_inactive() {
     let svc = service();
     dismiss_many(&svc, "style", 3);
     let result = svc.assess("r", &[facts("style", "new")]).unwrap();
-    assert_eq!(result[0], Assessment { verdict: None, cap: None, score: Some(70) });
+    assert_eq!(result[0], Assessment { verdict: None, cap: None, score: Some(20) });
 }
 
 #[test]
@@ -199,7 +199,7 @@ fn assess_never_caps_security() {
     let svc = service();
     dismiss_many(&svc, "security", 12);
     let result = svc.assess("r", &[facts("security", "new")]).unwrap();
-    assert_eq!(result[0], Assessment { verdict: None, cap: None, score: Some(10) });
+    assert_eq!(result[0], Assessment { verdict: None, cap: None, score: Some(7) });
 }
 
 #[test]
@@ -219,18 +219,18 @@ fn reset_clears_counted_judgments_for_that_kind_only() {
     assert_eq!(scores[0].kind, "llm/bug");
     svc.record("r", &facts("style", "after"), Verdict::Dismissed, Scope::Repo).unwrap();
     let style = svc.scores("r").unwrap().into_iter().find(|s| s.kind == "llm/style").unwrap();
-    assert_eq!((style.score, style.judgments, style.active), (90, 1, false));
+    assert_eq!((style.score, style.judgments, style.active), (33, 1, false));
 }
 
 #[test]
-fn changing_verdict_moves_judgment_to_latest_position() {
+fn changing_a_verdict_replaces_the_earlier_one() {
     let svc = service();
     let first = facts("style", "first");
     svc.record("r", &first, Verdict::Dismissed, Scope::Repo).unwrap();
     svc.record("r", &facts("style", "second"), Verdict::Accepted, Scope::Repo).unwrap();
     svc.record("r", &first, Verdict::Accepted, Scope::Repo).unwrap();
     let score = &svc.scores("r").unwrap()[0];
-    assert_eq!((score.score, score.judgments), (100, 2));
+    assert_eq!((score.score, score.judgments), (75, 2));
 }
 
 #[test]

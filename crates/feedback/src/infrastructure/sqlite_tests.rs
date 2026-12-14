@@ -31,14 +31,14 @@ fn persists_upserts_and_scopes_by_repo_across_reopen() {
 }
 
 #[test]
-fn replays_in_recorded_order_and_honours_reset() {
+fn scores_the_stored_judgments_and_honours_reset() {
     let dir = tempfile::tempdir().unwrap();
     let svc = FeedbackService::new(Arc::new(open(&dir)));
     for i in 0..10 {
         svc.record("r", &facts("style", &format!("e{i}")), Verdict::Dismissed, Scope::Repo).unwrap();
     }
     let before = svc.scores("r").unwrap();
-    assert_eq!((before[0].score, before[0].active), (10, true));
+    assert_eq!((before[0].score, before[0].active), (8, true));
     assert_eq!(svc.assess("r", &[facts("style", "n")]).unwrap()[0].cap, Some(crate::application::SeverityCap::Minor));
 
     svc.reset("r", "llm/style").unwrap();
@@ -46,7 +46,7 @@ fn replays_in_recorded_order_and_honours_reset() {
     assert!(svc.scores("r").unwrap().is_empty());
     svc.record("r", &facts("style", "e0"), Verdict::Accepted, Scope::Repo).unwrap();
     let after = svc.scores("r").unwrap();
-    assert_eq!((after[0].score, after[0].judgments, after[0].active), (100, 1, false));
+    assert_eq!((after[0].score, after[0].judgments, after[0].active), (67, 1, false));
 }
 
 #[test]
