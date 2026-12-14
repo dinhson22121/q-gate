@@ -11,6 +11,7 @@ use anyhow::{Context, Result};
 
 use super::args::{CaseAction, CasesArgs, DEFAULT_CASES_DIR, EvalAction, EvalArgs, EvalRunArgs, IMAGE_CASES_DIR};
 use super::pipeline::{AppContext, HISTORY_DB_FILE};
+use qgate_cache::application::digest;
 use qgate_eval::application::{
     AddLocalCase, AddOutcome, CompareToBaseline, EvalOptions, EvalProgress, FileImportSink, ImportRun, ImportSink,
     ImportedCase, ListEvalRuns, LocalCaseFilter, LocalCaseSource, LocalImportSink, ManageLocalCases, RunEval,
@@ -97,6 +98,11 @@ fn resolve_config(context: &AppContext, args: &EvalRunArgs) -> Result<Config> {
     Ok(config)
 }
 
+fn settings_hash(context: &AppContext, config: &Config, with_tests: bool) -> Result<String> {
+    let agents = with_tests.then(|| context.server().agents);
+    Ok(digest([serde_json::to_vec(config)?, serde_json::to_vec(&agents)?]))
+}
+
 async fn run(context: Arc<AppContext>, args: EvalRunArgs) -> Result<ExitCode> {
     let config = resolve_config(&context, &args)?;
     let store = open_store(&context)?;
@@ -113,13 +119,33 @@ async fn run(context: Arc<AppContext>, args: EvalRunArgs) -> Result<ExitCode> {
         Arc::new(FsCaseRepository::new(resolve_cases_dir(args.cases.clone()))),
         Arc::new(GitWorkspace),
         Arc::new(CliReviewRunner::new(context.clone(), config.clone())),
+        store.clone(),
         store,
         Arc::new(chrono::Utc::now),
         local,
     );
-    let options = EvalOptions { only: args.only, runs: args.runs, with_tests: args.with_tests, custom_cases };
+    let options = EvalOptions {
+        only: args.only,
+        runs: args.runs,
+        with_tests: args.with_tests,
+        custom_cases,
+        settings_hash: settings_hash(&context, &config, args.with_tests)?,
+        resume: args.resume,
+    };
     let provenance = context.provenance(&config.llm.model).await;
-    let run = use_case.execute(&options, provenance, &StderrProgress).await?;
+    let stored = use_case.resumable(&options, &provenance)?;
+    if stored > 0 {
+        eprintln!("qgate eval: a stopped run with this setup has {stored} stored result(s); {}", resume_note(&options));
+    }
+    let run = match use_case.execute(&options, provenance.clone(), &StderrProgress).await {
+        Ok(run) => run,
+        Err(error) => {
+            if use_case.resumable(&options, &provenance)? > 0 {
+                eprintln!("qgate eval: finished results are kept; run the same command with --resume to continue");
+            }
+            return Err(error.into());
+        }
+    };
     let comparison = baseline.map(|baseline| comparer.execute(&run, &baseline, args.max_drop)).transpose()?;
     if args.json {
         let body = serde_json::json!({ "run": run, "comparison": comparison });
@@ -129,6 +155,10 @@ async fn run(context: Arc<AppContext>, args: EvalRunArgs) -> Result<ExitCode> {
     }
     let regressed = comparison.is_some_and(|c| c.regressed);
     Ok(ExitCode::from(if regressed { EXIT_EVAL_REGRESSION } else { EXIT_EVAL_OK }))
+}
+
+fn resume_note(options: &EvalOptions) -> &'static str {
+    if options.resume { "cases that did not change are not reviewed again" } else { "use --resume to continue it" }
 }
 
 async fn import_run(context: &AppContext, run_id: i64, out: Option<&Path>, id: Option<String>) -> Result<ExitCode> {

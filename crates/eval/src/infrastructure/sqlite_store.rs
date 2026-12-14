@@ -50,6 +50,20 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX eval_local_cases_repo_status ON eval_local_cases (repo_name, status);
 ",
     "CREATE TABLE eval_auto_imports (run_id INTEGER PRIMARY KEY, case_id TEXT NOT NULL, recorded_at TEXT NOT NULL);",
+    "
+    CREATE TABLE eval_unfinished_runs (
+        id         INTEGER PRIMARY KEY AUTOINCREMENT,
+        setup      TEXT    NOT NULL,
+        started_at TEXT    NOT NULL
+    );
+    CREATE TABLE eval_unfinished_results (
+        run_id     INTEGER NOT NULL REFERENCES eval_unfinished_runs(id) ON DELETE CASCADE,
+        case_id    TEXT    NOT NULL,
+        repetition INTEGER NOT NULL,
+        result     TEXT    NOT NULL,
+        PRIMARY KEY (run_id, case_id, repetition)
+    );
+",
 ];
 
 const RUN_COLUMNS: &str = "id, created_at, provenance, runs_per_case, with_tests, metrics, partial, skipped";
@@ -182,13 +196,25 @@ impl EvalStore for SqliteEvalStore {
         Ok(self.runs_where("ORDER BY id DESC LIMIT 1", [])?.into_iter().next())
     }
 
-    fn latest_for(&self, provenance: &RunProvenance) -> Result<Option<EvalRun>, EvalError> {
+    fn latest_full_for(&self, provenance: &RunProvenance) -> Result<Option<EvalRun>, EvalError> {
         let runs = self.runs_where(
             "WHERE json_extract(provenance, '$.model') = ?1
                AND json_extract(provenance, '$.claude_cli_version') = ?2
                AND json_extract(provenance, '$.prompt_hash') = ?3
+               AND partial = 0
              ORDER BY id DESC LIMIT 1",
             params![provenance.model, provenance.claude_cli_version, provenance.prompt_hash],
+        )?;
+        Ok(runs.into_iter().next())
+    }
+
+    fn latest_full_with(&self, model: &str, prompt_hash: &str) -> Result<Option<EvalRun>, EvalError> {
+        let runs = self.runs_where(
+            "WHERE json_extract(provenance, '$.model') = ?1
+               AND json_extract(provenance, '$.prompt_hash') = ?2
+               AND partial = 0
+             ORDER BY id DESC LIMIT 1",
+            [model, prompt_hash],
         )?;
         Ok(runs.into_iter().next())
     }
@@ -258,19 +284,33 @@ mod tests {
     }
 
     #[test]
-    fn latest_for_matches_the_whole_provenance_not_just_the_newest_run() {
+    fn latest_full_for_matches_the_whole_provenance_not_just_the_newest_run() {
         let (_dir, store) = store();
         let first = store.save(&sample_run(&[true])).unwrap();
         let other = RunProvenance { model: "opus".into(), ..provenance() };
         store.save(&EvalRun::new(chrono::Utc::now(), other.clone(), 1, false, Vec::new())).unwrap();
 
-        let for_default = store.latest_for(&provenance()).unwrap().unwrap();
-        let for_other = store.latest_for(&other).unwrap().unwrap();
+        let for_default = store.latest_full_for(&provenance()).unwrap().unwrap();
+        let for_other = store.latest_full_for(&other).unwrap().unwrap();
         let stale = RunProvenance { prompt_hash: "x".into(), ..provenance() };
 
         assert_eq!(for_default.id, first);
         assert_eq!(for_other.provenance.model, "opus");
-        assert!(store.latest_for(&stale).unwrap().is_none());
+        assert!(store.latest_full_for(&stale).unwrap().is_none());
+    }
+
+    #[test]
+    fn lookups_by_model_skip_partial_runs_and_the_prompt_lookup_ignores_the_cli_version() {
+        let (_dir, store) = store();
+        let newer_cli = RunProvenance { claude_cli_version: "2.0".into(), ..provenance() };
+        let full = store.save(&sample_run(&[true])).unwrap();
+        store.save(&sample_run(&[true]).with_partial(true)).unwrap();
+
+        assert_eq!(store.latest_full_for(&provenance()).unwrap().unwrap().id, full);
+        assert!(store.latest_full_for(&newer_cli).unwrap().is_none());
+        assert_eq!(store.latest_full_with("m", &provenance().prompt_hash).unwrap().unwrap().id, full);
+        assert!(store.latest_full_with("m", "other").unwrap().is_none());
+        assert!(store.latest_full_with("opus", &provenance().prompt_hash).unwrap().is_none());
     }
 
     #[test]

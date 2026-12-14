@@ -3,6 +3,7 @@ use std::fmt::Write;
 use qgate_eval::domain::compare::Comparison;
 use qgate_eval::domain::local_case::{LocalCase, LocalCaseOrigin};
 use qgate_eval::domain::run::{CaseSummary, EvalRun};
+use qgate_eval::domain::scoring::CriterionVerdict;
 use qgate_eval::domain::stats::Stat;
 use qgate_eval::domain::test_outcome::TestsOutcome;
 
@@ -100,6 +101,7 @@ pub fn render_run(run: &EvalRun, comparison: Option<&Comparison>) -> String {
         }
     }
     render_false_positives(&mut out, run);
+    render_wrong_criteria(&mut out, run);
     render_tests(&mut out, run);
     render_skipped(&mut out, run);
     let _ = writeln!(
@@ -132,6 +134,31 @@ fn render_tests(out: &mut String, run: &EvalRun) {
     for result in &run.results {
         let summary = result.tests.as_ref().map_or_else(|| "no outcome recorded".to_string(), TestsOutcome::summary);
         let _ = writeln!(out, "  {} run {}: {summary}", result.case_id, result.repetition + 1);
+    }
+}
+
+fn render_wrong_criteria(out: &mut String, run: &EvalRun) {
+    let wrong: Vec<_> = run
+        .results
+        .iter()
+        .flat_map(|r| r.criteria.iter().map(move |c| (r, c)))
+        .filter(|(_, c)| c.verdict != CriterionVerdict::Correct)
+        .collect();
+    if wrong.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\ncriteria not judged as expected");
+    for (result, criterion) in wrong {
+        let _ = writeln!(
+            out,
+            "  {} run {}: AC-{} expected {}, got {}: {}",
+            result.case_id,
+            result.repetition + 1,
+            criterion.index + 1,
+            criterion.expect.as_str(),
+            criterion.actual.as_str(),
+            if criterion.explanation.is_empty() { &criterion.text } else { &criterion.explanation }
+        );
     }
 }
 
@@ -368,12 +395,31 @@ mod tests {
             expect: qgate_eval::domain::case::ExpectedStatus::Met,
             actual: qgate_review::application::CriterionStatus::Met,
             verdict: qgate_eval::domain::scoring::CriterionVerdict::Correct,
+            explanation: String::new(),
         }];
 
         let text = render_run(&run(1, vec![result], 1), None);
 
         let row = text.lines().find(|l| l.starts_with("a ")).unwrap();
         assert!(row.contains("1/1") && row.contains(" - "), "{row}");
+    }
+
+    #[test]
+    fn criteria_that_were_not_judged_as_expected_are_listed_with_the_reason() {
+        let mut result = score("a", 0, &[], 0);
+        result.criteria = vec![qgate_eval::domain::scoring::CriterionOutcome {
+            index: 1,
+            text: "c".into(),
+            expect: qgate_eval::domain::case::ExpectedStatus::Met,
+            actual: qgate_review::application::CriterionStatus::Unclear,
+            verdict: CriterionVerdict::Unclear,
+            explanation: "needs a human check".into(),
+        }];
+
+        let text = render_run(&run(1, vec![result], 1), None);
+
+        assert!(text.contains("a run 1: AC-2 expected met, got unclear: needs a human check"), "{text}");
+        assert!(!render_run(&run(1, vec![score("a", 0, &[], 0)], 1), None).contains("not judged as expected"));
     }
 
     #[test]

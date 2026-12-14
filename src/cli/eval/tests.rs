@@ -122,6 +122,7 @@ fn run_args(cases: &Path) -> EvalRunArgs {
         only: Vec::new(),
         runs: 1,
         with_tests: false,
+        resume: false,
         baseline: None,
         max_drop: 0.05,
         json: true,
@@ -425,12 +426,14 @@ async fn importing_an_unknown_run_exits_with_the_error_code() {
 }
 
 #[tokio::test]
-async fn current_provenance_uses_the_default_review_model() {
+async fn current_provenance_uses_the_model_chosen_in_the_settings() {
     let work = tempfile::tempdir().unwrap();
+    let context = context(work.path(), true);
+    context.server.write().unwrap().llm.model = "claude-sonnet-5-5".into();
 
-    let provenance = ContextProvenance::new(context(work.path(), true)).current().await;
+    let provenance = ContextProvenance::new(context).current().await;
 
-    assert_eq!(provenance.model, Config::default().llm.model.trim());
+    assert_eq!(provenance.model, "claude-sonnet-5-5");
     assert_eq!(provenance.prompt_hash.len(), 64);
 }
 
@@ -499,6 +502,35 @@ async fn the_recorded_provenance_is_the_model_actually_used() {
     assert_eq!(code, ExitCode::from(EXIT_EVAL_OK));
     let stored = open_store(&context).unwrap().latest().unwrap().unwrap();
     assert_eq!(stored.provenance.model, "claude-sonnet-5-5");
+}
+
+#[tokio::test]
+async fn resume_without_a_stopped_run_is_an_error_and_reviews_nothing() {
+    let work = tempfile::tempdir().unwrap();
+    let cases = work.path().join("cases");
+    write_case(&cases);
+    let context = context(work.path(), true);
+
+    let error = run(context.clone(), EvalRunArgs { resume: true, ..run_args(&cases) }).await.unwrap_err();
+
+    assert!(error.to_string().contains("no unfinished eval run"), "{error}");
+    assert!(open_store(&context).unwrap().latest().unwrap().is_none());
+}
+
+#[test]
+fn the_settings_hash_follows_the_review_settings_and_the_agents_only_when_they_run() {
+    let work = tempfile::tempdir().unwrap();
+    let context = context(work.path(), true);
+    let config = resolve_config(&context, &run_args(work.path())).unwrap();
+    let mut changed = config.clone();
+    changed.llm.effort = qgate_settings::application::Effort::Max;
+    let hash = |config: &Config, with_tests| settings_hash(&context, config, with_tests).unwrap();
+    let (plain, with_tests) = (hash(&config, false), hash(&config, true));
+
+    assert_ne!(plain, hash(&changed, false));
+    context.server.write().unwrap().agents.model = "other".into();
+    assert_eq!(plain, hash(&config, false));
+    assert_ne!(with_tests, hash(&config, true));
 }
 
 #[test]

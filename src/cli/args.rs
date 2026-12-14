@@ -63,6 +63,9 @@ pub struct EvalRunArgs {
     pub runs: u32,
     #[arg(long)]
     pub with_tests: bool,
+    /// Continue the last stopped run with the same setup instead of repeating its finished cases.
+    #[arg(long)]
+    pub resume: bool,
     #[arg(long, value_name = "latest|ID")]
     pub baseline: Option<BaselineRef>,
     #[arg(long, default_value_t = DEFAULT_MAX_DROP)]

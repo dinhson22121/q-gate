@@ -6,6 +6,7 @@ pub mod run;
 pub mod scoring;
 pub mod stats;
 pub mod test_outcome;
+pub mod unfinished;
 
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;

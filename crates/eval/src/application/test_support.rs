@@ -7,12 +7,14 @@ use futures::future::BoxFuture;
 
 use super::ports::{
     CaseRepository, CaseWorkspace, Clock, CommitWorkspace, EvalError, EvalStore, Insertion, LoadedCase,
-    LocalCaseFilter, LocalCaseStore, MaterializedRepo, NewCase, ReviewJob, ReviewRunner,
+    LocalCaseFilter, LocalCaseStore, MaterializedRepo, NewCase, ReviewJob, ReviewRunner, UnfinishedRuns,
 };
 use crate::domain::case::parse_case;
 use crate::domain::fixtures::score;
 use crate::domain::local_case::{LocalCase, LocalCaseStatus};
 use crate::domain::run::EvalRun;
+use crate::domain::scoring::CaseScore;
+use crate::domain::unfinished::{RunSetup, UnfinishedRun};
 use qgate_history::application::RunProvenance;
 use qgate_review::application::{
     Category, CriterionAssessment, CriterionStatus, Requirements, RequirementsReport, ReviewReport, Severity,
@@ -20,6 +22,17 @@ use qgate_review::application::{
 
 pub fn provenance() -> RunProvenance {
     RunProvenance { model: "m".into(), claude_cli_version: "1.0".into(), prompt_hash: "h".repeat(64) }
+}
+
+pub fn setup() -> RunSetup {
+    RunSetup {
+        provenance: provenance(),
+        settings_hash: "s".into(),
+        runs_per_case: 1,
+        with_tests: false,
+        custom_cases: false,
+        only: Vec::new(),
+    }
 }
 
 pub fn fixed_clock() -> Clock {
@@ -169,8 +182,15 @@ impl EvalStore for MemoryStore {
         Ok(self.runs.lock().unwrap().last().cloned())
     }
 
-    fn latest_for(&self, provenance: &RunProvenance) -> Result<Option<EvalRun>, EvalError> {
-        Ok(self.runs.lock().unwrap().iter().rev().find(|r| &r.provenance == provenance).cloned())
+    fn latest_full_for(&self, provenance: &RunProvenance) -> Result<Option<EvalRun>, EvalError> {
+        Ok(self.runs.lock().unwrap().iter().rev().find(|r| !r.partial && &r.provenance == provenance).cloned())
+    }
+
+    fn latest_full_with(&self, model: &str, prompt_hash: &str) -> Result<Option<EvalRun>, EvalError> {
+        let runs = self.runs.lock().unwrap();
+        let matches =
+            |r: &&EvalRun| !r.partial && r.provenance.model == model && r.provenance.prompt_hash == prompt_hash;
+        Ok(runs.iter().rev().find(matches).cloned())
     }
 
     fn latest_full(&self) -> Result<Option<EvalRun>, EvalError> {
@@ -183,6 +203,46 @@ impl EvalStore for MemoryStore {
 
     fn list(&self, limit: u32) -> Result<Vec<EvalRun>, EvalError> {
         Ok(self.runs.lock().unwrap().iter().rev().take(limit as usize).cloned().collect())
+    }
+}
+
+#[derive(Default)]
+pub struct MemoryUnfinished {
+    runs: Mutex<Vec<(RunSetup, UnfinishedRun)>>,
+    started: Mutex<i64>,
+}
+
+impl MemoryUnfinished {
+    pub fn count(&self) -> usize {
+        self.runs.lock().unwrap().len()
+    }
+}
+
+impl UnfinishedRuns for MemoryUnfinished {
+    fn begin(&self, setup: &RunSetup, _at: chrono::DateTime<chrono::Utc>) -> Result<i64, EvalError> {
+        let mut started = self.started.lock().unwrap();
+        *started += 1;
+        self.runs.lock().unwrap().push((setup.clone(), UnfinishedRun { id: *started, results: Vec::new() }));
+        Ok(*started)
+    }
+
+    fn record(&self, id: i64, result: &CaseScore) -> Result<(), EvalError> {
+        let mut runs = self.runs.lock().unwrap();
+        let (_, run) = runs.iter_mut().find(|(_, run)| run.id == id).expect("the run was begun");
+        run.results.retain(|r| (&r.case_id, r.repetition) != (&result.case_id, result.repetition));
+        run.results.push(result.clone());
+        Ok(())
+    }
+
+    fn find_unfinished(&self, setup: &RunSetup) -> Result<Option<UnfinishedRun>, EvalError> {
+        let runs = self.runs.lock().unwrap();
+        let found = runs.iter().rev().find(|(stored, run)| stored == setup && !run.results.is_empty());
+        Ok(found.map(|(_, run)| run.clone()))
+    }
+
+    fn finish(&self, id: i64, setup: &RunSetup) -> Result<(), EvalError> {
+        self.runs.lock().unwrap().retain(|(stored, run)| stored != setup || run.id > id);
+        Ok(())
     }
 }
 

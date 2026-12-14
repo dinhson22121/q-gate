@@ -9,8 +9,8 @@ pub use crate::domain::{
 };
 pub use credentials::{CredentialError, CredentialStore, delete_secret, resolve, store_secret};
 pub use server_settings::{
-    EffectiveConfig, EnvLookup, LoadEffectiveSettings, ResolveEffectiveConfig, SeedConfigSource, ServerConfigStore,
-    SettingsDeps, SettingsError, StoredSettings,
+    EffectiveConfig, EnvLookup, LoadEffectiveSettings, ModelEvidence, ResolveEffectiveConfig, SeedConfigSource,
+    ServerConfigStore, SettingsDeps, SettingsError, StoredSettings,
 };
 
 pub type SharedServerConfig = std::sync::Arc<std::sync::RwLock<ServerConfig>>;

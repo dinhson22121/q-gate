@@ -129,8 +129,9 @@ impl<'a> PreviewImport<'a> {
         let current = GetSettings::new(self.deps).execute().map_err(storage)?.config;
         let now = PortableSettings::from_server(&current);
         let export = verified.export;
+        let next = export.settings.applied_to(&current);
         Ok(ImportPreview {
-            loosened: config_loosenings(&current, &export.settings.applied_to(&current)),
+            loosened: [config_loosenings(&current, &next), self.deps.unmeasured_models(&current, &next)].concat(),
             check_commands: check_command_changes(&current.checks, &export.settings.checks),
             changes: changes(&to_value(&now)?, &to_value(&export.settings)?),
             warnings: stale_warning(&export.exported_at, Utc::now()).into_iter().collect(),

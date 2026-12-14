@@ -48,7 +48,7 @@ impl ContextProvenance {
 
 impl CurrentProvenance for ContextProvenance {
     fn current<'a>(&'a self) -> BoxFuture<'a, RunProvenance> {
-        Box::pin(async move { self.context.provenance(&Config::default().llm.model).await })
+        Box::pin(async move { self.context.provenance(&self.context.server().llm.model).await })
     }
 }
 
