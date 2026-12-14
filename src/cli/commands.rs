@@ -10,14 +10,14 @@ use super::render::{DisplayFilter, TerminalView, render_json, render_terminal};
 use super::serve::{REPOS_FILE, repo_source, resolve_base_target};
 use super::tickets::build_source;
 use super::{EXIT_GATE_FAILED, EXIT_OK};
-use crate::history::application::Trigger;
-use crate::review::application::ReviewProgress;
-use crate::review::infrastructure::local_git::{DiffTarget, discover_root};
-use crate::review::infrastructure::snapshot::resolve_commit;
-use crate::settings::application::{CredentialName, delete_secret, store_secret};
-use crate::tickets::application::{TicketKey, TicketSource};
-use crate::watch::application::ports::{RepoRegistry, RepoSource};
-use crate::watch::infrastructure::toml_registry::TomlRepoRegistry;
+use qgate_history::application::Trigger;
+use qgate_review::application::ReviewProgress;
+use qgate_review::infrastructure::local_git::{DiffTarget, discover_root};
+use qgate_review::infrastructure::snapshot::resolve_commit;
+use qgate_settings::application::{CredentialName, delete_secret, store_secret};
+use qgate_tickets::application::{TicketKey, TicketSource};
+use qgate_watch::application::ports::{RepoRegistry, RepoSource};
+use qgate_watch::infrastructure::toml_registry::TomlRepoRegistry;
 
 struct StderrProgress {
     enabled: bool,

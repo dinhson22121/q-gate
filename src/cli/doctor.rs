@@ -5,8 +5,8 @@ use super::fingerprint::current_provenance;
 use super::pipeline::AppContext;
 use super::serve::repo_source;
 use super::{EXIT_ERROR, EXIT_OK};
-use crate::history::application::RunProvenance;
-use crate::watch::application::ports::RepoSource;
+use qgate_history::application::RunProvenance;
+use qgate_watch::application::ports::RepoSource;
 
 const TOOLCHAINS: &[(&str, &str)] = &[
     ("git", "--version"),

@@ -1,0 +1,22 @@
+[package]
+name = "qgate-design"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+qgate-llm.workspace = true
+qgate-review.workspace = true
+chrono.workspace = true
+futures.workspace = true
+reqwest.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+qgate-llm = { workspace = true, features = ["test-support"] }
+wiremock.workspace = true

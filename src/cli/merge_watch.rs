@@ -5,17 +5,17 @@ use futures::future::BoxFuture;
 
 use super::pipeline::AppContext;
 use super::runtime::{LiveRepoSource, WatchRuntime};
-use crate::eval::application::{
+use qgate_eval::application::{
     AddLocalCase, AutoImportConfig, AutoImportMerged, AutoImportSettings, MergeWatchedRepo, MergeWatchedRepos,
     WatchMerges,
 };
-use crate::eval::infrastructure::SqliteEvalStore;
-use crate::eval::infrastructure::merge_candidates::HistoryMergeCandidates;
-use crate::eval::infrastructure::merge_detector::GitMergeDetector;
-use crate::feedback::application::FeedbackService;
-use crate::history::application::RunRepository;
-use crate::watch::application::ports::RepoSource;
-use crate::watch::infrastructure::base_branch::watched_base_refs;
+use qgate_eval::infrastructure::SqliteEvalStore;
+use qgate_eval::infrastructure::merge_candidates::HistoryMergeCandidates;
+use qgate_eval::infrastructure::merge_detector::GitMergeDetector;
+use qgate_feedback::application::FeedbackService;
+use qgate_history::application::RunRepository;
+use qgate_watch::application::ports::RepoSource;
+use qgate_watch::infrastructure::base_branch::watched_base_refs;
 
 const MERGE_POLL_INTERVAL: Duration = Duration::from_secs(15);
 

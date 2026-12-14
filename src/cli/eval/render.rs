@@ -1,10 +1,10 @@
 use std::fmt::Write;
 
-use crate::eval::domain::compare::Comparison;
-use crate::eval::domain::local_case::{LocalCase, LocalCaseOrigin};
-use crate::eval::domain::run::{CaseSummary, EvalRun};
-use crate::eval::domain::stats::Stat;
-use crate::eval::domain::test_outcome::TestsOutcome;
+use qgate_eval::domain::compare::Comparison;
+use qgate_eval::domain::local_case::{LocalCase, LocalCaseOrigin};
+use qgate_eval::domain::run::{CaseSummary, EvalRun};
+use qgate_eval::domain::stats::Stat;
+use qgate_eval::domain::test_outcome::TestsOutcome;
 
 const CASE_WIDTH: usize = 34;
 
@@ -256,11 +256,11 @@ pub fn render_list(runs: &[EvalRun]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eval::domain::compare::compare;
-    use crate::eval::domain::fixtures::score;
-    use crate::history::application::RunProvenance;
+    use qgate_eval::domain::compare::compare;
+    use qgate_eval::domain::fixtures::score;
+    use qgate_history::application::RunProvenance;
 
-    fn run(id: i64, runs: Vec<crate::eval::domain::scoring::CaseScore>, runs_per_case: u32) -> EvalRun {
+    fn run(id: i64, runs: Vec<qgate_eval::domain::scoring::CaseScore>, runs_per_case: u32) -> EvalRun {
         let provenance =
             RunProvenance { model: "claude-x".into(), claude_cli_version: "2.0".into(), prompt_hash: "ab".repeat(32) };
         EvalRun { id, ..EvalRun::new(chrono::Utc::now(), provenance, runs_per_case, false, runs) }
@@ -297,7 +297,7 @@ mod tests {
 
     #[test]
     fn tests_section_lists_ran_and_skipped_cases() {
-        use crate::eval::domain::test_outcome::TestsOutcome;
+        use qgate_eval::domain::test_outcome::TestsOutcome;
         let mut ran = score("alpha", 0, &[true], 0);
         ran.tests = Some(TestsOutcome { ran: true, scenarios: 2, passed: 2, cost_usd: 0.3, ..TestsOutcome::default() });
         let mut skipped = score("beta", 0, &[true], 0);
@@ -362,12 +362,12 @@ mod tests {
     #[test]
     fn criteria_columns_and_undefined_metrics_use_dashes() {
         let mut result = score("a", 0, &[], 0);
-        result.criteria = vec![crate::eval::domain::scoring::CriterionOutcome {
+        result.criteria = vec![qgate_eval::domain::scoring::CriterionOutcome {
             index: 0,
             text: "c".into(),
-            expect: crate::eval::domain::case::ExpectedStatus::Met,
-            actual: crate::review::application::CriterionStatus::Met,
-            verdict: crate::eval::domain::scoring::CriterionVerdict::Correct,
+            expect: qgate_eval::domain::case::ExpectedStatus::Met,
+            actual: qgate_review::application::CriterionStatus::Met,
+            verdict: qgate_eval::domain::scoring::CriterionVerdict::Correct,
         }];
 
         let text = render_run(&run(1, vec![result], 1), None);
@@ -400,7 +400,7 @@ mod tests {
     #[test]
     fn skipped_local_cases_are_named_with_their_reason() {
         let skipped =
-            run(1, vec![score("a", 0, &[true], 0)], 1).with_skipped(vec![crate::eval::domain::run::SkippedCase {
+            run(1, vec![score("a", 0, &[true], 0)], 1).with_skipped(vec![qgate_eval::domain::run::SkippedCase {
                 case_id: "gone".into(),
                 reason: "commit 333 is no longer in /repos/shop".into(),
             }]);
@@ -414,14 +414,14 @@ mod tests {
 
     #[test]
     fn local_cases_list_origin_status_and_an_empty_hint() {
-        let case = crate::eval::domain::local_case::LocalCase::new(
-            crate::eval::domain::local_case::LocalCaseInput {
+        let case = qgate_eval::domain::local_case::LocalCase::new(
+            qgate_eval::domain::local_case::LocalCaseInput {
                 repo_name: "shop".into(),
                 repo_path: "/repos/shop".into(),
                 base_commit: "1".repeat(40),
                 head_commit: "2".repeat(40),
-                origin: crate::eval::domain::local_case::LocalCaseOrigin::Imported { run_id: 42 },
-                case: crate::eval::domain::case::parse_case(
+                origin: qgate_eval::domain::local_case::LocalCaseOrigin::Imported { run_id: 42 },
+                case: qgate_eval::domain::case::parse_case(
                     "id = \"run-42\"\nlanguage = \"go\"\n[[expected]]\nfile = \"a.go\"\nline = 1\ncategory = \"security\"\n",
                 )
                 .unwrap(),

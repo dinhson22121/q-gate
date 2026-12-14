@@ -3,18 +3,19 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
 
+use crate::adapters::GitScenarioSnapshots;
 use crate::cli::agents::{apply_agent_policy, build_agents, effort_name};
 use crate::cli::pipeline::{AppContext, HISTORY_DB_FILE};
-use crate::eval::application::{CurrentProvenance, EvalError, RepoModel, RepoModels, ReviewJob, ReviewRunner};
-use crate::history::application::RunProvenance;
-use crate::review::application::{AgentRun, NoProgress, ReviewChanges, ReviewReport, ReviewSettings};
-use crate::review::infrastructure::callers::CallgraphCallers;
-use crate::review::infrastructure::check_runner::ProcessCheckRunner;
-use crate::review::infrastructure::claude::{ClaudeAuditor, ClaudeReviewer};
-use crate::review::infrastructure::local_git::{DiffTarget, LocalGit};
-use crate::review::infrastructure::snapshot::{GitScenarioSnapshots, export_commit};
-use crate::settings::application::Config;
-use crate::watch::application::ports::RepoSource;
+use qgate_eval::application::{CurrentProvenance, EvalError, RepoModel, RepoModels, ReviewJob, ReviewRunner};
+use qgate_history::application::RunProvenance;
+use qgate_review::application::{AgentRun, NoProgress, ReviewChanges, ReviewReport, ReviewSettings};
+use qgate_review::infrastructure::callers::CallgraphCallers;
+use qgate_review::infrastructure::check_runner::ProcessCheckRunner;
+use qgate_review::infrastructure::claude::{ClaudeAuditor, ClaudeReviewer};
+use qgate_review::infrastructure::local_git::{DiffTarget, LocalGit};
+use qgate_review::infrastructure::snapshot::export_commit;
+use qgate_settings::application::Config;
+use qgate_watch::application::ports::RepoSource;
 
 pub struct CliReviewRunner {
     context: Arc<AppContext>,

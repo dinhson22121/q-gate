@@ -1,0 +1,30 @@
+[package]
+name = "qgate-conventions"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+qgate-llm.workspace = true
+qgate-review.workspace = true
+qgate-web.workspace = true
+axum.workspace = true
+chrono.workspace = true
+futures.workspace = true
+globset.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+qgate-web = { workspace = true, features = ["test-support"] }
+qgate-llm = { workspace = true, features = ["test-support"] }
+qgate-review = { workspace = true, features = ["test-support"] }
+qgate-history.workspace = true
+reqwest.workspace = true
+tempfile.workspace = true

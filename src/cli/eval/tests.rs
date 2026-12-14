@@ -7,19 +7,19 @@ use serde_json::{Value, json};
 use super::runner::ContextProvenance;
 use super::*;
 use crate::cli::args::{CaseAction, CaseStatusFilter, CasesArgs};
-use crate::eval::application::{
+use qgate_eval::application::{
     BaseFile, CaseRepository, CaseWorkspace, CurrentProvenance, NewCase, ReviewJob, ReviewRunner,
 };
-use crate::eval::application::{EvalError, EvalStore, Insertion, LocalCaseFilter, LocalCaseStore};
-use crate::eval::domain::case::parse_case;
-use crate::eval::domain::local_case::{LocalCase, LocalCaseInput, LocalCaseOrigin, LocalCaseStatus};
-use crate::eval::domain::scoring::CaseSource;
-use crate::feedback::application::{FindingFacts, Scope, Verdict};
-use crate::history::application::{RecordRun, ReviewRun};
-use crate::history::domain::fixtures::{at, live_run};
-use crate::llm::{LlmError, Structured, StructuredModel, Usage};
-use crate::settings::application::ServerConfig;
-use crate::settings::infrastructure::{AppPaths, FileStore};
+use qgate_eval::application::{EvalError, EvalStore, Insertion, LocalCaseFilter, LocalCaseStore};
+use qgate_eval::domain::case::parse_case;
+use qgate_eval::domain::local_case::{LocalCase, LocalCaseInput, LocalCaseOrigin, LocalCaseStatus};
+use qgate_eval::domain::scoring::CaseSource;
+use qgate_feedback::application::{FindingFacts, Scope, Verdict};
+use qgate_history::application::{RecordRun, ReviewRun};
+use qgate_history::domain::fixtures::{at, live_run};
+use qgate_llm::{LlmError, Structured, StructuredModel, Usage};
+use qgate_settings::application::ServerConfig;
+use qgate_settings::infrastructure::{AppPaths, FileStore};
 
 const QUERY_LINE: &str = "db.Query(\"SELECT * FROM users WHERE id=\" + id)";
 const CALL_COST_USD: f64 = 0.25;
@@ -99,7 +99,7 @@ fn context(dir: &Path, reports_the_bug: bool) -> Arc<AppContext> {
         AppPaths::with_dirs(dir.join("config"), dir.join("data")),
         Arc::new(std::sync::RwLock::new(ServerConfig::default())),
         Arc::new(store),
-        Arc::new(crate::settings::infrastructure::SqliteServerConfigStore::open(dir.join("data/qgate.db")).unwrap()),
+        Arc::new(qgate_settings::infrastructure::SqliteServerConfigStore::open(dir.join("data/qgate.db")).unwrap()),
         Arc::new(|_: &str| None),
     );
     context.model_override = Some(Arc::new(ScriptedModel { reports_the_bug }));
@@ -436,7 +436,7 @@ async fn current_provenance_uses_the_default_review_model() {
 
 #[test]
 fn progress_lines_do_not_panic() {
-    let score = crate::eval::domain::fixtures::score("a", 0, &[true], 0);
+    let score = qgate_eval::domain::fixtures::score("a", 0, &[true], 0);
 
     StderrProgress.scored(&score, 1, 1);
 }
@@ -470,17 +470,17 @@ fn flags_override_the_global_settings_which_override_the_defaults() {
     let work = tempfile::tempdir().unwrap();
     let context = context(work.path(), true);
     context.server.write().unwrap().llm.model = "claude-sonnet-5-5".into();
-    context.server.write().unwrap().gate.fail_on = crate::review::application::Severity::Minor;
+    context.server.write().unwrap().gate.fail_on = qgate_review::application::Severity::Minor;
     let args =
         |model: Option<&str>, effort| EvalRunArgs { model: model.map(String::from), effort, ..run_args(work.path()) };
 
     let from_settings = resolve_config(&context, &args(None, None)).unwrap();
     let overridden =
-        resolve_config(&context, &args(Some("claude-opus-5-5"), Some(crate::settings::application::Effort::Max)))
+        resolve_config(&context, &args(Some("claude-opus-5-5"), Some(qgate_settings::application::Effort::Max)))
             .unwrap();
 
     assert_eq!(from_settings.llm.model, "claude-sonnet-5-5");
-    assert_eq!(from_settings.gate.fail_on, crate::review::application::Severity::Minor);
+    assert_eq!(from_settings.gate.fail_on, qgate_review::application::Severity::Minor);
     assert_eq!(from_settings.gate, overridden.gate);
     assert_eq!(overridden.llm.model, "claude-opus-5-5");
     assert_eq!(overridden.llm.effort.as_str(), "max");
@@ -525,12 +525,12 @@ fn model_and_effort_flags_are_validated() {
     assert!(parse(&["--effort", "extreme"]).is_err());
 }
 
-struct FixedRepos(Vec<crate::watch::domain::repo::WatchedRepo>);
+struct FixedRepos(Vec<qgate_watch::domain::repo::WatchedRepo>);
 
-impl crate::watch::application::ports::RepoSource for FixedRepos {
+impl qgate_watch::application::ports::RepoSource for FixedRepos {
     async fn list(
         &self,
-    ) -> Result<Vec<crate::watch::domain::repo::WatchedRepo>, crate::watch::application::ports::WatchError> {
+    ) -> Result<Vec<qgate_watch::domain::repo::WatchedRepo>, qgate_watch::application::ports::WatchError> {
         Ok(self.0.clone())
     }
 }
@@ -538,8 +538,8 @@ impl crate::watch::application::ports::RepoSource for FixedRepos {
 #[tokio::test]
 async fn registered_repos_report_the_global_model() {
     use crate::cli::eval::runner::RegisteredRepoModels;
-    use crate::eval::application::RepoModels;
-    use crate::watch::domain::repo::WatchedRepo;
+    use qgate_eval::application::RepoModels;
+    use qgate_watch::domain::repo::WatchedRepo;
     let dir = tempfile::tempdir().unwrap();
     let (first, second) = (dir.path().join("first"), dir.path().join("second"));
     let context = context(dir.path(), true);

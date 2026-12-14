@@ -9,52 +9,51 @@ use super::agents::{apply_agent_policy, build_agents, effort_name};
 use super::caching::{ReviewCache, cache_tags, wrap_test_agent};
 use super::fingerprint::current_provenance;
 use super::tickets::{TicketLoad, load_ticket_context};
-use crate::cache::application::NoCacheTrailer;
-use crate::changeover::application::RunActivity;
-use crate::conventions::application::{RulebookStore, repo_key};
-use crate::conventions::infrastructure::SqliteRulebookStore;
-use crate::egress::application::{BlockedHostsSource, ListBlockedHosts};
-use crate::egress::infrastructure::{ExchangeDir, exchange_dir};
-use crate::feedback::application::{CriterionVerifications, FeedbackService};
-use crate::feedback::infrastructure::SqliteFeedbackStore;
-use crate::handoff::application::{RunMeta as HandoffRunMeta, render_review_markdown};
-use crate::handoff::domain::{BlockingRules, HandoffInput, RunMeta as HandoffMeta};
-use crate::handoff::{ExportReview, FsReviewFileSink};
-use crate::history::application::{RecordRun, ReviewRun, RunProvenance, RunRepository, RunStatus, Trigger};
-use crate::history::infrastructure::SqliteRunRepository;
-use crate::llm::{CliClient, CliConfig, LlmError, StructuredModel};
-use crate::review::application::redaction::redact_report;
-use crate::review::application::work_in_progress::subject_marks_in_progress;
-use crate::review::application::{
+use crate::adapters::{
+    GitScenarioSnapshots, StoredFeedback, StoredHumanVerifications, languages_from_settings, rulebook_boundaries,
+};
+use qgate_cache::application::NoCacheTrailer;
+use qgate_changeover::application::RunActivity;
+use qgate_conventions::application::{RulebookStore, repo_key};
+use qgate_conventions::infrastructure::SqliteRulebookStore;
+use qgate_egress::application::{BlockedHostsSource, ListBlockedHosts};
+use qgate_egress::infrastructure::{ExchangeDir, exchange_dir};
+use qgate_feedback::application::{CriterionVerifications, FeedbackService};
+use qgate_feedback::infrastructure::SqliteFeedbackStore;
+use qgate_handoff::application::{RunMeta as HandoffRunMeta, render_review_markdown};
+use qgate_handoff::domain::{BlockingRules, HandoffInput, RunMeta as HandoffMeta};
+use qgate_handoff::{ExportReview, FsReviewFileSink};
+use qgate_history::application::{RecordRun, ReviewRun, RunProvenance, RunRepository, RunStatus, Trigger};
+use qgate_history::infrastructure::SqliteRunRepository;
+use qgate_llm::{CliClient, CliConfig, LlmError, StructuredModel};
+use qgate_review::application::redaction::redact_report;
+use qgate_review::application::work_in_progress::subject_marks_in_progress;
+use qgate_review::application::{
     AgentPlan, AgentRun, CachingCodeReviewer, GateStamp, Requirements, ReviewChanges, ReviewPreflight, ReviewProgress,
     ReviewReport, ReviewSettings, RunSupplementaryChecks, SettingsStamp, SupplementarySettings, TicketContext,
 };
-use crate::review::infrastructure::callers::CallgraphCallers;
-use crate::review::infrastructure::check_runner::ProcessCheckRunner;
-use crate::review::infrastructure::claude::{ClaudeAuditor, ClaudeReviewer, prompt_fingerprint};
-use crate::review::infrastructure::claude_preflight::ClaudePreflight;
-use crate::review::infrastructure::commit_snapshots::GitCommitSnapshots;
-use crate::review::infrastructure::feedback::StoredFeedback;
-use crate::review::infrastructure::guidelines::load_guidelines;
-use crate::review::infrastructure::human_verifications::StoredHumanVerifications;
-use crate::review::infrastructure::local_git::{DiffTarget, LocalGit};
-use crate::review::infrastructure::snapshot::{GitScenarioSnapshots, commit_messages, export_commit};
-use crate::review::infrastructure::tool_checks::{
-    GitCommitChanges, QualityTools, RegressionTools, languages_from_settings, rulebook_boundaries,
-};
-use crate::review::infrastructure::working_tree_snapshot::export_working_tree;
-use crate::sandbox::application::ExecBackend;
-use crate::sandbox::infrastructure::{backend_from_env, work_dir};
-use crate::settings::application::{
+use qgate_review::infrastructure::callers::CallgraphCallers;
+use qgate_review::infrastructure::check_runner::ProcessCheckRunner;
+use qgate_review::infrastructure::claude::{ClaudeAuditor, ClaudeReviewer, prompt_fingerprint};
+use qgate_review::infrastructure::claude_preflight::ClaudePreflight;
+use qgate_review::infrastructure::commit_snapshots::GitCommitSnapshots;
+use qgate_review::infrastructure::guidelines::load_guidelines;
+use qgate_review::infrastructure::local_git::{DiffTarget, LocalGit};
+use qgate_review::infrastructure::snapshot::{commit_messages, export_commit};
+use qgate_review::infrastructure::tool_checks::{GitCommitChanges, QualityTools, RegressionTools};
+use qgate_review::infrastructure::working_tree_snapshot::export_working_tree;
+use qgate_sandbox::application::ExecBackend;
+use qgate_sandbox::infrastructure::{backend_from_env, work_dir};
+use qgate_settings::application::{
     Config, CredentialName, CredentialStore, EffectiveConfig, EnvLookup, LoadEffectiveSettings, ResolveEffectiveConfig,
     Secret, ServerConfig, ServerConfigStore, SettingsDeps, SharedServerConfig,
 };
-use crate::settings::infrastructure::{
+use qgate_settings::infrastructure::{
     AppPaths, SqliteServerConfigStore, TomlSeedSource, default_store, process_env, resolve_credential,
 };
-use crate::tickets::application::{InferCriteria, LoadOptions, LoadedTickets, TicketCache};
-use crate::tickets::domain::extract_implemented_keys;
-use crate::tickets::infrastructure::SqliteTicketCache;
+use qgate_tickets::application::{InferCriteria, LoadOptions, LoadedTickets, TicketCache};
+use qgate_tickets::domain::extract_implemented_keys;
+use qgate_tickets::infrastructure::SqliteTicketCache;
 
 pub(super) const HISTORY_DB_FILE: &str = "qgate.db";
 const MAX_GUIDELINE_BYTES: usize = 20 * 1024;
@@ -298,7 +297,7 @@ impl ReviewPipeline {
             let agent_tags = cache_tags(
                 &server.agents.model,
                 effort_name(&server),
-                crate::testing::application::prompt_fingerprint(),
+                qgate_testing::application::prompt_fingerprint(),
             );
             wrap_test_agent(&mut agents.suite, &cache, ids.clone(), agent_tags);
         }
@@ -616,8 +615,8 @@ mod pipeline_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review::application::{AcceptanceCriterion, ReviewError};
-    use crate::tickets::application::UncoveredTicket;
+    use qgate_review::application::{AcceptanceCriterion, ReviewError};
+    use qgate_tickets::application::UncoveredTicket;
 
     fn loaded(criteria: Vec<AcceptanceCriterion>, description: &str) -> LoadedTickets {
         let uncovered = criteria
@@ -638,10 +637,10 @@ mod tests {
         }
     }
 
-    fn inferrer(answer: serde_json::Value, dir: &tempfile::TempDir) -> (InferCriteria, Arc<crate::llm::FakeModel>) {
-        let model = Arc::new(crate::llm::FakeModel::answering(answer));
+    fn inferrer(answer: serde_json::Value, dir: &tempfile::TempDir) -> (InferCriteria, Arc<qgate_llm::FakeModel>) {
+        let model = Arc::new(qgate_llm::FakeModel::answering(answer));
         let cache = Arc::new(SqliteTicketCache::open(dir.path().join("q.db")).unwrap());
-        let inferrer = crate::tickets::infrastructure::ClaudeCriteriaInferrer::new(model.clone());
+        let inferrer = qgate_tickets::infrastructure::ClaudeCriteriaInferrer::new(model.clone());
         (InferCriteria::new(Arc::new(inferrer), cache), model)
     }
 

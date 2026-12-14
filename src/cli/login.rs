@@ -5,10 +5,10 @@ use anyhow::{Context, Result};
 
 use super::EXIT_OK;
 use super::pipeline::AppContext;
-use crate::access::api::LOGIN_PATH;
-use crate::access::application::{ENV_DASHBOARD_TOKEN, ResolveDashboardSecret};
-use crate::access::domain::DashboardSecret;
-use crate::access::infrastructure::FileSecretStore;
+use qgate_access::api::LOGIN_PATH;
+use qgate_access::application::{ENV_DASHBOARD_TOKEN, ResolveDashboardSecret};
+use qgate_access::domain::DashboardSecret;
+use qgate_access::infrastructure::FileSecretStore;
 
 const ENV_DASHBOARD_PORT: &str = "QGATE_DASHBOARD_PORT";
 const LOOPBACK_HOST: &str = "localhost";
@@ -48,8 +48,8 @@ mod tests {
     use std::sync::{Arc, RwLock};
 
     use super::*;
-    use crate::settings::application::ServerConfig;
-    use crate::settings::infrastructure::{AppPaths, FileStore, SqliteServerConfigStore};
+    use qgate_settings::application::ServerConfig;
+    use qgate_settings::infrastructure::{AppPaths, FileStore, SqliteServerConfigStore};
 
     const ENV_SECRET: &str = "env-secret-0123456789-0123456789-abc";
 

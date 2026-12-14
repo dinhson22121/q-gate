@@ -6,18 +6,18 @@ use anyhow::{Context, Result};
 use futures::future::BoxFuture;
 
 use super::pipeline::AppContext;
-use crate::changeover::application::{AppliedChange, ChangeApplier, ChangeLimits, ChangeNotifier};
-use crate::changeover::domain::{Job, JobKind};
-use crate::settings::application::SettingsDeps;
-use crate::settings::application::transfer::{ApplyImport, ImportConfirmation, KeyRing};
-use crate::settings::domain::{RESTART_REQUIRED_FIELDS, ReposConfig, ServerConfig, ServerWatchConfig};
-use crate::watch::application::ports::{Notifier, RepoSource, WatchError, WatchedRepo};
-use crate::watch::application::watch_commits::{LiveWatchConfig, WatchConfig};
-use crate::watch::infrastructure::composite_registry::CompositeRegistry;
-use crate::watch::infrastructure::log_notifier::{LogNotifier, TeeNotifier};
-use crate::watch::infrastructure::scan_registry::ScanRepoRegistry;
-use crate::watch::infrastructure::toml_registry::TomlRepoRegistry;
-use crate::watch::infrastructure::webhook_notifier::WebhookNotifier;
+use qgate_changeover::application::{AppliedChange, ChangeApplier, ChangeLimits, ChangeNotifier};
+use qgate_changeover::domain::{Job, JobKind};
+use qgate_settings::application::SettingsDeps;
+use qgate_settings::application::transfer::{ApplyImport, ImportConfirmation, KeyRing};
+use qgate_settings::domain::{RESTART_REQUIRED_FIELDS, ReposConfig, ServerConfig, ServerWatchConfig};
+use qgate_watch::application::ports::{Notifier, RepoSource, WatchError, WatchedRepo};
+use qgate_watch::application::watch_commits::{LiveWatchConfig, WatchConfig};
+use qgate_watch::infrastructure::composite_registry::CompositeRegistry;
+use qgate_watch::infrastructure::log_notifier::{LogNotifier, TeeNotifier};
+use qgate_watch::infrastructure::scan_registry::ScanRepoRegistry;
+use qgate_watch::infrastructure::toml_registry::TomlRepoRegistry;
+use qgate_watch::infrastructure::webhook_notifier::WebhookNotifier;
 
 struct Applied {
     watch: ServerWatchConfig,
@@ -190,9 +190,9 @@ impl ChangeApplier for ChangeDispatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::settings::application::server_settings::{GetSettings, UpdateSettings, WebhookChange};
-    use crate::settings::application::transfer::ExportSettings;
-    use crate::settings::infrastructure::{AppPaths, FileStore, SqliteKeyRing, SqliteServerConfigStore};
+    use qgate_settings::application::server_settings::{GetSettings, UpdateSettings, WebhookChange};
+    use qgate_settings::application::transfer::ExportSettings;
+    use qgate_settings::infrastructure::{AppPaths, FileStore, SqliteKeyRing, SqliteServerConfigStore};
 
     struct Fixture {
         context: Arc<AppContext>,
@@ -280,7 +280,7 @@ mod tests {
         let mut envelope = serde_json::to_value(export).unwrap();
         envelope["settings"]["report"]["min_severity"] = serde_json::json!("major");
         envelope.as_object_mut().unwrap().remove("signature");
-        let message = crate::settings::domain::transfer::signing_input(&envelope).unwrap();
+        let message = qgate_settings::domain::transfer::signing_input(&envelope).unwrap();
         envelope["signature"] = serde_json::json!(f.keys.sign(message.as_bytes()).unwrap());
 
         let applied = f.dispatcher.apply(&job(JobKind::Import, &envelope.to_string())).await.unwrap();
