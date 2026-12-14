@@ -1,0 +1,13 @@
+diff --git a/billing/charges.py b/billing/charges.py
+index daedaff..d9d448d 100644
+--- a/billing/charges.py
++++ b/billing/charges.py
+@@ -1,6 +1,6 @@
+-def charge(entries, account_id, amount_cents):
++def charge(entries, account_id, amount_cents, reason):
+     if amount_cents <= 0:
+         raise ValueError("amount_cents must be positive")
+-    entry = {"account_id": account_id, "amount_cents": amount_cents}
++    entry = {"account_id": account_id, "amount_cents": amount_cents, "reason": reason}
+     entries.append(entry)
+     return entry

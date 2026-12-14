@@ -67,11 +67,11 @@ pub fn audit_schema() -> Value {
         "index": integer("Zero-based position of the finding in the findings list, exactly as given."),
         "verdict": string_enum(["upheld", "contradicted", "unsupported"]),
         "counter_file": string(
-            "Path (exactly as given) of the file whose code contradicts the finding; empty unless verdict is contradicted."
+            "Path (exactly as given) of the changed file or caller whose code contradicts the finding; empty unless verdict is contradicted."
         ),
-        "counter_line": integer("Line in the new file where that contradicting code is; 0 unless contradicted."),
+        "counter_line": integer("Line where that contradicting code is, in the new file or at the caller; 0 unless contradicted."),
         "counter_quote": string(
-            "1-3 lines copied verbatim from the diff proving the change already handles what the finding claims is \
+            "1-3 lines copied verbatim from the diff or a caller proving the change already handles what the finding claims is \
              missing/wrong; empty unless contradicted."
         ),
         "reason": string("One line: why this verdict."),

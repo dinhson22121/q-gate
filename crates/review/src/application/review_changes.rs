@@ -122,8 +122,9 @@ impl BatchOutcome {
 }
 
 #[derive(Default)]
-struct AuditSpend {
+struct AuditRun {
     performed: bool,
+    note: Option<String>,
     usage: TokenUsage,
     cost_usd: Option<f64>,
 }
@@ -186,20 +187,33 @@ where
         }
     }
 
-    async fn audit(&self, change_set: &ChangeSet, verification: Verification) -> (Verification, AuditSpend) {
+    async fn audit(
+        &self,
+        change_set: &ChangeSet,
+        callers: &[CallerSite],
+        verification: Verification,
+    ) -> (Verification, AuditRun) {
         let Some(auditor) = &self.auditor else {
-            return (verification, AuditSpend::default());
+            return (verification, AuditRun::default());
         };
         if verification.accepted.is_empty() {
-            return (verification, AuditSpend::default());
+            return (verification, AuditRun::default());
         }
-        let input = AuditInput { files: &change_set.files, findings: &verification.accepted };
+        let input = AuditInput {
+            files: &change_set.files,
+            findings: &verification.accepted,
+            guidelines: &self.settings.guidelines,
+            callers,
+        };
         match auditor.audit(input).await {
             Ok(output) => {
-                let spend = AuditSpend { performed: true, usage: output.usage, cost_usd: output.cost_usd };
-                (apply_audit(change_set, verification, output.audits), spend)
+                let run = AuditRun { performed: true, note: None, usage: output.usage, cost_usd: output.cost_usd };
+                (apply_audit(change_set, callers, verification, output.audits), run)
             }
-            Err(_) => (verification, AuditSpend::default()),
+            Err(error) => {
+                let note = format!("the findings were not audited: {error}");
+                (verification, AuditRun { note: Some(note), ..AuditRun::default() })
+            }
         }
     }
 
@@ -273,7 +287,7 @@ where
 
         let change_set = ChangeSet { files: reviewable };
         let verification = verify_findings(&change_set, outcome.findings);
-        let (mut verification, audit) = self.audit(&change_set, verification).await;
+        let (mut verification, audit) = self.audit(&change_set, &callers.sites, verification).await;
         let policy = self.effective_gate();
         if policy.require_reproduce_for_critical {
             verification.accepted = demote_unproven(verification.accepted);
@@ -282,7 +296,7 @@ where
             let assessed = feedback.assess(&verification.accepted).await;
             verification.accepted = apply_feedback(verification.accepted, &assessed);
         }
-        let mut notes = Vec::new();
+        let mut notes = Vec::from_iter(audit.note);
         let mut assessment_usage = assessment.usage;
         let mut assessment_cost = assessment.cost_usd;
         let mut requirements_report = requirements.map(|r| verify_assessments(&change_set, r, assessment.assessments));
@@ -753,7 +767,36 @@ mod tests {
         let report = audited_use_case(auditor).execute(None, &NoProgress).await.unwrap();
         assert_eq!(report.findings.len(), 1);
         assert!(!report.audited);
+        assert_eq!(report.notes, ["the findings were not audited: API temporarily unavailable after retries: down"]);
         assert_eq!(report.estimated_cost_usd, Some(0.05));
+    }
+
+    #[derive(Default)]
+    struct RecordingAuditor(Mutex<Vec<(String, Vec<String>)>>);
+
+    impl FindingAuditor for RecordingAuditor {
+        fn audit<'a>(&'a self, input: AuditInput<'a>) -> BoxFuture<'a, Result<AuditOutput, ReviewerError>> {
+            let callers = input.callers.iter().map(|c| c.file.clone()).collect();
+            self.0.lock().unwrap().push((input.guidelines.to_string(), callers));
+            Box::pin(async { Ok(AuditOutput::default()) })
+        }
+    }
+
+    #[tokio::test]
+    async fn the_auditor_gets_the_guidelines_and_callers_the_reviewer_got() {
+        let reviewer =
+            FakeReviewer::new(vec![Ok(output(vec![finding("a.go", 1, Severity::Major, "total := compute(1)")], 0.05))]);
+        let settings = ReviewSettings { guidelines: "Prefer explicit errors.".into(), ..sequential() };
+        let auditor = Arc::new(RecordingAuditor::default());
+        let use_case = use_case(vec![go_file("a.go"), go_file("b.go")], reviewer, settings)
+            .with_callers(Arc::new(FakeCallers))
+            .with_auditor(auditor.clone());
+
+        use_case.execute(None, &NoProgress).await.unwrap();
+
+        let callers = vec!["api.go".to_string(), "job.go".to_string()];
+        assert_eq!(*use_case.reviewer.callers_seen.lock().unwrap(), [callers.clone()]);
+        assert_eq!(*auditor.0.lock().unwrap(), [("Prefer explicit errors.".to_string(), callers)]);
     }
 
     #[tokio::test]

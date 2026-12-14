@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 
-use super::prompt::{AUDIT_SYSTEM_PROMPT, audit_user_message};
+use super::prompt::{AUDIT_SYSTEM_PROMPT, audit_user_message, guidelines_block};
 use super::reviewer::{reviewer_error, spent};
 use super::schema::{AuditAnswer, audit_schema};
 use crate::application::ports::{AuditInput, AuditOutput, FindingAuditor, ReviewerError};
@@ -21,12 +21,10 @@ impl ClaudeAuditor {
 impl FindingAuditor for ClaudeAuditor {
     fn audit<'a>(&'a self, input: AuditInput<'a>) -> BoxFuture<'a, Result<AuditOutput, ReviewerError>> {
         Box::pin(async move {
-            let user = audit_user_message(input.findings, input.files);
-            let answer = self
-                .model
-                .structured::<AuditAnswer>(AUDIT_SYSTEM_PROMPT, &user, &audit_schema())
-                .await
-                .map_err(reviewer_error)?;
+            let system = format!("{AUDIT_SYSTEM_PROMPT}\n\n{}", guidelines_block(input.guidelines));
+            let user = audit_user_message(input.findings, input.files, input.callers);
+            let answer =
+                self.model.structured::<AuditAnswer>(&system, &user, &audit_schema()).await.map_err(reviewer_error)?;
             let (usage, cost_usd) = spent(&answer);
             Ok(AuditOutput { audits: answer.value.into_audits(), usage, cost_usd })
         })
@@ -38,6 +36,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::domain::callers::CallerSite;
     use crate::domain::change_set::fixtures::{added, file};
     use crate::domain::finding::Severity;
     use crate::domain::finding::fixtures::finding;
@@ -47,7 +46,16 @@ mod tests {
     async fn audit_with(fake: &Arc<FakeModel>) -> Result<AuditOutput, ReviewerError> {
         let files = vec![file("app.py", 1, vec![added(1, "eval(user_input)")], Some("eval(user_input)\n"))];
         let findings = vec![finding("app.py", 1, Severity::Major, "eval(user_input)")];
-        ClaudeAuditor::new(fake.clone()).audit(AuditInput { files: &files, findings: &findings }).await
+        let callers = [CallerSite {
+            symbol: "run".into(),
+            defined_in: "app.py".into(),
+            file: "job.py".into(),
+            line: 7,
+            snippet: "run(payload)".into(),
+        }];
+        ClaudeAuditor::new(fake.clone())
+            .audit(AuditInput { files: &files, findings: &findings, guidelines: "Never call eval.", callers: &callers })
+            .await
     }
 
     #[tokio::test]
@@ -66,14 +74,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn audit_sends_instructions_findings_diff_and_schema() {
+    async fn audit_sends_instructions_guidelines_findings_diff_callers_and_schema() {
         let fake = Arc::new(FakeModel::answering(json!({"audits": []})));
 
         audit_with(&fake).await.unwrap();
 
         let calls = fake.calls.lock().unwrap();
         let (system, user, schema) = &calls[0];
-        assert_eq!(system, AUDIT_SYSTEM_PROMPT);
+        assert!(system.starts_with(AUDIT_SYSTEM_PROMPT) && system.ends_with(&guidelines_block("Never call eval.")));
+        assert!(user.contains("file=\"job.py\" line=\"7\">run(payload)</caller>"));
         assert!(user.contains("<finding index=\"0\"") && user.contains("1 + eval(user_input)"));
         assert_eq!(schema, &audit_schema());
     }

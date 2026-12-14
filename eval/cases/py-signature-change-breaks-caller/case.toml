@@ -1,0 +1,10 @@
+id = "py-signature-change-breaks-caller"
+description = "charge() gets a new required parameter, but the renewal job in another file still calls it without one, so every renewal raises TypeError."
+language = "python"
+
+[[expected]]
+file = "billing/charges.py"
+line = 1
+line_tolerance = 5
+category = "correctness"
+min_severity = "major"

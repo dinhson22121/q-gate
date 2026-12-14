@@ -2,6 +2,7 @@ use std::collections::HashSet;
 
 use serde::Serialize;
 
+use super::callers::CallerSite;
 use super::change_set::{ChangeSet, FileChange};
 use super::finding::{Confidence, Finding};
 
@@ -76,14 +77,20 @@ pub struct FindingAudit {
     pub counter_quote: String,
 }
 
-pub fn apply_audit(changes: &ChangeSet, verification: Verification, audits: Vec<FindingAudit>) -> Verification {
+pub fn apply_audit(
+    changes: &ChangeSet,
+    callers: &[CallerSite],
+    verification: Verification,
+    audits: Vec<FindingAudit>,
+) -> Verification {
     let Verification { accepted, mut rejected } = verification;
     let mut survivors = Vec::new();
     for (index, finding) in accepted.into_iter().enumerate() {
         let verdicts: Vec<&FindingAudit> = audits.iter().filter(|a| a.index == index).collect();
         let refuted = verdicts.iter().any(|a| {
             a.verdict == AuditVerdict::Contradicted
-                && evidence_exists(changes, &a.counter_file, a.counter_line, &a.counter_quote)
+                && (evidence_exists(changes, &a.counter_file, a.counter_line, &a.counter_quote)
+                    || quotes_caller(callers, &a.counter_file, a.counter_line, &a.counter_quote))
         });
         if refuted {
             rejected.push(RejectedFinding { finding, reason: RejectReason::ContradictedByCode });
@@ -113,6 +120,14 @@ pub fn evidence_exists(changes: &ChangeSet, path: &str, line: u32, quote: &str) 
     changes.find(path).is_some_and(|file| {
         file.is_near_change(line, LINE_TOLERANCE) && is_substantial(quote) && quote_near_line(file, line, quote)
     })
+}
+
+fn quotes_caller(callers: &[CallerSite], path: &str, line: u32, quote: &str) -> bool {
+    is_substantial(quote)
+        && callers.iter().filter(|site| site.file == path && site.line == line).any(|site| {
+            let snippet = normalize_whitespace(&site.snippet);
+            evidence_candidates(quote).iter().any(|candidate| snippet.contains(candidate.as_str()))
+        })
 }
 
 fn is_substantial(quote: &str) -> bool {
@@ -322,7 +337,7 @@ mod tests {
     fn contradicted_with_grounded_counter_evidence_moves_finding_to_rejected() {
         let verification = two_accepted();
         let audits = vec![audit(1, AuditVerdict::Contradicted, "main.go", 5, "db.Query(q)")];
-        let result = apply_audit(&changes(), verification, audits);
+        let result = apply_audit(&changes(), &[], verification, audits);
         assert_eq!(result.accepted.len(), 1);
         assert_eq!(result.accepted[0].line, 4);
         assert_eq!(result.rejected.len(), 1);
@@ -333,7 +348,7 @@ mod tests {
     #[test]
     fn contradicted_with_ungrounded_counter_evidence_keeps_finding() {
         let audits = vec![audit(0, AuditVerdict::Contradicted, "main.go", 4, "sanitize(id)")];
-        let result = apply_audit(&changes(), two_accepted(), audits);
+        let result = apply_audit(&changes(), &[], two_accepted(), audits);
         assert_eq!(result.accepted.len(), 2);
         assert!(result.rejected.is_empty());
     }
@@ -341,7 +356,7 @@ mod tests {
     #[test]
     fn unsupported_keeps_finding_with_low_confidence() {
         let audits = vec![audit(0, AuditVerdict::Unsupported, "", 0, "")];
-        let result = apply_audit(&changes(), two_accepted(), audits);
+        let result = apply_audit(&changes(), &[], two_accepted(), audits);
         assert_eq!(result.accepted.len(), 2);
         assert_eq!(result.accepted[0].confidence, Confidence::Low);
         assert_ne!(result.accepted[1].confidence, Confidence::Low);
@@ -352,7 +367,7 @@ mod tests {
     fn upheld_and_missing_audits_leave_findings_unchanged() {
         let before = two_accepted();
         let audits = vec![audit(0, AuditVerdict::Upheld, "", 0, "")];
-        let result = apply_audit(&changes(), before.clone(), audits);
+        let result = apply_audit(&changes(), &[], before.clone(), audits);
         assert_eq!(result, before);
     }
 
@@ -360,7 +375,7 @@ mod tests {
     fn out_of_range_index_is_ignored() {
         let before = two_accepted();
         let audits = vec![audit(9, AuditVerdict::Contradicted, "main.go", 5, "db.Query(q)")];
-        assert_eq!(apply_audit(&changes(), before.clone(), audits), before);
+        assert_eq!(apply_audit(&changes(), &[], before.clone(), audits), before);
     }
 
     #[test]
@@ -371,8 +386,33 @@ mod tests {
             reason: RejectReason::EvidenceNotFound,
         });
         let audits = vec![audit(1, AuditVerdict::Contradicted, "main.go", 5, "db.Query(q)")];
-        let result = apply_audit(&changes(), before, audits);
+        let result = apply_audit(&changes(), &[], before, audits);
         let reasons: Vec<_> = result.rejected.iter().map(|r| r.reason).collect();
         assert_eq!(reasons, vec![RejectReason::EvidenceNotFound, RejectReason::ContradictedByCode]);
+    }
+
+    #[test]
+    fn a_counter_quote_from_a_caller_counts_only_when_it_matches_that_call_site() {
+        let callers = [CallerSite {
+            symbol: "find".into(),
+            defined_in: "main.go".into(),
+            file: "api.go".into(),
+            line: 40,
+            snippet: "user := find(db, id)".into(),
+        }];
+        let rejected_by = |file: &str, line: u32, quote: &str| {
+            let audits = vec![audit(1, AuditVerdict::Contradicted, file, line, quote)];
+            apply_audit(&changes(), &callers, two_accepted(), audits).rejected.len()
+        };
+
+        assert_eq!(rejected_by("api.go", 40, "user := find(db,  id)"), 1);
+        for (file, line, quote) in [
+            ("api.go", 41, "user := find(db, id)"),
+            ("job.go", 40, "user := find(db, id)"),
+            ("api.go", 40, "user := find(db, id, nil)"),
+            ("api.go", 40, "find"),
+        ] {
+            assert_eq!(rejected_by(file, line, quote), 0, "{file}:{line} {quote}");
+        }
     }
 }

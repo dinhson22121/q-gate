@@ -105,6 +105,8 @@ pub trait CheckRunner {
 pub struct AuditInput<'a> {
     pub files: &'a [FileChange],
     pub findings: &'a [Finding],
+    pub guidelines: &'a str,
+    pub callers: &'a [CallerSite],
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
