@@ -86,6 +86,8 @@ pub struct FakeModel {
     pub last_draft: Mutex<Option<DraftRequest>>,
     pub last_selected: Mutex<Vec<String>>,
     pub last_rule_ids: Mutex<Vec<String>>,
+    pub checked_paths: Mutex<Vec<Vec<String>>>,
+    pub fail_check_on: Option<&'static str>,
 }
 
 impl FakeModel {
@@ -119,8 +121,14 @@ impl RuleModel for FakeModel {
     ) -> BoxFuture<'a, Result<Vec<ViolationDraft>, ConventionsError>> {
         Box::pin(async move {
             self.check_calls.fetch_add(1, Ordering::SeqCst);
+            let paths: Vec<String> = request.files.iter().map(|f| f.path.clone()).collect();
+            let fails = self.fail_check_on.is_some_and(|path| paths.iter().any(|p| p == path));
+            self.checked_paths.lock().unwrap().push(paths);
             *self.last_selected.lock().unwrap() = request.selected.iter().map(|s| s.to_string()).collect();
             *self.last_rule_ids.lock().unwrap() = request.rules.iter().map(|r| r.id.clone()).collect();
+            if fails {
+                return Err(ConventionsError::Model("model down".into()));
+            }
             Ok(self.violations.lock().unwrap().clone())
         })
     }

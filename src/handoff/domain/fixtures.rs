@@ -237,6 +237,7 @@ pub fn agents() -> AgentReport {
                 status: RuleComplianceStatus::Compliant,
             },
         ],
+        unchecked: Vec::new(),
         design: vec![mismatch(DesignMismatchKind::States, "1:9"), mismatch(DesignMismatchKind::Copy, "1:2")],
         notes: vec!["architecture: rulebook rebuilt".into()],
         cost_usd: None,

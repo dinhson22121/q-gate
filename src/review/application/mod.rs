@@ -14,7 +14,7 @@ pub mod work_in_progress;
 
 pub use crate::review::domain::agent_results::{
     AgentReport, DesignMismatch, DesignMismatchKind, RuleAssessment, RuleComplianceStatus, RuleViolation, TestEvidence,
-    TestResult, TestScenario, TestVerdict, TicketBrief, TicketContext,
+    TestResult, TestScenario, TestVerdict, TicketBrief, TicketContext, UncheckedFile,
 };
 pub use crate::review::domain::callers::{CallerContext, CallerSite};
 pub use crate::review::domain::checks::{CheckOutcome, CheckResult, CheckSpec};

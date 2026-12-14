@@ -360,7 +360,8 @@ impl ReviewPipeline {
             settings,
         )?;
         if config.llm.audit_findings {
-            let auditor = ClaudeAuditor::new(self.context.structured_model(review_model, review_effort)?);
+            let (audit_model, audit_effort) = config.llm.auditor();
+            let auditor = ClaudeAuditor::new(self.context.structured_model(audit_model, audit_effort.as_str())?);
             use_case = use_case.with_auditor(Arc::new(auditor));
         }
         use_case = use_case.with_callers(Arc::new(CallgraphCallers::new(checks_root)));

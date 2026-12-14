@@ -3,7 +3,7 @@ use std::path::Path;
 use futures::future::BoxFuture;
 
 use crate::review::domain::agent_results::{
-    DesignMismatch, RuleAssessment, RuleViolation, TestResult, TestScenario, TicketBrief, TicketContext,
+    DesignMismatch, RuleAssessment, RuleViolation, TestResult, TestScenario, TicketBrief, TicketContext, UncheckedFile,
 };
 use crate::review::domain::callers::CallerSite;
 use crate::review::domain::change_set::FileChange;
@@ -39,6 +39,8 @@ pub trait TestAgent: Send + Sync {
 pub struct ArchitectureReview {
     pub violations: Vec<RuleViolation>,
     pub assessments: Vec<RuleAssessment>,
+    pub unchecked: Vec<UncheckedFile>,
+    pub notes: Vec<String>,
 }
 
 pub trait ArchitectureReviewer: Send + Sync {

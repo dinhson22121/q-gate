@@ -90,6 +90,21 @@ impl Effort {
     }
 }
 
+pub(super) mod inherited_effort {
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    use super::Effort;
+
+    pub fn serialize<S: Serializer>(effort: &Option<Effort>, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(effort.map_or("", Effort::as_str))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Effort>, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        if value.is_empty() { Ok(None) } else { value.parse().map(Some).map_err(D::Error::custom) }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LlmConfig {
@@ -97,6 +112,9 @@ pub struct LlmConfig {
     pub effort: Effort,
     pub concurrency: usize,
     pub audit_findings: bool,
+    pub audit_model: String,
+    #[serde(with = "inherited_effort")]
+    pub audit_effort: Option<Effort>,
     #[serde(default, skip_serializing, rename = "max_tokens")]
     legacy_max_tokens: LegacyField,
     #[serde(default, skip_serializing, rename = "fallbacks")]
@@ -110,6 +128,8 @@ impl Default for LlmConfig {
             effort: Effort::default(),
             concurrency: DEFAULT_CONCURRENCY,
             audit_findings: true,
+            audit_model: String::new(),
+            audit_effort: None,
             legacy_max_tokens: LegacyField,
             legacy_fallbacks: LegacyField,
         }
@@ -117,10 +137,18 @@ impl Default for LlmConfig {
 }
 
 impl LlmConfig {
+    pub fn auditor(&self) -> (&str, Effort) {
+        let model = if self.audit_model.is_empty() { self.model.as_str() } else { self.audit_model.as_str() };
+        (model, self.audit_effort.unwrap_or(self.effort))
+    }
+
     fn validate(&self) -> ValidationResult {
         require_non_empty("llm.model", &self.model)?;
         if !is_pinned_model_id(&self.model) {
             return Err(ValidationError::new("llm.model", MODEL_NOT_PINNED));
+        }
+        if !self.audit_model.is_empty() && !is_pinned_model_id(&self.audit_model) {
+            return Err(ValidationError::new("llm.audit_model", MODEL_NOT_PINNED));
         }
         require_range("llm.concurrency", self.concurrency, MIN_CONCURRENCY, MAX_CONCURRENCY)
     }
@@ -381,6 +409,35 @@ mod tests {
         }
         let toml_alias: Config = toml::from_str("[llm]\nmodel = \"haiku\"\n").unwrap();
         assert!(toml_alias.validate().is_err());
+    }
+
+    #[test]
+    fn the_auditor_inherits_the_reviewer_model_and_effort_until_they_are_set() {
+        let mut llm = LlmConfig { model: "claude-sonnet-5-5".into(), effort: Effort::Medium, ..LlmConfig::default() };
+        assert_eq!(llm.auditor(), ("claude-sonnet-5-5", Effort::Medium));
+        llm.audit_model = "claude-opus-5-5".into();
+        assert_eq!(llm.auditor(), ("claude-opus-5-5", Effort::Medium));
+        llm.audit_effort = Some(Effort::Max);
+        assert_eq!(llm.auditor(), ("claude-opus-5-5", Effort::Max));
+        assert_eq!((llm.model.as_str(), llm.effort), ("claude-sonnet-5-5", Effort::Medium));
+    }
+
+    #[test]
+    fn an_auditor_model_alias_is_rejected() {
+        let mut config = Config::default();
+        config.llm.audit_model = "opus".into();
+        assert_eq!(config.validate().unwrap_err().field, "llm.audit_model");
+    }
+
+    #[test]
+    fn the_auditor_effort_is_stored_as_text_and_empty_means_inherited() {
+        let config: Config = toml::from_str("[llm]\naudit_effort = \"xhigh\"\n").unwrap();
+        assert_eq!(config.llm.audit_effort, Some(Effort::Xhigh));
+        let inherited: Config = toml::from_str("[llm]\naudit_effort = \"\"\n").unwrap();
+        assert_eq!(inherited, Config::default());
+        assert_eq!(serde_json::to_value(&config.llm).unwrap()["audit_effort"], "xhigh");
+        assert_eq!(serde_json::to_value(&inherited.llm).unwrap()["audit_effort"], "");
+        assert!(toml::from_str::<Config>("[llm]\naudit_effort = \"huge\"\n").is_err());
     }
 
     #[test]

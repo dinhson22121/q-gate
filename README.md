@@ -56,6 +56,12 @@ deterministic checks (secrets, high CVEs, approved architecture rules) and model
 concrete reproduce steps** (input, expected, actual) block. A model finding that claims critical without reproduce
 steps is demoted to major and marked as such. Turn the demotion off on the Settings page (`gate.require_reproduce_for_critical`).
 
+### Auditor
+
+Before findings are reported, an auditor tries to refute each one against the code (`llm.audit_findings`). By default
+it runs on the reviewer's model and effort. `llm.audit_model` and `llm.audit_effort` on the Settings page give it its
+own, for example a stronger model, or a different one that does not share the reviewer's blind spots.
+
 ### Feedback
 
 A finding dismissed by a user never blocks the gate. A dismissed security finding stays in the handoff as a warning;
@@ -75,6 +81,14 @@ removes it from the gate, and `clarified` feeds the note to the next review as e
 /api/feedback/criteria` rolls the verdict back and `GET /api/feedback/criteria?repo=` lists the repository's verdicts.
 Mutations need the same `X-Qgate-Request: feedback` and `X-Qgate-Token` headers as finding feedback. A verdict is keyed
 by repository, criterion id and the whitespace-normalised criterion text, so editing the criterion's text invalidates it.
+
+### Architecture rules on large changes
+
+The architecture review checks a change in batches of 120,000 bytes of diff, at most 8 per review; a larger file is
+split at line boundaries. Files it could not check (beyond the last batch, a single line over the limit, or a failed
+model call) are named in the report notes, and the rules covering them are not reported as compliant. When approved
+rules block (`agents.architecture.on_violation = "block"`), such files make the review incomplete, and
+`gate.fail_on_incomplete` decides whether that fails the gate.
 
 ## What is checked beyond the model review
 
