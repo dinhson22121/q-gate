@@ -7,14 +7,18 @@ use super::case::{
     CaseCriterion, CaseTicket, ExpectedStatus, GoldenCase, MAX_ID_LEN, is_safe_relative_path, language_of,
 };
 
-pub const MAX_CRITERIA_PER_SECTION: usize = 8;
+pub const MAX_CRITERIA_PER_LABEL: usize = 4;
 pub const MAX_SOURCE_FILE_BYTES: usize = 100 * 1024;
-pub const MAX_SECTION_BYTES: usize = 200 * 1024;
+pub const MAX_SECTION_BYTES: usize = 160 * 1024;
+pub const MAX_CONTEXT_BYTES: usize = 60 * 1024;
+const CONTINUED: &str = " (continued)";
 const CASE_TICKET_KEY: &str = "EVAL-1";
 const MAX_SLUG_LEN: usize = 36;
 
 const SOURCE_EXTENSIONS: [&str; 16] =
     ["go", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "java", "kt", "kts", "rs", "sql", "html", "vue", "svelte"];
+const TEST_FILE_STEMS: [&str; 9] =
+    ["test", "tests", "fake", "fakes", "mock", "mocks", "fixtures", "test_support", "conftest"];
 const IGNORED_DIRS: [&str; 18] = [
     "node_modules",
     "vendor",
@@ -86,6 +90,9 @@ pub struct EvalBase {
     pub sections: Vec<Section>,
     #[serde(default)]
     pub unassigned: Vec<String>,
+    /// Limit of the last build; a higher one gives the unassigned files another chance.
+    #[serde(default)]
+    pub max_sections: usize,
 }
 
 impl EvalBase {
@@ -125,7 +132,9 @@ pub fn is_base_source(path: &str) -> bool {
 
 fn is_test_file(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name);
-    stem.ends_with("_test")
+    TEST_FILE_STEMS.contains(&stem)
+        || stem.ends_with("_test")
+        || stem.ends_with("_tests")
         || stem.starts_with("test_")
         || stem.ends_with("Test")
         || stem.ends_with("Tests")
@@ -224,9 +233,34 @@ fn unique_id(wanted: &str, sections: &[Section]) -> String {
     (2..).map(|n| format!("{wanted}-{n}")).find(|id| !taken(id)).unwrap_or_else(|| wanted.to_string())
 }
 
-/// Keeps criteria whose quote really is in the code, without repeated texts.
+/// Splits off the files that do not fit in `budget` bytes, keeping the order.
+pub fn split_at_budget(files: Vec<CodeFile>, budget: usize) -> (Vec<CodeFile>, Vec<CodeFile>) {
+    let mut used = 0;
+    files.into_iter().partition(|file| {
+        let fits = used + file.content.len() <= budget;
+        if fits {
+            used += file.content.len();
+        }
+        fits
+    })
+}
+
+/// A new part for the files of `section` that did not fit in it.
+pub fn continued(section: &Section, files: Vec<String>, sections: &[Section]) -> Section {
+    Section {
+        id: unique_id(&section.id, sections),
+        title: format!("{}{CONTINUED}", section.title.trim_end_matches(CONTINUED)),
+        files,
+        context: section.context.clone(),
+        state: SectionState::Pending,
+        case_hash: None,
+    }
+}
+
+/// Keeps criteria whose quote really is in the code, without repeated texts and with a limit for each label.
 pub fn grounded(criteria: Vec<DraftCriterion>, files: &[CodeFile]) -> Vec<DraftCriterion> {
     let mut seen = BTreeSet::new();
+    let (mut met, mut not_met) = (0, 0);
     criteria
         .into_iter()
         .map(|criterion| DraftCriterion { text: squash(&criterion.text), ..criterion })
@@ -235,7 +269,14 @@ pub fn grounded(criteria: Vec<DraftCriterion>, files: &[CodeFile]) -> Vec<DraftC
             let quoted = files.iter().any(|file| file.path == criterion.file && squash(&file.content).contains(&quote));
             !criterion.text.is_empty() && !quote.is_empty() && quoted && seen.insert(criterion.text.clone())
         })
-        .take(MAX_CRITERIA_PER_SECTION)
+        .filter(|criterion| {
+            let count = match criterion.expect {
+                ExpectedStatus::Met => &mut met,
+                ExpectedStatus::NotMet => &mut not_met,
+            };
+            *count += 1;
+            *count <= MAX_CRITERIA_PER_LABEL
+        })
         .collect()
 }
 
@@ -331,6 +372,10 @@ mod tests {
             "config/secrets.yaml",
             "README.md",
             "main_test.go",
+            "src/api/tests.rs",
+            "src/application/fakes.rs",
+            "src/application/build_tests.rs",
+            "src/application/test_support.rs",
             "test_views.py",
             "src/a.spec.ts",
             "OrderTest.java",
@@ -444,6 +489,34 @@ mod tests {
         let kept = grounded(criteria, &files);
 
         assert_eq!(kept.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["Login checks the user"]);
+    }
+
+    #[test]
+    fn one_label_cannot_crowd_out_the_other() {
+        let files = [file("a.go", "x")];
+        let many = (0..9).map(|n| criterion(&format!("met {n}"), ExpectedStatus::Met, "x"));
+        let criteria = many.chain([criterion("gap", ExpectedStatus::NotMet, "x")]).collect();
+
+        let kept = grounded(criteria, &files);
+
+        assert_eq!(kept.len(), MAX_CRITERIA_PER_LABEL + 1);
+        assert_eq!(kept.last().unwrap().text, "gap");
+    }
+
+    #[test]
+    fn files_beyond_the_budget_move_to_a_continued_part() {
+        let sized = |path: &str, size: usize| file(path, &"x".repeat(size));
+        let (kept, rest) = split_at_budget(vec![sized("a", 6), sized("b", 6), sized("c", 4)], 10);
+        let names = |files: &[CodeFile]| files.iter().map(|f| f.path.clone()).collect::<Vec<_>>();
+        assert_eq!((names(&kept), names(&rest)), (paths(&["a", "c"]), paths(&["b"])));
+
+        let login = section("login", &["a", "b"], &["db.go"]);
+        let next = continued(&login, names(&rest), std::slice::from_ref(&login));
+        let third = continued(&next, Vec::new(), &[login, next.clone()]);
+
+        assert_eq!((next.id.as_str(), next.title.as_str()), ("login-2", "About login (continued)"));
+        assert_eq!((next.state, next.case_hash.is_none()), (SectionState::Pending, true));
+        assert_eq!(third.title, "About login (continued)");
     }
 
     #[test]

@@ -165,6 +165,7 @@ mod tests {
             built_at: chrono::DateTime::UNIX_EPOCH,
             sections: vec![section()],
             unassigned: vec!["x.go".into()],
+            max_sections: 12,
         };
 
         FsBaseStore::new(dir.path(), "Shop").save(&base).unwrap();

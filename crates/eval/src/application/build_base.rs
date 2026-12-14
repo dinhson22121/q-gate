@@ -7,8 +7,9 @@ use futures::future::BoxFuture;
 
 use super::ports::{BaseFile, EvalError, NewCase};
 use crate::domain::eval_base::{
-    CodeChanges, CodeFile, DraftCriterion, EvalBase, Judgment, MAX_SECTION_BYTES, Section, SectionDraft, SectionState,
-    apply_changes, case_id, confirmed, grounded, is_base_source, patch_adding, place_files, section_case,
+    CodeChanges, CodeFile, DraftCriterion, EvalBase, Judgment, MAX_CONTEXT_BYTES, MAX_SECTION_BYTES, Section,
+    SectionDraft, SectionState, apply_changes, case_id, confirmed, continued, grounded, is_base_source, patch_adding,
+    place_files, section_case, split_at_budget,
 };
 
 pub struct Costed<T> {
@@ -167,6 +168,7 @@ impl BuildEvalBase {
             built_at: options.now,
             sections,
             unassigned,
+            max_sections: options.max_sections,
         };
         self.store.save(&base)?;
         self.build_pending(options, &mut base, &mut summary, progress).await?;
@@ -197,12 +199,16 @@ impl BuildEvalBase {
             _ => None,
         };
         let checkpoint_lost = checkpoint.is_some() && !options.rebuild && changes.is_none();
+        let more_allowed = stored.as_ref().is_some_and(|base| base.max_sections < options.max_sections);
         let (old_sections, old_unassigned) =
             stored.map_or_else(Default::default, |base| (base.sections, base.unassigned));
         let (sections, removed, to_place, unassigned) = match changes {
-            Some(changes) => {
+            Some(mut changes) => {
+                let used = old_sections.iter().flat_map(|section| section.files.iter().chain(&section.context));
+                changes.deleted.extend(used.filter(|path| !known.contains(*path)).cloned());
                 let (kept, removed) = apply_changes(old_sections, &changes);
-                let unassigned: Vec<String> = old_unassigned.into_iter().filter(|path| known.contains(path)).collect();
+                let unassigned: Vec<String> =
+                    old_unassigned.into_iter().filter(|path| !more_allowed && known.contains(path)).collect();
                 let placed: BTreeSet<&String> = kept.iter().flat_map(|s| &s.files).chain(&unassigned).collect();
                 let to_place = known.iter().filter(|path| !placed.contains(path)).cloned().collect();
                 (kept, removed, to_place, unassigned)
@@ -235,6 +241,13 @@ impl BuildEvalBase {
         }
         let paths: Vec<String> = prepared.to_place.iter().cloned().collect();
         let files = self.codebase.read(&options.repo_path, &prepared.plan.commit, &paths).await?;
+        let readable: BTreeSet<String> =
+            files.iter().filter(|file| !file.content.is_empty()).map(|file| file.path.clone()).collect();
+        let unreadable = prepared.to_place.difference(&readable).cloned();
+        let unassigned: Vec<String> = prepared.unassigned.iter().cloned().chain(unreadable).collect();
+        if readable.is_empty() {
+            return Ok((prepared.sections.clone(), unassigned));
+        }
         let request = SplitRequest {
             repo_name: &options.repo_name,
             existing: &prepared.sections,
@@ -243,17 +256,12 @@ impl BuildEvalBase {
         };
         let answer = self.model.split(&request).await?;
         summary.cost_usd += answer.cost_usd;
-        let (sections, left) = place_files(
-            prepared.sections.clone(),
-            answer.value,
-            &prepared.to_place,
-            &prepared.known,
-            options.max_sections,
-        );
+        let (sections, left) =
+            place_files(prepared.sections.clone(), answer.value, &readable, &prepared.known, options.max_sections);
         if sections.is_empty() {
             return Err(EvalError::Runner("the model did not assign any file to a part of the project".into()));
         }
-        Ok((sections, prepared.unassigned.iter().cloned().chain(left).collect()))
+        Ok((sections, unassigned.into_iter().chain(left).collect()))
     }
 
     async fn build_pending(
@@ -263,27 +271,58 @@ impl BuildEvalBase {
         summary: &mut BuildSummary,
         progress: &dyn BuildProgress,
     ) -> Result<(), EvalError> {
-        let total = base.sections.iter().filter(|section| section.state == SectionState::Pending).count();
-        summary.unchanged = base.sections.len() - total;
-        let mut done = 0;
-        for index in 0..base.sections.len() {
+        let pending = |base: &EvalBase| base.sections.iter().filter(|s| s.state == SectionState::Pending).count();
+        summary.unchanged = base.sections.len() - pending(base);
+        let (mut index, mut done) = (0, 0);
+        while index < base.sections.len() {
             let section = base.sections[index].clone();
-            if section.state != SectionState::Pending {
-                continue;
+            if section.state == SectionState::Pending {
+                let step = format!("[{}/{}]", done + 1, done + pending(base));
+                let id = case_id(&options.repo_name, &section.id);
+                if self.is_edited(&id, &section)? {
+                    progress.note(&format!("{step} {id}: edited by hand, kept as it is"));
+                    base.sections[index].state = SectionState::Built;
+                    summary.kept_edited.push(id);
+                } else {
+                    let files = self.take_readable(options, base, index).await?;
+                    progress.note(&format!("{step} {id}: reading {} file(s)", files.len()));
+                    let section = base.sections[index].clone();
+                    base.sections[index] =
+                        self.build_section(options, &base.commit, section, &files, &id, summary).await?;
+                }
+                done += 1;
+                self.store.save(base)?;
             }
-            done += 1;
-            let id = case_id(&options.repo_name, &section.id);
-            if self.is_edited(&id, &section)? {
-                progress.note(&format!("[{done}/{total}] {id}: edited by hand, kept as it is"));
-                base.sections[index].state = SectionState::Built;
-                summary.kept_edited.push(id);
-            } else {
-                progress.note(&format!("[{done}/{total}] {id}: reading {} file(s)", section.files.len()));
-                base.sections[index] = self.build_section(options, &base.commit, section, &id, summary).await?;
-            }
-            self.store.save(base)?;
+            index += 1;
         }
         Ok(())
+    }
+
+    /// Reads the files of a part. What does not fit goes to a new part, or is listed as unassigned when no more
+    /// parts are allowed, so a part only names files that were really read.
+    async fn take_readable(
+        &self,
+        options: &BuildOptions,
+        base: &mut EvalBase,
+        index: usize,
+    ) -> Result<Vec<CodeFile>, EvalError> {
+        let section = base.sections[index].clone();
+        let mut files = self.codebase.read(&options.repo_path, &base.commit, &section.files).await?;
+        files.retain(|file| !file.content.is_empty());
+        let paths = |files: &[CodeFile]| files.iter().map(|file| file.path.clone()).collect::<Vec<_>>();
+        let readable = paths(&files);
+        base.unassigned.extend(section.files.iter().filter(|path| !readable.contains(path)).cloned());
+        let (files, rest) = split_at_budget(files, MAX_SECTION_BYTES);
+        base.sections[index].files = paths(&files);
+        if !rest.is_empty() {
+            if base.sections.len() < options.max_sections {
+                let next = continued(&section, paths(&rest), &base.sections);
+                base.sections.insert(index + 1, next);
+            } else {
+                base.unassigned.extend(paths(&rest));
+            }
+        }
+        Ok(files)
     }
 
     async fn build_section(
@@ -291,15 +330,13 @@ impl BuildEvalBase {
         options: &BuildOptions,
         commit: &str,
         section: Section,
+        files: &[CodeFile],
         id: &str,
         summary: &mut BuildSummary,
     ) -> Result<Section, EvalError> {
-        let files = self.codebase.read(&options.repo_path, commit, &section.files).await?;
-        let files = within_budget(files, MAX_SECTION_BYTES);
-        let used: usize = files.iter().map(|file| file.content.len()).sum();
         let context = self.codebase.read(&options.repo_path, commit, &section.context).await?;
-        let context = within_budget(context, MAX_SECTION_BYTES.saturating_sub(used));
-        let code = SectionCode { title: &section.title, files: &files, context: &context };
+        let (context, _) = split_at_budget(context, MAX_CONTEXT_BYTES);
+        let code = SectionCode { title: &section.title, files, context: &context };
         let criteria = if files.is_empty() { Vec::new() } else { self.labelled(&code, summary).await? };
         if criteria.is_empty() {
             self.store.remove_case(id)?;
@@ -312,7 +349,7 @@ impl BuildEvalBase {
                 .iter()
                 .map(|file| BaseFile { path: file.path.clone(), bytes: file.content.clone().into_bytes() })
                 .collect(),
-            patch: patch_adding(&files),
+            patch: patch_adding(files),
         };
         let hash = self.store.put_case(&case)?;
         summary.built.push(id.to_string());
@@ -340,20 +377,6 @@ impl BuildEvalBase {
         let on_disk = self.store.case_hash(case_id)?;
         Ok(on_disk.is_some() && on_disk != section.case_hash)
     }
-}
-
-fn within_budget(files: Vec<CodeFile>, budget: usize) -> Vec<CodeFile> {
-    let mut used = 0;
-    files
-        .into_iter()
-        .filter(|file| {
-            let fits = used + file.content.len() <= budget;
-            if fits {
-                used += file.content.len();
-            }
-            fits && !file.content.is_empty()
-        })
-        .collect()
 }
 
 #[cfg(test)]

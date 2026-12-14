@@ -150,6 +150,7 @@ mod tests {
                 case_hash: None,
             }],
             unassigned: Vec::new(),
+            max_sections: 12,
         }
     }
 

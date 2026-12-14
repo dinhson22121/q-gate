@@ -544,9 +544,11 @@ turns it into cases of its own. **It calls Claude and consumes your quota**; `--
 
 * It reads the newest commit of the base branch (`origin/<branch>` first), never uncommitted work. Tests, dependencies,
   generated folders and files that are not source code (such as `.env`) are left out, as are files over 100 KB.
+* A part holds at most 160 KB of code. What does not fit continues in another part; when the limit of parts is reached,
+  the rest is listed as belonging to no part. Raising the limit gives those files another chance.
 * Claude groups the files into parts by business capability (at most `--max-sections`, default from Settings). Each part becomes one case:
-  its files are the change under review, and its criteria say what the code does (`met`) and what it clearly lacks
-  (`not_met`).
+  its files are the change under review, and its criteria say what the code does (`met`) and what it lacks or
+  does differently (`not_met`), at most four of each.
 * A label is kept only when its quote is found in the code and a second call, which is not told the label, agrees.
   Labels come from a model, so read the cases before relying on them.
 * Cases are folders in the `eval/cases` format under `<data dir>/eval-bases/<project>/cases`. They hold copies of the

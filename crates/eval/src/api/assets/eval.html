@@ -318,7 +318,7 @@ tr.selected td { background: var(--selected); }
     } else if (view.checkpoint_lost) {
       notes.push(["warn", "The checkpoint commit is no longer in the repository, so the next build starts over."]);
     } else if (view.pending || view.new_files) {
-      notes.push(["warn", "Since the checkpoint: " + view.pending + " part(s) to rebuild, " + view.new_files + " new file(s). Only these are read again."]);
+      notes.push(["warn", "Since the checkpoint: " + view.pending + " part(s) to rebuild, " + view.new_files + " file(s) without a part. Only these are read again."]);
     }
     notes.push(["info", view.auto_build
       ? "Automatic: built when missing, updated after " + view.refresh_days + " day(s) when the code changed. Change it in Settings \u2192 Eval cases."
