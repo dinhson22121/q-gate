@@ -69,9 +69,10 @@ report notes say that they were not audited, and why.
 
 A finding dismissed by a user never blocks the gate. A dismissed security finding stays in the handoff as a warning;
 any other dismissed finding is hidden from the handoff. Each kind of finding (category and source) has a precision
-score: it starts at 100%, every dismissal (✗) subtracts 10, every confirmation (✓) adds 10, and it never drops below
-10%. The score is active after 10 judgments. At 50% or below a kind is capped at major, at 20% or below at minor, and
-the report notes the cap. Security findings are never capped. Resetting a kind restores 100%.
+score: (✓ + 1) / (✓ + ✗ + 2), where ✓ counts the confirmations and ✗ the dismissals. Their order does not matter. The
+score is active after 10 judgments. At 30% or below a kind is capped at major, at 20% or below at minor, and the report
+notes the cap: of 10 judgments, 8 dismissals cap at major and 9 at minor. Security findings and findings the user
+confirmed are never capped. Resetting a kind forgets its judgments.
 
 A dismissal lasts 90 days; after that the finding counts again until it is dismissed anew (a confirmation never
 expires, and expired dismissals still count towards the score). A judgment applies to its repository by default;

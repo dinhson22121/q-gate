@@ -2,11 +2,8 @@ use std::collections::BTreeMap;
 
 use super::model::{KindScore, SeverityCap, Verdict};
 
-pub const START: i32 = 100;
-pub const STEP: i32 = 10;
-pub const FLOOR: i32 = 10;
 pub const MIN_JUDGMENTS: u32 = 10;
-pub const MAJOR_AT: u8 = 50;
+pub const MAJOR_AT: u8 = 30;
 pub const MINOR_AT: u8 = 20;
 const UNCAPPABLE_CATEGORY: &str = "security";
 
@@ -33,29 +30,26 @@ pub fn cap_for(kind: &str, score: u8, active: bool) -> Option<SeverityCap> {
     }
 }
 
-pub fn replay(verdicts: impl IntoIterator<Item = Verdict>) -> (u8, u32) {
-    let mut score = START;
-    let mut count = 0;
-    for verdict in verdicts {
-        let delta = match verdict {
-            Verdict::Accepted => STEP,
-            Verdict::Dismissed => -STEP,
-        };
-        score = (score + delta).clamp(FLOOR, START);
-        count += 1;
-    }
-    (score as u8, count)
+/// Percentage of confirmed judgments, with one virtual confirmation and one virtual dismissal so that a few judgments
+/// do not give an extreme score.
+pub fn precision(accepted: u32, dismissed: u32) -> u8 {
+    let (confirmed, total) = (u64::from(accepted) + 1, u64::from(accepted) + u64::from(dismissed) + 2);
+    ((confirmed * 100 + total / 2) / total) as u8
 }
 
 pub fn score_kinds(events: &[KindEvent]) -> Vec<KindScore> {
-    let mut grouped: BTreeMap<&str, Vec<Verdict>> = BTreeMap::new();
+    let mut counts: BTreeMap<&str, (u32, u32)> = BTreeMap::new();
     for event in events {
-        grouped.entry(&event.kind).or_default().push(event.verdict);
+        let (accepted, dismissed) = counts.entry(&event.kind).or_default();
+        match event.verdict {
+            Verdict::Accepted => *accepted += 1,
+            Verdict::Dismissed => *dismissed += 1,
+        }
     }
-    grouped
+    counts
         .into_iter()
-        .map(|(kind, verdicts)| {
-            let (score, judgments) = replay(verdicts);
+        .map(|(kind, (accepted, dismissed))| {
+            let (score, judgments) = (precision(accepted, dismissed), accepted + dismissed);
             let active = judgments >= MIN_JUDGMENTS;
             KindScore { kind: kind.to_string(), score, judgments, active, cap: cap_for(kind, score, active) }
         })
