@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use super::{FsCaseRepository, GitWorkspace};
 use crate::application::{CaseRepository, CaseWorkspace};
 
-const SHIPPED_CASES: [&str; 32] = [
+const SHIPPED_CASES: [&str; 34] = [
     "go-idor-order-lookup",
     "go-kan4-login",
     "go-kan5-sqli-fixed",
@@ -26,6 +26,8 @@ const SHIPPED_CASES: [&str; 32] = [
     "py-pagination-off-by-one",
     "py-pickle-session-cookie",
     "py-reset-token-weak-random",
+    "py-signature-change-breaks-caller",
+    "py-signature-change-safe",
     "py-sqli-fstring",
     "py-sqli-parameterized",
     "py-ssrf-fixed-feed-keys",

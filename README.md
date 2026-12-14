@@ -62,6 +62,9 @@ Before findings are reported, an auditor tries to refute each one against the co
 it runs on the reviewer's model and effort. `llm.audit_model` and `llm.audit_effort` on the Settings page give it its
 own, for example a stronger model, or a different one that does not share the reviewer's blind spots.
 
+The auditor sees the same guidelines and callers as the reviewer. When it fails, the findings stay as they are and the
+report notes say that they were not audited, and why.
+
 ### Feedback
 
 A finding dismissed by a user never blocks the gate. A dismissed security finding stays in the handoff as a warning;
@@ -479,7 +482,7 @@ min_severity = "major"         # optional: only findings at least this severe co
 ```
 
 A case needs at least one `[[expected]]`, `[[forbidden]]` or `[[ac]]` with an `expect`. Unknown keys are rejected.
-Paths must be relative and stay inside the tree. `eval/cases/` ships 32 cases (Go, Java, Python, TypeScript); a test
+Paths must be relative and stay inside the tree. `eval/cases/` ships 34 cases (Go, Java, Python, TypeScript); a test
 applies every `change.patch` to its `base/` so a broken case fails the build.
 
 ### Metrics

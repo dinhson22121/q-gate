@@ -1,0 +1,10 @@
+id = "py-signature-change-safe"
+description = "The same new parameter with a default value keeps the renewal job working and must not be flagged as a break."
+language = "python"
+
+[[forbidden]]
+file = "billing/charges.py"
+line = 1
+line_tolerance = 5
+category = "correctness"
+min_severity = "major"

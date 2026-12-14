@@ -43,6 +43,7 @@ pub fn render_terminal(view: &TerminalView<'_>) -> String {
     render_checks(&mut out, &report.checks, view.color);
     render_findings(&mut out, view);
     render_unverifiable(&mut out, report, view.color);
+    render_notes(&mut out, &report.notes, view.color);
     render_skipped(&mut out, report);
     render_verdict(&mut out, report, view.color);
     out
@@ -193,6 +194,16 @@ fn render_unverifiable(out: &mut String, report: &ReviewReport, color: bool) {
             let _ = writeln!(out, "      {}", item.detail.trim());
         }
         let _ = writeln!(out, "      -> {}", item.remedy);
+    }
+}
+
+fn render_notes(out: &mut String, notes: &[String], color: bool) {
+    if notes.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "\n{}", paint("Notes", Tone::Bold, color));
+    for note in notes {
+        let _ = writeln!(out, "  {note}");
     }
 }
 
@@ -420,6 +431,14 @@ mod tests {
             ticket_note: None,
             color: false,
         })
+    }
+
+    #[test]
+    fn terminal_output_shows_report_notes_only_when_there_are_any() {
+        let mut report = report();
+        assert!(!plain_view(&report).contains("Notes"));
+        report.notes = vec!["the findings were not audited: down".into()];
+        assert!(plain_view(&report).contains("\nNotes\n  the findings were not audited: down\n"));
     }
 
     #[test]
