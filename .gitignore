@@ -16,3 +16,6 @@ reviews/
 
 # macOS
 .DS_Store
+
+# Flow runner (Node, Playwright)
+flow-runner/node_modules/
