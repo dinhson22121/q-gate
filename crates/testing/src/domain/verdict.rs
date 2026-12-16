@@ -6,6 +6,7 @@ use super::classify::{RawRun, RunClass};
 use super::language::TestLanguage;
 use super::paths::join;
 use super::profile::TestTarget;
+use super::proof::Proof;
 use super::race::{RUNTIME_RACE_NOTE, is_go_runtime_race};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +26,7 @@ pub struct ScenarioOutcome<'a> {
     pub target: Option<&'a TestTarget>,
     pub runs: &'a [RunRecord],
     pub max_repair_rounds: u32,
+    pub proof: Option<Proof>,
     pub code_under_test: Vec<EvidenceRef>,
     pub advisory: Option<TestVerdict>,
     pub explanation: String,
@@ -81,7 +83,7 @@ fn classify_run(
     use UnverifiableReason::{TestEvidenceMissing, TestNotRunnable, TestTimeout, TestUnrepairable};
     let inconclusive = |reason, text: String| (TestVerdict::Inconclusive, Some(reason), text);
     match last.class {
-        RunClass::Passed => (TestVerdict::Passed, None, "the test passed".to_string()),
+        RunClass::Passed => passed_verdict(outcome.proof.as_ref()),
         RunClass::FailedAssertion => match evidence.missing_parts() {
             missing if missing.is_empty() => (TestVerdict::FailedAssertion, None, failure_text(outcome, last)),
             missing => inconclusive(
@@ -103,6 +105,26 @@ fn classify_run(
             format!("toolchain missing: install {} via QGATE_TOOLCHAINS", outcome.language.toolchain()),
         ),
         RunClass::SetupFailed => inconclusive(TestNotRunnable, setup_failure(&last.raw)),
+    }
+}
+
+fn passed_verdict(proof: Option<&Proof>) -> (TestVerdict, Option<UnverifiableReason>, String) {
+    let inconclusive =
+        |text: &str| (TestVerdict::Inconclusive, Some(UnverifiableReason::TestProvesNothing), text.to_string());
+    match proof {
+        None | Some(Proof::Proven) => (TestVerdict::Passed, None, "the test passed".to_string()),
+        Some(Proof::NotCheckable) => (
+            TestVerdict::Passed,
+            None,
+            "the test passed; qgate could not check that it depends on the cited code".to_string(),
+        ),
+        Some(Proof::NothingCited) => inconclusive("the test passed but cites no production code"),
+        Some(Proof::NeverReached) => {
+            inconclusive("the test passed but never runs the code it cites: it still passes when that code crashes")
+        }
+        Some(Proof::ResultUnchecked) => inconclusive(
+            "the test passed but does not check the result: it still passes when the cited logic is inverted",
+        ),
     }
 }
 
@@ -231,6 +253,7 @@ mod tests {
             target: Some(target),
             runs,
             max_repair_rounds: 3,
+            proof: None,
             code_under_test: vec![code_ref()],
             advisory: None,
             explanation: String::new(),
@@ -333,6 +356,27 @@ mod tests {
         let (scenario, target) = (scenario(), target());
         let runs = [run(RunClass::Passed, 0, "ok")];
         assert_eq!(decide(outcome(&scenario, &target, &runs)).reason, None);
+    }
+
+    #[test]
+    fn proof_decides_whether_a_passing_run_counts() {
+        let (scenario, target) = (scenario(), target());
+        let runs = [run(RunClass::Passed, 0, "ok")];
+        let inconclusive = Some(UnverifiableReason::TestProvesNothing);
+        for (proof, verdict, reason) in [
+            (None, TestVerdict::Passed, None),
+            (Some(Proof::Proven), TestVerdict::Passed, None),
+            (Some(Proof::NotCheckable), TestVerdict::Passed, None),
+            (Some(Proof::NothingCited), TestVerdict::Inconclusive, inconclusive),
+            (Some(Proof::NeverReached), TestVerdict::Inconclusive, inconclusive),
+            (Some(Proof::ResultUnchecked), TestVerdict::Inconclusive, inconclusive),
+        ] {
+            let mut checked = outcome(&scenario, &target, &runs);
+            checked.proof = proof.clone();
+            let result = decide(checked);
+            assert_eq!(result.verdict, verdict, "{proof:?}: {}", result.note);
+            assert_eq!(result.reason, reason, "{proof:?}");
+        }
     }
 
     #[test]

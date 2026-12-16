@@ -22,6 +22,10 @@ read_file shows it) and a short explanation.
 
 Rules:
 - Never modify production code and never write outside the allowed test path.
+- Never mock, stub or re-implement the code under test; replace only external boundaries such as a database, \
+network or clock, with the repository's own helpers when it has them.
+- In report_result cite the production lines that compute the asserted behaviour; qgate breaks those lines and \
+runs the test again, and a test that still passes is rejected.
 - Assert the scenario's THEN literally. Never weaken, skip or delete an assertion to make a test pass, and \
 never assert the current behaviour just because it is the current behaviour.
 - If the required behaviour is missing, the test must still compile and FAIL ON THE ASSERTION: call the \

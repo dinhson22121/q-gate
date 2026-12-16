@@ -16,12 +16,13 @@ pub enum UnverifiableReason {
     TestTimeout,
     TestUnrepairable,
     TestEvidenceMissing,
+    TestProvesNothing,
     ReviewFailed,
     NeedsConfirmation,
 }
 
 impl UnverifiableReason {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::AmbiguousRequirement,
         Self::NeedsContext,
         Self::NoEvidence,
@@ -31,6 +32,7 @@ impl UnverifiableReason {
         Self::TestTimeout,
         Self::TestUnrepairable,
         Self::TestEvidenceMissing,
+        Self::TestProvesNothing,
         Self::ReviewFailed,
         Self::NeedsConfirmation,
     ];
@@ -46,6 +48,7 @@ impl UnverifiableReason {
             Self::TestTimeout => "test_timeout",
             Self::TestUnrepairable => "test_unrepairable",
             Self::TestEvidenceMissing => "test_evidence_missing",
+            Self::TestProvesNothing => "test_proves_nothing",
             Self::ReviewFailed => "review_failed",
             Self::NeedsConfirmation => "needs_confirmation",
         }
@@ -68,6 +71,10 @@ impl UnverifiableReason {
             Self::TestTimeout => "Raise the test timeout or simplify the scenario, then re-run the review",
             Self::TestUnrepairable => "Make the code under test easier to exercise, or verify the scenario manually",
             Self::TestEvidenceMissing => "Re-run the review to regenerate the failing test with complete evidence",
+            Self::TestProvesNothing => {
+                "Read the generated test: it passes even when the code it cites is broken. \
+                 Verify the scenario manually"
+            }
             Self::ReviewFailed => "Re-run the review for this file",
             Self::NeedsConfirmation => {
                 "Read the generated tests. If they check the right behaviour, choose \"Verified manually\" on the dashboard"

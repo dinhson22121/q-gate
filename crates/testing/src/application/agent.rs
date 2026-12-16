@@ -6,18 +6,20 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 use tokio::sync::OnceCell;
 
+use crate::domain::classify::RunClass;
 use crate::domain::language::{TestLanguage, select_language};
 use crate::domain::profile::{ScenarioName, TestTarget, test_targets};
+use crate::domain::proof::Proof;
 use crate::domain::race::{RACE_DETECTOR_UNAVAILABLE_NOTE, with_race_detector};
-use crate::domain::verdict::{ScenarioOutcome, criterion_texts, decide, inconclusive};
+use crate::domain::verdict::{RunRecord, ScenarioOutcome, criterion_texts, decide, inconclusive};
 use qgate_llm::{ContentPart, LoopLimits, LoopStop, SystemBlock, ToolHandler};
-use qgate_review::application::TestResult;
 use qgate_review::application::agent_ports::{AgentInput, TestAgent};
-use qgate_review::application::{TestScenario, UnverifiableReason};
+use qgate_review::application::{EvidenceRef, TestResult, TestScenario, UnverifiableReason};
 
 use super::handler::{HandlerLimits, ScenarioToolHandler, tool_specs};
 use super::ports::{RaceDetectorProbe, ScenarioSnapshots, TestRunner, ToolLoop, Workspace};
 use super::prompt::{SYSTEM_PROMPT, user_prompt};
+use super::proof::ProofCheck;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestAgentSettings {
@@ -80,6 +82,21 @@ impl<L: ToolLoop, R: TestRunner, W: Workspace> ScenarioTestAgent<L, R, W> {
             Some(false) => "go-race:off".to_string(),
             None => String::new(),
         }
+    }
+
+    async fn prove(
+        &self,
+        workspace: &W,
+        target: Option<&TestTarget>,
+        runs: &[RunRecord],
+        code_under_test: &[EvidenceRef],
+    ) -> Option<Proof> {
+        let target = target?;
+        if runs.last()?.class != RunClass::Passed {
+            return None;
+        }
+        let check = ProofCheck { workspace, runner: &self.runner, target, timeout: self.settings.timeout };
+        Some(check.check(code_under_test).await)
     }
 
     pub async fn run_scenario(&self, input: &AgentInput<'_>, scenario: &TestScenario) -> TestResult {
@@ -162,6 +179,7 @@ impl<L: ToolLoop, R: TestRunner, W: Workspace> ScenarioTestAgent<L, R, W> {
             }
             None => (None, Vec::new(), String::new()),
         };
+        let proof = self.prove(&workspace, facts.target.as_ref(), &facts.runs, &code_under_test).await;
         let repo_root = input.repo_root.display().to_string();
         decide(ScenarioOutcome {
             scenario,
@@ -172,6 +190,7 @@ impl<L: ToolLoop, R: TestRunner, W: Workspace> ScenarioTestAgent<L, R, W> {
             target: facts.target.as_ref(),
             runs: &facts.runs,
             max_repair_rounds: self.settings.max_repair_rounds,
+            proof,
             code_under_test,
             advisory,
             explanation,

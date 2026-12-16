@@ -83,6 +83,13 @@ A passing generated test never marks a criterion as met: the model may have misr
 thing. When the reviewer cannot verify a criterion but all its generated tests pass, the criterion stays open with the
 reason `needs_confirmation`, and the report names the tests to read.
 
+A generated test that passes is also checked against the code it cites. qgate breaks one cited production line in the
+scenario's own snapshot and runs the test again: first a crash, to see whether the test reaches that line, then an
+inverted operator or literal, to see whether the test checks the result. A test that still passes after either edit
+proves nothing: the scenario is inconclusive with the reason `test_proves_nothing` and does not count as passed. When
+the check cannot be made, for example because the cited lines do not compile after the edit, the test stays passed and
+the note says so.
+
 Acceptance criteria the model cannot verify can be settled by hand. `POST /api/feedback/criteria` records a verdict
 for one criterion of a repository: `verified_met` counts it as met and tags it human-verified, `not_applicable`
 removes it from the gate, and `clarified` feeds the note to the next review as extra context. `DELETE

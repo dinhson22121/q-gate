@@ -11,7 +11,7 @@ use qgate_review::application::agent_ports::{AgentInput, TestAgent};
 use qgate_review::application::{TestResult, TestScenario, TestVerdict};
 
 const KIND: &str = "test_scenario";
-const SCHEMA_VERSION: u32 = 2;
+const SCHEMA_VERSION: u32 = 3;
 const MANIFESTS: [&str; 13] = [
     "Cargo.toml",
     "go.mod",
