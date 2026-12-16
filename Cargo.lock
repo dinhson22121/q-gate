@@ -1547,6 +1547,7 @@ dependencies = [
  "qgate-design",
  "qgate-egress",
  "qgate-eval",
+ "qgate-evidence",
  "qgate-feedback",
  "qgate-handoff",
  "qgate-history",
@@ -1691,6 +1692,22 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
+]
+
+[[package]]
+name = "qgate-evidence"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "qgate-web",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "url",
 ]
 
 [[package]]

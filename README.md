@@ -742,6 +742,6 @@ docker compose run --rm qgate qgate-toolchains status
 ```
 
 Layout: a Cargo workspace with one crate per bounded context, `crates/<context>/src/{domain,application,infrastructure,api}`
-(`watch`, `review`, `tickets`, `history`, `settings`, ...). The `qgate` crate in `src/` wires them together (`cli`) and
+(`watch`, `review`, `tickets`, `history`, `settings`, `evidence`, ...). The `qgate` crate in `src/` wires them together (`cli`) and
 holds the adapters that connect two contexts (`adapters`). `cargo test -p qgate-<context>` tests one context. Container files in `Dockerfile`, `docker-compose.yml`, `docker/` (service
 definition, entrypoint, toolchain installers) and `config/qgate.toml.example` (first-start seed of the settings).
