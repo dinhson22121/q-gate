@@ -11,7 +11,7 @@ use crate::application::{Authorization, JiraOauthGateway, OauthError, PendingAut
 use crate::domain::{TokenBundle, base64url};
 
 pub const ATLASSIAN_MCP_URL: &str = "https://mcp.atlassian.com/v2/mcp";
-pub const OAUTH_SCOPE: &str = "offline_access read:jira:agent-interface";
+pub const OAUTH_SCOPE: &str = "offline_access read:jira:agent-interface search:jira:agent-interface";
 const CLIENT_NAME: &str = "qgate";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const DEFAULT_EXPIRES_IN_SECONDS: i64 = 3600;
@@ -389,7 +389,7 @@ mod tests {
                 "grant_types": ["authorization_code", "refresh_token"],
                 "response_types": ["code"],
                 "token_endpoint_auth_method": "none",
-                "scope": "offline_access read:jira:agent-interface",
+                "scope": "offline_access read:jira:agent-interface search:jira:agent-interface",
             })))
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "client_id": "dcr-client" })))
             .expect(1)
@@ -431,7 +431,7 @@ mod tests {
         assert_eq!(query["response_type"], "code");
         assert_eq!(query["client_id"], "cid");
         assert_eq!(query["redirect_uri"], REDIRECT);
-        assert_eq!(query["scope"], "offline_access read:jira:agent-interface");
+        assert_eq!(query["scope"], "offline_access read:jira:agent-interface search:jira:agent-interface");
         assert_eq!(query["state"], "st");
         assert_eq!(query["code_challenge"], pkce.challenge);
         assert_eq!(query["code_challenge_method"], "S256");
