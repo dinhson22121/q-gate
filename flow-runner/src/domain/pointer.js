@@ -20,6 +20,11 @@ export function parsePointer(pointer, where = 'pointer') {
   return rawTokens.map((token) => token.replaceAll('~1', '/').replaceAll('~0', '~'));
 }
 
+export function requirePointer(pointer, where) {
+  parsePointer(pointer, where);
+  return pointer;
+}
+
 export function resolvePointer(document, pointer) {
   if (document === undefined) {
     return { found: false };

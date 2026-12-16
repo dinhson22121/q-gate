@@ -10,7 +10,7 @@ import {
   requireVariable,
 } from './parse-common.js';
 import { parseExpected, parseTarget } from './parse-tagged.js';
-import { parsePointer } from './pointer.js';
+import { requirePointer } from './pointer.js';
 import { checkFlowRules } from './flow-rules.js';
 import { RISKS } from './risk.js';
 
@@ -45,12 +45,12 @@ const ACTION_BODY = {
   remember: (a, w) => ({
     name: requireVariable(a.name, `${w}.name`),
     step: requireId(a.step, `${w}.step`),
-    pointer: parsePointer(a.pointer, `${w}.pointer`),
+    pointer: requirePointer(a.pointer, `${w}.pointer`),
   }),
   check: (a, w) => ({ check: parseCheck(a.check, `${w}.check`) }),
   wait_until: (a, w) => ({
     request: parsePolledRequest(a.request, `${w}.request`),
-    pointer: parsePointer(a.pointer, `${w}.pointer`),
+    pointer: requirePointer(a.pointer, `${w}.pointer`),
     expected: parseExpected(a.expected, `${w}.expected`),
     timeout_secs: requireInteger(a.timeout_secs, `${w}.timeout_secs`, 1, MAX_WAIT_SECS),
   }),
@@ -70,7 +70,7 @@ const CHECK_BODY = {
   }),
   value_is: (c, w) => ({
     step: requireId(c.step, `${w}.step`),
-    pointer: parsePointer(c.pointer, `${w}.pointer`),
+    pointer: requirePointer(c.pointer, `${w}.pointer`),
     expected: parseExpected(c.expected, `${w}.expected`),
   }),
 };

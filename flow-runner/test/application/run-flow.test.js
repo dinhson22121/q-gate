@@ -147,7 +147,12 @@ describe('wait_until', () => {
         throw new Error('connect ECONNREFUSED 127.0.0.1:1');
       },
     });
-    const result = await run(ports, waitFlow({ literal: { value: 8 } }));
+    const text = runText({
+      steps: [
+        step('after', { kind: 'wait_until', request: { method: 'GET', path: '/stock' }, pointer: '/stock', expected: { literal: { value: 8 } }, timeout_secs: 5 }),
+      ],
+    });
+    const result = await run(ports, text);
     assert.equal(result.outcome, 'blocked');
     assert.equal(stepEvents(events, 'after').at(-1).outcome, 'blocked');
     assert.match(stepEvents(events, 'after').at(-1).message, /no response/);

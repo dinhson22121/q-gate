@@ -70,6 +70,10 @@ describe('parseFlow accepts a valid flow', () => {
     assert.equal(parseFlow({ title: 'Names', steps }).steps[1].action.name, 'stockBefore');
   });
 
+  test('keeps pointers as text', () => {
+    assert.equal(parseFlow({ title: 'Shop', steps: shopFlow() }).steps[3].action.pointer, '/stock');
+  });
+
   test('defaults request headers to {} and body to null', () => {
     const flow = parseFlow({ title: 'Read', steps: [step('a', apiCall('/x')), checkStatus('a', 200)] });
     assert.deepEqual(flow.steps[0].action.request.headers, {});
