@@ -15,6 +15,7 @@ qgate-conventions = { path = "crates/conventions" }
 qgate-design = { path = "crates/design" }
 qgate-egress = { path = "crates/egress" }
 qgate-eval = { path = "crates/eval" }
+qgate-evidence = { path = "crates/evidence" }
 qgate-feedback = { path = "crates/feedback" }
 qgate-handoff = { path = "crates/handoff" }
 qgate-history = { path = "crates/history" }
@@ -80,6 +81,7 @@ qgate-conventions.workspace = true
 qgate-design.workspace = true
 qgate-egress.workspace = true
 qgate-eval.workspace = true
+qgate-evidence.workspace = true
 qgate-feedback.workspace = true
 qgate-handoff.workspace = true
 qgate-history.workspace = true

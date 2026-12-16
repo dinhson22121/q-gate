@@ -1,0 +1,101 @@
+use axum::Json;
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, State};
+use axum::http::{Response, StatusCode};
+use axum::response::IntoResponse;
+use serde::de::DeserializeOwned;
+use serde_json::json;
+
+use super::EvidenceApiState;
+use crate::application::EvidenceError;
+use crate::domain::environment::EnvironmentDraft;
+
+pub(super) type ApiResult = Result<Response<Body>, ApiError>;
+
+pub(super) fn error_response(status: StatusCode, message: &str) -> Response<Body> {
+    (status, Json(json!({ "error": message }))).into_response()
+}
+
+pub(super) struct ApiError(Box<Response<Body>>);
+
+impl ApiError {
+    fn new(status: StatusCode, message: &str) -> Self {
+        Self(Box::new(error_response(status, message)))
+    }
+
+    fn bad_request(message: &str) -> Self {
+        Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    fn internal() -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response<Body> {
+        *self.0
+    }
+}
+
+impl From<EvidenceError> for ApiError {
+    fn from(err: EvidenceError) -> Self {
+        match err {
+            EvidenceError::Invalid(error) => Self::bad_request(&error.to_string()),
+            EvidenceError::NotFound => Self::new(StatusCode::NOT_FOUND, "environment not found"),
+            EvidenceError::NameTaken => Self::new(StatusCode::CONFLICT, "an environment with this name already exists"),
+            EvidenceError::Storage(detail) => {
+                eprintln!("qgate evidence: {detail}");
+                Self::internal()
+            }
+        }
+    }
+}
+
+async fn blocking<T, F>(work: F) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, EvidenceError> + Send + 'static,
+{
+    let result = tokio::task::spawn_blocking(work).await.map_err(|err| {
+        eprintln!("qgate evidence: worker failed: {err}");
+        ApiError::internal()
+    })?;
+    result.map_err(ApiError::from)
+}
+
+fn parse_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
+    serde_json::from_slice(body).map_err(|err| ApiError::bad_request(&format!("invalid request body: {err}")))
+}
+
+fn parse_id(raw: &str) -> Result<i64, ApiError> {
+    raw.parse().map_err(|_| ApiError::bad_request("invalid environment id"))
+}
+
+pub(super) async fn list(State(state): State<EvidenceApiState>) -> ApiResult {
+    let service = state.service.clone();
+    let environments = blocking(move || service.list()).await?;
+    Ok(Json(environments).into_response())
+}
+
+pub(super) async fn create(State(state): State<EvidenceApiState>, body: Bytes) -> ApiResult {
+    let draft: EnvironmentDraft = parse_body(&body)?;
+    let service = state.service.clone();
+    let environment = blocking(move || service.create(draft)).await?;
+    Ok((StatusCode::CREATED, Json(environment)).into_response())
+}
+
+pub(super) async fn update(State(state): State<EvidenceApiState>, Path(id): Path<String>, body: Bytes) -> ApiResult {
+    let id = parse_id(&id)?;
+    let draft: EnvironmentDraft = parse_body(&body)?;
+    let service = state.service.clone();
+    let environment = blocking(move || service.update(id, draft)).await?;
+    Ok(Json(environment).into_response())
+}
+
+pub(super) async fn delete(State(state): State<EvidenceApiState>, Path(id): Path<String>) -> ApiResult {
+    let id = parse_id(&id)?;
+    let service = state.service.clone();
+    blocking(move || service.delete(id)).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}

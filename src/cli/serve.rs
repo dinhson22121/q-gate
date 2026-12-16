@@ -25,6 +25,9 @@ use qgate_conventions::{RulebookApiState, router as rulebook_router};
 use qgate_egress::{EgressApiState, router as egress_router};
 use qgate_eval::infrastructure::SqliteEvalStore;
 use qgate_eval::{EvalApiState, router as eval_router};
+use qgate_evidence::application::ManageEnvironments;
+use qgate_evidence::infrastructure::SqliteEnvironmentStore;
+use qgate_evidence::{EvidenceApiState, router as evidence_router};
 use qgate_feedback::application::{CriterionVerifications, FeedbackService};
 use qgate_feedback::infrastructure::SqliteFeedbackStore;
 use qgate_feedback::{FeedbackApiState, router as feedback_router};
@@ -93,6 +96,9 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         .with_token(token.clone());
     let feedback_store = Arc::new(SqliteFeedbackStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?);
     let eval_store = Arc::new(SqliteEvalStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?);
+    let environments = Arc::new(ManageEnvironments::new(Arc::new(SqliteEnvironmentStore::open(
+        context.paths.data_dir.join(HISTORY_DB_FILE),
+    )?)));
     let feedback = Arc::new(FeedbackService::new(feedback_store.clone()));
     let criteria = Arc::new(CriterionVerifications::new(feedback_store));
     let runtime = WatchRuntime::new(&server, context.paths.config_dir.join(REPOS_FILE));
@@ -151,6 +157,7 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
                 hosts.clone(),
                 token.clone(),
             )))
+            .merge(evidence_router(EvidenceApiState::new(environments, hosts.clone(), token.clone())))
             .merge(eval_router(EvalApiState::new(
                 eval_store,
                 Arc::new(ContextProvenance::new(context.clone())),
