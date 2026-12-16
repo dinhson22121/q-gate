@@ -20,3 +20,4 @@ README.md
 .vscode/
 *.swp
 .DS_Store
+flow-runner/node_modules/

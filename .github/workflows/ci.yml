@@ -55,3 +55,18 @@ jobs:
           done
           docker logs qgate 2>&1 | sed -E 's/token=[^ ]+/token=***/g'
           exit 1
+
+  flow-runner:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: flow-runner
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - uses: actions/setup-node@v4.4.0
+        with:
+          node-version: 22
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm test
