@@ -5,6 +5,7 @@ pub mod completeness;
 pub mod design_links;
 pub mod digest;
 pub mod jira_oauth;
+pub mod testable;
 pub mod ticket;
 pub mod ticket_key;
 
@@ -14,5 +15,6 @@ pub use completeness::completeness_gaps;
 pub use design_links::{extract_figma_links, merge_links};
 pub use digest::sha256_hex;
 pub use jira_oauth::{BundleDecodeError, JiraSiteError, TokenBundle, site_hostname};
+pub use testable::{PlannedSubtask, TestPlan, TestTarget, TestableKind, TicketSummary, subtasks_query, testable_query};
 pub use ticket::{ParentRef, Ticket, TicketLink};
 pub use ticket_key::{InvalidTicketKey, TicketKey, extract_ticket_key};

@@ -2,7 +2,9 @@ use qgate_settings::application::{CredentialStore, JiraConfig};
 use std::sync::Arc;
 use std::time::Duration;
 
-use qgate_tickets::application::{LoadOptions, LoadTicketContext, LoadedTickets, TicketCache, TicketError, TicketKey};
+use qgate_tickets::application::{
+    LoadOptions, LoadTicketContext, LoadedTickets, PickTestable, TicketCache, TicketError, TicketKey, TicketSearch,
+};
 use qgate_tickets::domain::{MAX_IMPLEMENTED_KEYS, extract_implemented_keys};
 use qgate_tickets::infrastructure::{ATLASSIAN_MCP_URL, JiraMcpHttpSource, JiraOauthClient};
 
@@ -15,6 +17,14 @@ pub fn build_source(_jira: &JiraConfig, store: &Arc<dyn CredentialStore>) -> Res
         .map_err(|e| TicketError::Config(format!("cannot build the Jira MCP HTTP client: {e}")))?;
     let gateway = Arc::new(JiraOauthClient::atlassian());
     Ok(JiraMcpHttpSource::new(http, ATLASSIAN_MCP_URL, Arc::clone(store), gateway))
+}
+
+pub fn pick_testable(jira: &JiraConfig, store: &Arc<dyn CredentialStore>) -> Result<PickTestable, TicketError> {
+    if !jira.enabled {
+        return Err(TicketError::Config("Jira is turned off in Settings".into()));
+    }
+    let search: Arc<dyn TicketSearch> = Arc::new(build_source(jira, store)?);
+    Ok(PickTestable::new(search, jira.key_pattern_projects.clone()))
 }
 
 pub struct TicketLoad {
@@ -77,6 +87,20 @@ mod tests {
         let source = build_source(&jira, &store).unwrap();
         let key = TicketKey::parse("KAN-1").unwrap();
         assert!(matches!(source.fetch(&key).await, Err(TicketError::Config(ref m)) if m.contains("not connected")));
+    }
+
+    #[test]
+    fn pick_testable_refuses_when_jira_is_turned_off() {
+        let store = memory_store();
+        let error = pick_testable(&JiraConfig::default(), &store).err().unwrap();
+        assert_eq!(error, TicketError::Config("Jira is turned off in Settings".into()));
+    }
+
+    #[test]
+    fn pick_testable_builds_when_jira_is_enabled() {
+        let store = memory_store();
+        let jira = JiraConfig { enabled: true, key_pattern_projects: vec!["KAN".into()], ..JiraConfig::default() };
+        assert!(pick_testable(&jira, &store).is_ok());
     }
 
     #[tokio::test]

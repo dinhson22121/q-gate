@@ -68,7 +68,7 @@ impl From<TicketKey> for String {
     }
 }
 
-fn is_valid_project(project: &str) -> bool {
+pub(super) fn is_valid_project(project: &str) -> bool {
     let mut chars = project.chars();
     let starts_with_letter = chars.next().is_some_and(|c| c.is_ascii_alphabetic());
     (MIN_PROJECT_LEN..=MAX_PROJECT_LEN).contains(&project.len())

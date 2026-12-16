@@ -4,16 +4,21 @@ use chrono::{Duration, Utc};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
-use crate::application::{JiraOauthGateway, TicketError, TicketSource, load_bundle, save_bundle};
-use crate::domain::{Ticket, TicketKey, TokenBundle};
+use futures::future::BoxFuture;
+
+use crate::application::{JiraOauthGateway, TicketError, TicketSearch, TicketSource, load_bundle, save_bundle};
+use crate::domain::{Ticket, TicketKey, TicketSummary, TokenBundle};
 use qgate_settings::application::CredentialStore;
 
-use super::jira_mcp::{classify_tool_error, ticket_from_json, ticket_from_text};
+use super::jira_mcp::{classify_failure, classify_tool_error, ticket_from_json, ticket_from_text};
+use super::jira_search::summaries_from_text;
 
 const PROTOCOL_VERSION: &str = "2025-06-18";
 const SESSION_HEADER: &str = "Mcp-Session-Id";
 const ISSUE_TOOL: &str = "getJiraIssue";
 const ISSUE_VIEW: &str = "evidence";
+const SEARCH_TOOL: &str = "searchJiraIssuesUsingJql";
+const SEARCH_FIELDS: [&str; 3] = ["summary", "status", "issuetype"];
 const INITIALIZE_ID: u64 = 1;
 const CALL_ID: u64 = 2;
 const EXPIRY_SKEW_SECONDS: i64 = 60;
@@ -62,6 +67,27 @@ impl TicketSource for JiraMcpHttpSource {
         let bundle = self.usable_bundle().await?;
         let text = call_get_issue(&self.http, &self.resource_url, &bundle, key).await?;
         Ok(ticket_from_issue_text(key, &text))
+    }
+}
+
+impl TicketSearch for JiraMcpHttpSource {
+    fn search<'a>(&'a self, jql: &'a str, max_results: u32) -> BoxFuture<'a, Result<Vec<TicketSummary>, TicketError>> {
+        Box::pin(async move {
+            let bundle = self.usable_bundle().await?;
+            let arguments = json!({
+                "cloudId": bundle.site_hostname,
+                "jql": jql,
+                "maxResults": max_results,
+                "fields": SEARCH_FIELDS,
+            });
+            let text =
+                call_tool(&self.http, &self.resource_url, &bundle, SEARCH_TOOL, arguments, classify_failure).await?;
+            summaries_from_text(&text)
+        })
+    }
+
+    fn load<'a>(&'a self, key: &'a TicketKey) -> BoxFuture<'a, Result<Ticket, TicketError>> {
+        Box::pin(self.fetch(key))
     }
 }
 
@@ -185,21 +211,23 @@ fn initialize_request() -> Value {
     })
 }
 
-fn get_issue_request(bundle: &TokenBundle, key: &TicketKey) -> Value {
-    json!({
-        "jsonrpc": "2.0", "id": CALL_ID, "method": "tools/call",
-        "params": {
-            "name": ISSUE_TOOL,
-            "arguments": {"cloudId": bundle.site_hostname, "issueIdOrKey": key.to_string(), "view": ISSUE_VIEW}
-        }
-    })
-}
-
 pub async fn call_get_issue(
     http: &reqwest::Client,
     url: &str,
     bundle: &TokenBundle,
     key: &TicketKey,
+) -> Result<String, TicketError> {
+    let arguments = json!({"cloudId": bundle.site_hostname, "issueIdOrKey": key.to_string(), "view": ISSUE_VIEW});
+    call_tool(http, url, bundle, ISSUE_TOOL, arguments, |text| classify_tool_error(key, text)).await
+}
+
+async fn call_tool(
+    http: &reqwest::Client,
+    url: &str,
+    bundle: &TokenBundle,
+    tool: &str,
+    arguments: Value,
+    classify: impl Fn(&str) -> TicketError,
 ) -> Result<String, TicketError> {
     let token = bundle.access_token.as_str();
     let init = post(http, url, token, None, &initialize_request()).await?;
@@ -207,11 +235,15 @@ pub async fn call_get_issue(
     let session = init.session.as_deref();
     let initialized = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
     post(http, url, token, session, &initialized).await?;
-    let reply = post(http, url, token, session, &get_issue_request(bundle, key)).await?;
-    tool_text(key, &rpc_message(&reply, CALL_ID)?)
+    let call = json!({
+        "jsonrpc": "2.0", "id": CALL_ID, "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments}
+    });
+    let reply = post(http, url, token, session, &call).await?;
+    tool_text(&rpc_message(&reply, CALL_ID)?, classify)
 }
 
-fn tool_text(key: &TicketKey, message: &Value) -> Result<String, TicketError> {
+fn tool_text(message: &Value, classify: impl Fn(&str) -> TicketError) -> Result<String, TicketError> {
     let result = message.get("result").ok_or_else(|| TicketError::Invalid("Jira MCP reply has no result".into()))?;
     let text = result
         .get("content")
@@ -221,7 +253,7 @@ fn tool_text(key: &TicketKey, message: &Value) -> Result<String, TicketError> {
         })
         .unwrap_or_default();
     if result.get("isError").and_then(Value::as_bool) == Some(true) {
-        return Err(classify_tool_error(key, &text));
+        return Err(classify(&text));
     }
     if text.trim().is_empty() {
         return Err(TicketError::Invalid("MCP tool returned no text content".into()));
@@ -375,18 +407,50 @@ mod tests {
     }
 
     async fn mount_call(server: &MockServer, token: &str, response: ResponseTemplate) {
+        let params = json!({
+            "name": "getJiraIssue",
+            "arguments": {"cloudId": "acme.atlassian.net", "issueIdOrKey": "KAN-3", "view": "evidence"}
+        });
+        mount_tool(server, token, params, response).await;
+    }
+
+    async fn mount_tool(server: &MockServer, token: &str, params: Value, response: ResponseTemplate) {
         let bearer = format!("Bearer {token}");
         Mock::given(method("POST"))
             .and(header("authorization", bearer.as_str()))
             .and(header("mcp-session-id", SESSION))
-            .and(body_partial_json(json!({"method": "tools/call", "params": {
-                "name": "getJiraIssue",
-                "arguments": {"cloudId": "acme.atlassian.net", "issueIdOrKey": "KAN-3", "view": "evidence"}
-            }})))
+            .and(body_partial_json(json!({"method": "tools/call", "params": params})))
             .respond_with(response)
             .expect(1)
             .mount(server)
             .await;
+    }
+
+    fn search_params() -> Value {
+        json!({"name": "searchJiraIssuesUsingJql", "arguments": {
+            "cloudId": "acme.atlassian.net", "jql": "issuetype in (Story, Bug)", "maxResults": 50
+        }})
+    }
+
+    fn search_payload() -> String {
+        json!({"data": {"isLast": false, "nextPageToken": "n", "issues": [
+            {"id": "1", "key": "KAN-3", "fields": {"summary": "Login",
+                "status": {"name": "In Progress", "statusCategory": {"name": "In Progress"}},
+                "issuetype": {"name": "Story"}}},
+            {"id": "2", "key": "KAN-4", "fields": {"summary": "Crash",
+                "status": {"name": "Done", "statusCategory": {"name": "Done"}},
+                "issuetype": {"name": "Bug"}}},
+            {"id": "3", "key": "KAN-5", "fields": {"summary": "No type", "status": {"name": "To Do"}, "issuetype": null}}
+        ]}})
+        .to_string()
+    }
+
+    async fn search_with(response: ResponseTemplate) -> Result<Vec<TicketSummary>, TicketError> {
+        let server = MockServer::start().await;
+        mount_handshake(&server, "tok").await;
+        mount_tool(&server, "tok", search_params(), response).await;
+        let source = source(&server, store_with(Some(&fresh("tok"))), FakeGateway::new("x", false));
+        source.search("issuetype in (Story, Bug)", 50).await
     }
 
     fn source(server: &MockServer, store: Arc<MemoryStore>, gateway: Arc<FakeGateway>) -> JiraMcpHttpSource {
@@ -525,6 +589,45 @@ mod tests {
         mount_call(&server, "tok", ResponseTemplate::new(200).set_body_string("not json")).await;
         let second = source(&server, store_with(Some(&fresh("tok"))), FakeGateway::new("x", false));
         assert!(matches!(second.fetch(&key()).await, Err(TicketError::Invalid(_))));
+    }
+
+    #[tokio::test]
+    async fn search_maps_a_plain_json_reply() {
+        let found = search_with(json_reply(&rpc_result(&search_payload(), false))).await.unwrap();
+        let keys: Vec<&str> = found.iter().map(|t| t.key.as_str()).collect();
+        assert_eq!(keys, vec!["KAN-3", "KAN-4"]);
+        assert!(!found[0].done && found[1].done);
+    }
+
+    #[tokio::test]
+    async fn search_maps_an_event_stream_reply() {
+        let found = search_with(sse(&rpc_result(&search_payload(), false))).await.unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!(found[0].issue_type, "Story");
+    }
+
+    #[tokio::test]
+    async fn search_without_an_issues_array_is_invalid() {
+        let payload = json!({"data": {"isLast": true}}).to_string();
+        let result = search_with(json_reply(&rpc_result(&payload, false))).await;
+        assert!(matches!(result, Err(TicketError::Invalid(_))), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn search_error_results_never_claim_a_missing_key() {
+        let missing = search_with(json_reply(&rpc_result("Issue does not exist", true))).await;
+        assert!(matches!(missing, Err(TicketError::Unavailable(_))), "{missing:?}");
+        let forbidden = search_with(json_reply(&rpc_result("Forbidden", true))).await;
+        assert!(matches!(forbidden, Err(TicketError::Unauthorized(_))), "{forbidden:?}");
+    }
+
+    #[tokio::test]
+    async fn load_delegates_to_fetch() {
+        let server = MockServer::start().await;
+        mount_handshake(&server, "tok").await;
+        mount_call(&server, "tok", json_reply(&rpc_result(&issue_payload(), false))).await;
+        let source = source(&server, store_with(Some(&fresh("tok"))), FakeGateway::new("x", false));
+        assert_kan3(&source.load(&key()).await.unwrap());
     }
 
     #[test]

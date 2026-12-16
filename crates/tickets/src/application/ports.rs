@@ -3,7 +3,7 @@ use std::future::Future;
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 
-use crate::domain::{Ticket, TicketKey};
+use crate::domain::{Ticket, TicketKey, TicketSummary};
 use qgate_review::application::agent_ports::AgentError;
 use qgate_review::application::{AcceptanceCriterion, TicketBrief};
 
@@ -19,6 +19,13 @@ pub enum TicketError {
     Invalid(String),
     #[error("ticket tracker misconfigured: {0}")]
     Config(String),
+    #[error("{0}")]
+    NotTestable(String),
+}
+
+pub trait TicketSearch: Send + Sync {
+    fn search<'a>(&'a self, jql: &'a str, max_results: u32) -> BoxFuture<'a, Result<Vec<TicketSummary>, TicketError>>;
+    fn load<'a>(&'a self, key: &'a TicketKey) -> BoxFuture<'a, Result<Ticket, TicketError>>;
 }
 
 pub trait TicketSource {

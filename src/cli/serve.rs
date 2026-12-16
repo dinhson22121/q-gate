@@ -17,6 +17,7 @@ use super::proxy::AllowlistPublisher;
 use super::runtime::{
     ChangeDispatcher, LiveNotifier, LiveRepoSource, WatchRuntime, WebhookChangeNotifier, change_limits, watch_config,
 };
+use super::tickets::pick_testable;
 use crate::cli::pipeline::HISTORY_DB_FILE;
 use qgate_changeover::api::{ChangeoverApiState, router as changeover_router};
 use qgate_changeover::application::ChangeoverService;
@@ -42,7 +43,7 @@ use qgate_settings::api::{SettingsApiState, router as settings_router};
 use qgate_settings::application::transfer::KeyRing;
 use qgate_settings::domain::ReposConfig;
 use qgate_settings::infrastructure::SqliteKeyRing;
-use qgate_tickets::api::{JiraOauthApiState, router as jira_oauth_router};
+use qgate_tickets::api::{JiraOauthApiState, TestableApiState, router as jira_oauth_router, testable_router};
 use qgate_tickets::infrastructure::JiraOauthClient;
 use qgate_watch::api::{ReposApiState, router as repos_router};
 use qgate_watch::application::pick_ticket::{
@@ -135,9 +136,13 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         &hosts,
         token.clone(),
     );
+    let testable_context = context.clone();
+    let testable_store = settings_deps.credential_store();
+    let testable = TestableApiState::new(move || pick_testable(&testable_context.server().jira, &testable_store));
     let settings_page =
         settings_router(SettingsApiState::new(settings_deps, hosts.clone(), token.clone(), keys, changes.clone()))
             .merge(jira_oauth_router(jira_oauth))
+            .merge(testable_router(testable))
             .merge(changeover_router(ChangeoverApiState::new(changes.clone(), hosts.clone(), token.clone())))
             .merge(rulebook_router(RulebookApiState::new(rulebooks, hosts.clone(), token.clone())))
             .merge(repos_router(

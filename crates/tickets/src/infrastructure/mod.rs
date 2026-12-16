@@ -4,6 +4,7 @@ pub mod claude_criteria;
 pub mod jira_mcp;
 pub mod jira_mcp_http;
 pub mod jira_oauth;
+pub mod jira_search;
 pub mod secret;
 pub mod sqlite_cache;
 
