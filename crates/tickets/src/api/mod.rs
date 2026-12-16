@@ -1,4 +1,5 @@
 mod handlers;
+mod testable;
 
 use std::sync::Arc;
 
@@ -10,6 +11,8 @@ use axum::routing::{get, post};
 use crate::application::{JiraOauthGateway, JiraOauthService};
 use qgate_settings::application::CredentialStore;
 use qgate_web::{ApiToken, MutationGuard};
+
+pub use testable::{TestableApiState, testable_router};
 
 // The settings page hosts the "Connect Jira" button, so these routes accept its request header.
 const REQUEST_HEADER_VALUE: &str = "settings";

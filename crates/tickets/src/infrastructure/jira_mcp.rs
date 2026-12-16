@@ -31,11 +31,16 @@ pub fn map_tool_result(key: &TicketKey, result: &CallToolResult) -> Result<Ticke
 }
 
 pub fn classify_tool_error(key: &TicketKey, text: &str) -> TicketError {
+    if NOT_FOUND_MARKERS.iter().any(|m| text.to_lowercase().contains(m)) {
+        return TicketError::NotFound(key.to_string());
+    }
+    classify_failure(text)
+}
+
+pub fn classify_failure(text: &str) -> TicketError {
     let lower = text.to_lowercase();
     let summary = text.lines().next().unwrap_or("MCP tool reported an error").to_string();
-    if NOT_FOUND_MARKERS.iter().any(|m| lower.contains(m)) {
-        TicketError::NotFound(key.to_string())
-    } else if UNAUTHORIZED_MARKERS.iter().any(|m| lower.contains(m)) {
+    if UNAUTHORIZED_MARKERS.iter().any(|m| lower.contains(m)) {
         TicketError::Unauthorized(summary)
     } else {
         TicketError::Unavailable(summary)

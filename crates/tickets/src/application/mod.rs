@@ -3,7 +3,11 @@ pub mod fetch_requirements;
 pub mod infer_criteria;
 pub mod jira_oauth;
 pub mod load_ticket_context;
+pub mod pick_testable;
 pub mod ports;
+
+#[cfg(test)]
+pub mod fakes;
 
 pub use crate::domain::{
     ImplementedKeys, InvalidTicketKey, MAX_IMPLEMENTED_KEYS, Ticket, TicketKey, extract_implemented_keys,
@@ -17,7 +21,8 @@ pub use jira_oauth::{
     save_bundle,
 };
 pub use load_ticket_context::{LoadOptions, LoadTicketContext, LoadedTickets, UncoveredTicket};
+pub use pick_testable::PickTestable;
 pub use ports::{
     BriefCache, BriefGenerator, BriefRequest, CacheError, CachedTicket, CriteriaCache, CriteriaInferrer, TicketCache,
-    TicketError, TicketSource,
+    TicketError, TicketSearch, TicketSource,
 };

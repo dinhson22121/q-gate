@@ -37,7 +37,7 @@ fn redirect_uri(headers: &HeaderMap) -> Option<String> {
 
 type ApiResult = Result<Json<Value>, Box<Response>>;
 
-fn error_response(status: StatusCode, message: &str, field: Option<&str>) -> Response {
+pub(super) fn error_response(status: StatusCode, message: &str, field: Option<&str>) -> Response {
     (status, Json(json!({ "error": message, "field": field }))).into_response()
 }
 
