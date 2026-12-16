@@ -128,13 +128,59 @@ async fn end_to_end_failure_carries_complete_evidence() {
     assert_eq!(result.language, "go");
 }
 
+fn passing_run() -> RawRun {
+    RawRun { exit_code: Some(0), output: "ok".into(), ..RawRun::default() }
+}
+
+const CRASH_REACHED: &str = "panic: qgate-reached";
+
 #[tokio::test]
 async fn model_cannot_turn_a_passing_run_into_a_failure() {
     let dir = go_module();
-    let runner = FakeRunner::with(vec![RawRun { exit_code: Some(0), output: "ok".into(), ..RawRun::default() }]);
+    let runner = FakeRunner::with(vec![passing_run(), failed_run(CRASH_REACHED), failed_run(GO_ASSERTION_OUTPUT)]);
     let result = run_fake(ScriptedLoop::new(happy_script("failed_assertion")), runner, Some(dir.path())).await;
     assert_eq!(result.verdict, TestVerdict::Passed);
     assert!(result.note.contains("advisory only"));
+}
+
+#[tokio::test]
+async fn a_passing_test_that_survives_the_crash_is_inconclusive() {
+    let dir = go_module();
+    let runner = FakeRunner::with(vec![passing_run(), passing_run()]);
+    let result = run_fake(ScriptedLoop::new(happy_script("passed")), runner, Some(dir.path())).await;
+    assert_eq!(result.verdict, TestVerdict::Inconclusive, "{}", result.note);
+    assert_eq!(result.reason, Some(UnverifiableReason::TestProvesNothing));
+    assert!(result.note.contains("never runs the code it cites"), "{}", result.note);
+}
+
+#[tokio::test]
+async fn a_passing_test_that_ignores_the_inverted_logic_is_inconclusive() {
+    let dir = go_module();
+    let runner = FakeRunner::with(vec![passing_run(), failed_run(CRASH_REACHED), passing_run()]);
+    let result = run_fake(ScriptedLoop::new(happy_script("passed")), runner, Some(dir.path())).await;
+    assert_eq!(result.verdict, TestVerdict::Inconclusive, "{}", result.note);
+    assert_eq!(result.reason, Some(UnverifiableReason::TestProvesNothing));
+    assert!(result.note.contains("does not check the result"), "{}", result.note);
+}
+
+#[tokio::test]
+async fn a_passing_test_that_catches_the_crash_and_the_inverted_logic_stays_passed() {
+    let dir = go_module();
+    let runner = FakeRunner::with(vec![passing_run(), failed_run(CRASH_REACHED), failed_run(GO_ASSERTION_OUTPUT)]);
+    let result = run_fake(ScriptedLoop::new(happy_script("passed")), runner, Some(dir.path())).await;
+    assert_eq!(result.verdict, TestVerdict::Passed, "{}", result.note);
+    assert_eq!(result.reason, None);
+    assert!(result.note.starts_with("the test passed"), "{}", result.note);
+    assert!(!result.note.contains("could not check"), "{}", result.note);
+}
+
+#[tokio::test]
+async fn a_passing_test_whose_crash_build_fails_passes_with_a_note() {
+    let dir = go_module();
+    let runner = FakeRunner::with(vec![passing_run(), failed_run(GO_BUILD_OUTPUT)]);
+    let result = run_fake(ScriptedLoop::new(happy_script("passed")), runner, Some(dir.path())).await;
+    assert_eq!(result.verdict, TestVerdict::Passed, "{}", result.note);
+    assert!(result.note.contains("could not check that it depends on the cited code"), "{}", result.note);
 }
 
 #[tokio::test]
