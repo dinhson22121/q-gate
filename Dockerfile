@@ -5,7 +5,7 @@
 # Build args:
 #   QGATE_UID / QGATE_GID   uid/gid of the runtime user (default 1000:1000); keep equal to compose `user:`
 #   QGATE_PREINSTALL        comma list of toolchains to bake in at build time (CI / offline), e.g. go,java
-#   QGATE_APT_PACKAGES      extra Debian packages, e.g. "build-essential" for Rust/C-extension builds
+#   QGATE_APT_PACKAGES      extra Debian packages, e.g. "build-essential" for C++/native-extension builds
 #   QGATE_CLAUDE_VERSION    pinned Claude Code CLI release baked into the `qgate` target (not the runner)
 #
 # Targets: `qgate` (default) = `runner` + the `claude` CLI. The runner image has no `claude` and no token.
@@ -51,12 +51,13 @@ ARG QGATE_UID=1000
 ARG QGATE_GID=1000
 ARG QGATE_APT_PACKAGES=""
 
-# jq parses vendor release metadata; unzip unpacks Gradle; xz-utils unpacks Node.js.
+# jq parses vendor release metadata; unzip unpacks Gradle; xz-utils unpacks Node.js; gcc links Rust crates and
+# cgo (go test -race).
 # QGATE_APT_PACKAGES is word-split on purpose (a list of package names).
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
-        ca-certificates curl git jq tini unzip xz-utils ${QGATE_APT_PACKAGES} \
+        ca-certificates curl gcc git jq libc6-dev tini unzip xz-utils ${QGATE_APT_PACKAGES} \
     && rm -rf /var/lib/apt/lists/* \
     && git config --system --add safe.directory '*'
 
