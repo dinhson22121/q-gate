@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use super::language::Language;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -106,7 +108,23 @@ impl FileChange {
 
     pub fn review_weight(&self) -> usize {
         let diff: usize = self.hunks.iter().flat_map(|h| &h.lines).map(|l| l.text().len() + 1).sum();
-        diff + self.new_content.as_ref().map_or(0, String::len)
+        let content = if self.diff_covers_whole_file() { 0 } else { self.new_content.as_ref().map_or(0, String::len) };
+        diff + content
+    }
+
+    pub fn diff_covers_whole_file(&self) -> bool {
+        let Some(content) = &self.new_content else { return false };
+        let shown: BTreeSet<u32> = self
+            .hunks
+            .iter()
+            .flat_map(|h| &h.lines)
+            .filter_map(|line| match line {
+                DiffLine::Added { new_line, .. } | DiffLine::Context { new_line, .. } => Some(*new_line),
+                DiffLine::Removed { .. } => None,
+            })
+            .collect();
+        let total = u32::try_from(content.lines().count()).unwrap_or(u32::MAX);
+        (1..=total).all(|line| shown.contains(&line))
     }
 }
 
@@ -123,7 +141,7 @@ impl ChangeSet {
     }
 }
 
-fn normalize_path(path: &str) -> &str {
+pub fn normalize_path(path: &str) -> &str {
     let trimmed = path.trim();
     trimmed.strip_prefix("./").unwrap_or(trimmed)
 }
@@ -191,6 +209,16 @@ mod tests {
     }
 
     #[test]
+    fn diff_covers_whole_file_only_when_every_new_line_is_in_the_diff() {
+        let added_file = file("a.go", 1, vec![added(1, "a"), added(2, "b")], Some("a\nb\n"));
+        assert!(added_file.diff_covers_whole_file());
+        let partial = file("a.go", 2, vec![context(1, "a"), added(2, "x")], Some("a\nx\nc\n"));
+        assert!(!partial.diff_covers_whole_file());
+        let without_content = file("a.go", 1, vec![added(1, "a")], None);
+        assert!(!without_content.diff_covers_whole_file());
+    }
+
+    #[test]
     fn find_normalizes_dot_slash_prefix() {
         let set = ChangeSet { files: vec![file("src/a.rs", 1, vec![added(1, "x")], None)], notes: Vec::new() };
         assert!(set.find("./src/a.rs").is_some());
@@ -198,9 +226,11 @@ mod tests {
     }
 
     #[test]
-    fn review_weight_counts_diff_and_content() {
+    fn review_weight_counts_the_diff_and_the_content_that_is_sent() {
         let f = file("a.py", 1, vec![added(1, "abc")], Some("abc"));
-        assert_eq!(f.review_weight(), 4 + 3);
+        assert_eq!(f.review_weight(), 4, "a file the diff covers is sent once, as the diff");
+        let partial = file("a.py", 2, vec![added(2, "abc")], Some("x\nabc\nz"));
+        assert_eq!(partial.review_weight(), 4 + "x\nabc\nz".len());
         assert!(f.has_content_change());
         assert_eq!(f.language(), Language::Python);
     }

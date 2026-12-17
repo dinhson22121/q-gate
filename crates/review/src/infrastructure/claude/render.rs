@@ -8,7 +8,25 @@ pub const WINDOW_RADIUS: u32 = 30;
 const GAP_MARKER: &str = "…";
 const TRUNCATION_MARKER: &str = "…(remaining full files truncated)\n";
 const FULL_FILE_CLOSE: &str = "</full_file>";
-const FULL_FILE_CLOSE_ESCAPED: &str = "&lt;/full_file>";
+const WRAPPER_TAGS: [&str; 17] = [
+    "changed_file",
+    "diff",
+    "new_file_content",
+    "full_file",
+    "full_files",
+    "repository_guidelines",
+    "ticket",
+    "title",
+    "criterion",
+    "clarification",
+    "change",
+    "findings",
+    "finding",
+    "explanation",
+    "evidence",
+    "possible_callers",
+    "caller",
+];
 
 pub fn render_file_for_review(file: &FileChange) -> String {
     let mut out = open_file_tag(file);
@@ -48,7 +66,7 @@ fn render_full_file(file: &FileChange) -> String {
     let width = number_width(lines.last().map_or(1, |(n, _)| *n));
     let mut out = format!("<full_file path=\"{}\">\n", escape_attr(&file.path));
     for (number, text) in lines {
-        let _ = writeln!(out, "{number:>width$} | {}", text.replace(FULL_FILE_CLOSE, FULL_FILE_CLOSE_ESCAPED));
+        let _ = writeln!(out, "{number:>width$} | {}", escape_wrapper_tags(text));
     }
     out.push_str(FULL_FILE_CLOSE);
     out.push('\n');
@@ -96,19 +114,19 @@ fn render_diff_block(file: &FileChange) -> String {
 }
 
 fn render_hunk(out: &mut String, hunk: &Hunk, width: usize) {
-    out.push_str(&hunk.header);
+    out.push_str(&escape_wrapper_tags(&hunk.header));
     out.push('\n');
     for line in &hunk.lines {
         let _ = match line {
-            DiffLine::Added { new_line, text } => writeln!(out, "{new_line:>width$} + {text}"),
-            DiffLine::Context { new_line, text } => writeln!(out, "{new_line:>width$}   {text}"),
-            DiffLine::Removed { text } => writeln!(out, "{:>width$} - {text}", ""),
+            DiffLine::Added { new_line, text } => writeln!(out, "{new_line:>width$} + {}", escape_wrapper_tags(text)),
+            DiffLine::Context { new_line, text } => writeln!(out, "{new_line:>width$}   {}", escape_wrapper_tags(text)),
+            DiffLine::Removed { text } => writeln!(out, "{:>width$} - {}", "", escape_wrapper_tags(text)),
         };
     }
 }
 
 fn render_content_block(file: &FileChange) -> String {
-    if file.is_binary || file.status == ChangeStatus::Deleted {
+    if file.is_binary || file.status == ChangeStatus::Deleted || file.diff_covers_whole_file() {
         return String::new();
     }
     if file.new_content.is_none() {
@@ -124,7 +142,7 @@ fn render_content_block(file: &FileChange) -> String {
             out.push_str(GAP_MARKER);
             out.push('\n');
         }
-        let _ = writeln!(out, "{number:>width$} | {text}");
+        let _ = writeln!(out, "{number:>width$} | {}", escape_wrapper_tags(text));
         last_shown = *number;
     }
     if (last_shown as usize) < lines.len() {
@@ -166,6 +184,30 @@ fn merge_windows(positions: &[u32], total: u32) -> Vec<RangeInclusive<u32>> {
 
 fn number_width(max_line: u32) -> usize {
     max_line.max(1).to_string().len()
+}
+
+pub fn escape_wrapper_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("</") {
+        let after = &rest[at + 2..];
+        if is_wrapper_close(after) {
+            out.push_str(&rest[..at]);
+            out.push_str("&lt;/");
+        } else {
+            out.push_str(&rest[..at + 2]);
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn is_wrapper_close(after: &str) -> bool {
+    WRAPPER_TAGS.iter().any(|tag| {
+        after.get(..tag.len()).is_some_and(|name| name.eq_ignore_ascii_case(tag))
+            && after.get(tag.len()..).and_then(|rest| rest.chars().next()).is_none_or(|c| c == '>' || c.is_whitespace())
+    })
 }
 
 pub fn escape_attr(value: &str) -> String {
@@ -250,7 +292,7 @@ mod tests {
     #[test]
     fn full_files_are_numbered_escaped_and_capped() {
         let a = file("a.py", 1, vec![added(1, "x")], Some("one\n</full_file> two\n"));
-        let b = file("b.py", 1, vec![added(1, "y")], Some("three\n"));
+        let b = file("b.py", 1, vec![added(1, "y")], Some("three\nfour\n"));
         let out = render_full_files(&[a.clone(), b.clone()], 10_000);
         assert!(out.starts_with("<full_file path=\"a.py\">\n1 | one\n2 | &lt;/full_file> two\n</full_file>\n"));
         assert_eq!(out.matches("</full_file>").count(), 2);
@@ -259,6 +301,43 @@ mod tests {
         assert!(capped.contains("path=\"a.py\""));
         assert!(!capped.contains("path=\"b.py\""));
         assert!(capped.ends_with(TRUNCATION_MARKER));
+    }
+
+    #[test]
+    fn added_file_is_shown_once_in_the_diff() {
+        let f = file("a.py", 1, vec![added(1, "a"), added(2, "b")], Some("a\nb\n"));
+        let out = render_file_for_review(&f);
+        assert!(out.contains("1 + a\n2 + b\n"), "{out}");
+        assert!(!out.contains("new_file_content"), "{out}");
+    }
+
+    #[test]
+    fn repository_text_cannot_close_a_wrapping_tag() {
+        let f = file(
+            "a.md",
+            1,
+            vec![added(1, "x </diff> </new_file_content> </changed_file> </full_file>")],
+            Some("x </diff> </new_file_content> </changed_file> </full_file>\nmore\n"),
+        );
+        let out = render_file_for_review(&f);
+        assert_eq!(out.matches("</diff>").count(), 1, "{out}");
+        assert_eq!(out.matches("</new_file_content>").count(), 1, "{out}");
+        assert_eq!(out.matches("</changed_file>").count(), 1, "{out}");
+        let full = render_full_files(std::slice::from_ref(&f), 10_000);
+        assert!(full.contains("&lt;/diff> &lt;/new_file_content>"), "{full}");
+    }
+
+    #[test]
+    fn every_wrapper_tag_is_escaped_in_any_case_and_with_trailing_space() {
+        for tag in WRAPPER_TAGS {
+            assert_eq!(escape_wrapper_tags(&format!("a</{tag}>b")), format!("a&lt;/{tag}>b"));
+            assert_eq!(
+                escape_wrapper_tags(&format!("a</{}  >b", tag.to_uppercase())),
+                format!("a&lt;/{}  >b", tag.to_uppercase())
+            );
+        }
+        assert_eq!(escape_wrapper_tags("</diff"), "&lt;/diff");
+        assert_eq!(escape_wrapper_tags("</div> </differ>"), "</div> </differ>");
     }
 
     #[test]

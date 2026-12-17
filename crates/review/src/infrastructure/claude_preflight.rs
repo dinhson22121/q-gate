@@ -7,11 +7,12 @@ use qgate_llm::{LlmError, StructuredModel, USAGE_LIMIT_PREFIX, tokens_for_chars}
 
 pub struct ClaudePreflight {
     model: Arc<dyn StructuredModel>,
+    model_name: String,
 }
 
 impl ClaudePreflight {
-    pub fn new(model: Arc<dyn StructuredModel>) -> Self {
-        Self { model }
+    pub fn new(model: Arc<dyn StructuredModel>, model_name: &str) -> Self {
+        Self { model, model_name: model_name.to_string() }
     }
 }
 
@@ -23,6 +24,10 @@ impl ModelPreflight for ClaudePreflight {
                 other => ProbeFailure::Failed(other.to_string()),
             })
         })
+    }
+
+    fn model_name(&self) -> &str {
+        &self.model_name
     }
 
     fn usage_limit_marker(&self) -> &str {
@@ -60,7 +65,7 @@ mod tests {
     }
 
     async fn probe(result: Result<(), LlmError>) -> Result<(), ProbeFailure> {
-        ClaudePreflight::new(Arc::new(Probe(result))).probe().await
+        ClaudePreflight::new(Arc::new(Probe(result)), "test-model").probe().await
     }
 
     #[tokio::test]
@@ -74,7 +79,7 @@ mod tests {
 
     #[test]
     fn marker_and_token_heuristic_come_from_the_llm_context() {
-        let adapter = ClaudePreflight::new(Arc::new(Probe(Ok(()))));
+        let adapter = ClaudePreflight::new(Arc::new(Probe(Ok(()))), "test-model");
         assert_eq!(adapter.usage_limit_marker(), USAGE_LIMIT_PREFIX);
         assert_eq!(adapter.tokens_for_chars(9), tokens_for_chars(9));
     }

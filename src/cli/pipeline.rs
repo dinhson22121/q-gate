@@ -32,8 +32,9 @@ use qgate_llm::{CliClient, CliConfig, LlmError, StructuredModel};
 use qgate_review::application::redaction::redact_report;
 use qgate_review::application::work_in_progress::subject_marks_in_progress;
 use qgate_review::application::{
-    AgentPlan, AgentRun, CachingCodeReviewer, GateStamp, Requirements, ReviewChanges, ReviewPreflight, ReviewProgress,
-    ReviewReport, ReviewSettings, RunSupplementaryChecks, SettingsStamp, SupplementarySettings, TicketContext,
+    AgentPlan, AgentRun, CachingCodeReviewer, GateStamp, ProbeMemo, Requirements, ReviewChanges, ReviewPreflight,
+    ReviewProgress, ReviewReport, ReviewSettings, RunSupplementaryChecks, SettingsStamp, SupplementarySettings,
+    TicketContext,
 };
 use qgate_review::infrastructure::callers::CallgraphCallers;
 use qgate_review::infrastructure::check_runner::ProcessCheckRunner;
@@ -72,6 +73,7 @@ pub struct AppContext {
     pub env: EnvLookup,
     pub model_override: Option<Arc<dyn StructuredModel>>,
     pub activity: Arc<RunActivity>,
+    pub probe_memo: Arc<ProbeMemo>,
     settings: OnceLock<Arc<SettingsDeps>>,
 }
 
@@ -91,6 +93,7 @@ impl AppContext {
             env,
             model_override: None,
             activity: RunActivity::new(),
+            probe_memo: Arc::default(),
             settings: OnceLock::new(),
         }
     }
@@ -281,7 +284,9 @@ impl ReviewPipeline {
         let agent_model = self.context.structured_model(&server.agents.model, effort_name(&server))?;
         let preflight = ReviewPreflight::new(Arc::new(ClaudePreflight::new(
             self.context.structured_model(&config.llm.model, config.llm.effort.as_str())?,
-        )));
+            &config.llm.model,
+        )))
+        .with_probe_memo(self.context.probe_memo.clone());
         preflight.ensure_available().await?;
         let db = self.context.paths.data_dir.join(HISTORY_DB_FILE);
         let (exec, work_dir) = (self.context.exec_backend(), self.context.work_dir());

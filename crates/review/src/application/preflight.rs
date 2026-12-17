@@ -1,4 +1,6 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use futures::future::BoxFuture;
@@ -11,6 +13,8 @@ use crate::domain::requirements::Requirements;
 const CALL_OVERHEAD_CHARS: usize = 14_000;
 const TEST_SESSION_CHARS: usize = 60_000;
 
+pub const PROBE_REUSE_WINDOW: Duration = Duration::from_secs(300);
+
 const AUTH_HINTS: [&str; 5] = ["not logged in", "/login", "authentication", "oauth", "cannot start"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,6 +25,7 @@ pub enum ProbeFailure {
 
 pub trait ModelPreflight: Send + Sync {
     fn probe(&self) -> BoxFuture<'_, Result<(), ProbeFailure>>;
+    fn model_name(&self) -> &str;
     fn usage_limit_marker(&self) -> &str;
     fn tokens_for_chars(&self, chars: usize) -> u64;
 }
@@ -44,18 +49,61 @@ pub struct AgentPlan {
     pub architecture_enabled: bool,
 }
 
+pub trait Clock: Send + Sync {
+    fn now(&self) -> Instant;
+}
+
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+#[derive(Default)]
+pub struct ProbeMemo {
+    last_success: Mutex<HashMap<String, Instant>>,
+}
+
+impl ProbeMemo {
+    fn is_fresh(&self, model: &str, now: Instant) -> bool {
+        let last = self.last_success.lock().unwrap_or_else(PoisonError::into_inner);
+        last.get(model).is_some_and(|at| now.saturating_duration_since(*at) < PROBE_REUSE_WINDOW)
+    }
+
+    fn record_success(&self, model: &str, at: Instant) {
+        self.last_success.lock().unwrap_or_else(PoisonError::into_inner).insert(model.to_string(), at);
+    }
+}
+
 pub struct ReviewPreflight {
     model: Arc<dyn ModelPreflight>,
+    clock: Arc<dyn Clock>,
+    memo: Arc<ProbeMemo>,
 }
 
 impl ReviewPreflight {
     pub fn new(model: Arc<dyn ModelPreflight>) -> Self {
-        Self { model }
+        Self { model, clock: Arc::new(SystemClock), memo: Arc::default() }
+    }
+
+    #[must_use]
+    pub fn with_probe_memo(mut self, memo: Arc<ProbeMemo>) -> Self {
+        self.memo = memo;
+        self
     }
 
     pub async fn ensure_available(&self) -> Result<()> {
+        let model = self.model.model_name();
+        if self.memo.is_fresh(model, self.clock.now()) {
+            return Ok(());
+        }
         match self.model.probe().await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                self.memo.record_success(model, self.clock.now());
+                Ok(())
+            }
             Err(ProbeFailure::RateLimited { resets_at }) => Err(anyhow!(
                 "qgate: not running - {}, waiting for session reset{}",
                 self.model.usage_limit_marker(),
@@ -136,16 +184,27 @@ fn looks_like_auth_problem(message: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use super::*;
     use crate::domain::agent_results::AgentReport;
 
     const MARKER: &str = "Claude usage limit reached";
 
-    struct Probe(Result<(), ProbeFailure>);
+    struct Probe {
+        result: Result<(), ProbeFailure>,
+        calls: AtomicUsize,
+        model: String,
+    }
 
     impl ModelPreflight for Probe {
+        fn model_name(&self) -> &str {
+            &self.model
+        }
+
         fn probe(&self) -> BoxFuture<'_, Result<(), ProbeFailure>> {
-            let result = self.0.clone();
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let result = self.result.clone();
             Box::pin(async move { result })
         }
 
@@ -158,8 +217,31 @@ mod tests {
         }
     }
 
+    struct FakeClock(Mutex<Instant>);
+
+    impl FakeClock {
+        fn advance(&self, by: Duration) {
+            let mut now = self.0.lock().unwrap();
+            *now += by;
+        }
+    }
+
+    impl Clock for FakeClock {
+        fn now(&self) -> Instant {
+            *self.0.lock().unwrap()
+        }
+    }
+
+    fn probe_with(result: Result<(), ProbeFailure>) -> Arc<Probe> {
+        probe_named(result, "test-model")
+    }
+
+    fn probe_named(result: Result<(), ProbeFailure>, model: &str) -> Arc<Probe> {
+        Arc::new(Probe { result, calls: AtomicUsize::new(0), model: model.to_string() })
+    }
+
     fn preflight(result: Result<(), ProbeFailure>) -> ReviewPreflight {
-        ReviewPreflight::new(Arc::new(Probe(result)))
+        ReviewPreflight { model: probe_with(result), clock: Arc::new(SystemClock), memo: Arc::default() }
     }
 
     async fn outcome(result: Result<(), ProbeFailure>) -> Result<()> {
@@ -173,6 +255,49 @@ mod tests {
         assert!(message.contains("not running") && message.contains("waiting for session reset (resets 4:30pm)"));
         let no_time = ProbeFailure::RateLimited { resets_at: None };
         assert!(!outcome(Err(no_time)).await.unwrap_err().to_string().contains("resets"));
+    }
+
+    #[tokio::test]
+    async fn a_successful_probe_is_reused_inside_the_window_and_repeated_after_it() {
+        let probe = probe_with(Ok(()));
+        let clock = Arc::new(FakeClock(Mutex::new(Instant::now())));
+        let subject = ReviewPreflight { model: probe.clone(), clock: clock.clone(), memo: Arc::default() };
+
+        subject.ensure_available().await.unwrap();
+        clock.advance(PROBE_REUSE_WINDOW - Duration::from_secs(1));
+        subject.ensure_available().await.unwrap();
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+
+        clock.advance(Duration::from_secs(1));
+        subject.ensure_available().await.unwrap();
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn a_success_on_one_model_does_not_skip_the_probe_for_another() {
+        let memo: Arc<ProbeMemo> = Arc::default();
+        let clock = Arc::new(FakeClock(Mutex::new(Instant::now())));
+        let (first, second) = (probe_named(Ok(()), "model-a"), probe_named(Ok(()), "model-b"));
+        let a = ReviewPreflight { model: first.clone(), clock: clock.clone(), memo: memo.clone() };
+        let b = ReviewPreflight { model: second.clone(), clock, memo };
+
+        a.ensure_available().await.unwrap();
+        b.ensure_available().await.unwrap();
+        a.ensure_available().await.unwrap();
+
+        assert_eq!(first.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(second.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_failed_probe_is_never_reused() {
+        let probe = probe_with(Err(ProbeFailure::Failed("did not finish".into())));
+        let clock = Arc::new(FakeClock(Mutex::new(Instant::now())));
+        let subject = ReviewPreflight { model: probe.clone(), clock, memo: Arc::default() };
+
+        subject.ensure_available().await.unwrap();
+        subject.ensure_available().await.unwrap();
+        assert_eq!(probe.calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

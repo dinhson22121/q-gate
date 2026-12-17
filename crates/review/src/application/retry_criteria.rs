@@ -1,5 +1,5 @@
 use super::ports::{CodeReviewer, RequirementsInput, ReviewerError};
-use crate::domain::change_set::ChangeSet;
+use crate::domain::change_set::{ChangeSet, FileChange, normalize_path};
 use crate::domain::report::TokenUsage;
 use crate::domain::requirements::{
     CriterionAssessment, CriterionStatus, Requirements, RequirementsReport, verify_assessments,
@@ -36,6 +36,24 @@ fn retry_subset(report: &RequirementsReport) -> Requirements {
     Requirements { criteria, ..report.requirements.clone() }
 }
 
+fn retry_files(changes: &ChangeSet, report: &RequirementsReport, subset: &Requirements) -> Vec<FileChange> {
+    let mut pointed: Vec<&str> = Vec::new();
+    for criterion in &subset.criteria {
+        let matched: Vec<&str> = report
+            .assessments
+            .iter()
+            .filter(|a| a.criterion_id == criterion.id)
+            .flat_map(|a| a.evidence.iter().map(|e| normalize_path(&e.file)))
+            .filter(|path| changes.files.iter().any(|f| normalize_path(&f.path) == *path))
+            .collect();
+        if matched.is_empty() {
+            return changes.files.clone();
+        }
+        pointed.extend(matched);
+    }
+    changes.files.iter().filter(|f| pointed.contains(&normalize_path(&f.path))).cloned().collect()
+}
+
 pub async fn retry_unverified<R: CodeReviewer>(
     reviewer: &R,
     changes: &ChangeSet,
@@ -48,8 +66,8 @@ pub async fn retry_unverified<R: CodeReviewer>(
     }
     let relevant: Vec<(String, String)> =
         clarifications.iter().filter(|(id, _)| subset.criteria.iter().any(|c| &c.id == id)).cloned().collect();
-    let input =
-        RequirementsInput { files: &changes.files, requirements: &subset, clarifications: &relevant, expanded: true };
+    let files = retry_files(changes, &report, &subset);
+    let input = RequirementsInput { files: &files, requirements: &subset, clarifications: &relevant, expanded: true };
     let count = subset.criteria.len();
     let output = match reviewer.assess_requirements(input).await {
         Ok(output) => output,
@@ -89,7 +107,7 @@ mod tests {
     use crate::domain::requirements::{AcceptanceCriterion, EvidenceRef};
     use crate::domain::unverifiable::UnverifiableReason;
 
-    type AssessCall = (Vec<String>, bool, Vec<String>);
+    type AssessCall = (Vec<String>, bool, Vec<String>, Vec<String>);
 
     struct Scripted {
         answer: Mutex<Option<Result<AssessmentOutput, ReviewerError>>>,
@@ -110,7 +128,8 @@ mod tests {
         async fn assess_requirements(&self, input: RequirementsInput<'_>) -> Result<AssessmentOutput, ReviewerError> {
             let ids = input.requirements.criteria.iter().map(|c| c.id.clone()).collect();
             let notes = input.clarifications.iter().map(|(id, _)| id.clone()).collect();
-            self.seen.lock().unwrap().push((ids, input.expanded, notes));
+            let files = input.files.iter().map(|f| f.path.clone()).collect();
+            self.seen.lock().unwrap().push((ids, input.expanded, notes, files));
             self.answer.lock().unwrap().take().expect("one call")
         }
     }
@@ -176,7 +195,7 @@ mod tests {
 
         assert_eq!(
             *reviewer.seen.lock().unwrap(),
-            vec![(vec!["AC-1".into(), "AC-4".into()], true, vec!["AC-1".into()])]
+            vec![(vec!["AC-1".into(), "AC-4".into()], true, vec!["AC-1".into()], vec!["a.go".into()])]
         );
         let statuses: Vec<_> = retry.report.assessments.iter().map(|a| (a.status, a.retried)).collect();
         assert_eq!(
@@ -192,6 +211,70 @@ mod tests {
         assert_eq!(retry.usage.input_tokens, 5);
         assert_eq!(retry.cost_usd, Some(0.2));
         assert_eq!(retry.note.as_deref(), Some("retried 2 unverifiable criteria with full-file context; 1 resolved"));
+    }
+
+    #[tokio::test]
+    async fn retry_sends_only_the_files_the_retried_criteria_point_to() {
+        let reviewer = Scripted::new(Ok(AssessmentOutput::default()));
+        let changes = ChangeSet {
+            files: vec![
+                file("a.go", 1, vec![added(1, "total := compute(1)")], Some("total := compute(1)\n")),
+                file("b.go", 1, vec![added(1, "export()")], Some("export()\n")),
+                file("c.go", 1, vec![added(1, "other()")], Some("other()\n")),
+            ],
+            notes: Vec::new(),
+        };
+        let mut pointed = report(&[("AC-1", CriterionStatus::Unclear, Some(UnverifiableReason::NeedsContext))]);
+        pointed.assessments[0].evidence = vec![EvidenceRef { file: "b.go".into(), line: 1, quote: "export()".into() }];
+
+        retry_unverified(&reviewer, &changes, pointed, &[]).await.unwrap();
+
+        assert_eq!(reviewer.seen.lock().unwrap()[0].3, vec!["b.go".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn retry_falls_back_to_all_files_when_one_criterion_points_nowhere() {
+        let reviewer = Scripted::new(Ok(AssessmentOutput::default()));
+        let changes = ChangeSet {
+            files: vec![
+                file("a.go", 1, vec![added(1, "total := compute(1)")], Some("total := compute(1)\n")),
+                file("b.go", 1, vec![added(1, "export()")], Some("export()\n")),
+            ],
+            notes: Vec::new(),
+        };
+        let mut mixed_pointers = report(&[
+            ("AC-1", CriterionStatus::Unclear, Some(UnverifiableReason::NeedsContext)),
+            ("AC-2", CriterionStatus::Unclear, Some(UnverifiableReason::NoEvidence)),
+        ]);
+        mixed_pointers.assessments[0].evidence =
+            vec![EvidenceRef { file: "b.go".into(), line: 1, quote: "export()".into() }];
+
+        retry_unverified(&reviewer, &changes, mixed_pointers, &[]).await.unwrap();
+
+        assert_eq!(reviewer.seen.lock().unwrap()[0].3, vec!["a.go".to_string(), "b.go".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn retry_matches_normalized_paths_and_falls_back_when_none_match_a_file() {
+        let changes = ChangeSet {
+            files: vec![
+                file("a.go", 1, vec![added(1, "total := compute(1)")], Some("total := compute(1)\n")),
+                file("b.go", 1, vec![added(1, "export()")], Some("export()\n")),
+            ],
+            notes: Vec::new(),
+        };
+        let reviewer = Scripted::new(Ok(AssessmentOutput::default()));
+        let mut prefixed = report(&[("AC-1", CriterionStatus::Unclear, Some(UnverifiableReason::NeedsContext))]);
+        prefixed.assessments[0].evidence =
+            vec![EvidenceRef { file: "./b.go".into(), line: 1, quote: "export()".into() }];
+        retry_unverified(&reviewer, &changes, prefixed, &[]).await.unwrap();
+        assert_eq!(reviewer.seen.lock().unwrap()[0].3, vec!["b.go".to_string()]);
+
+        let reviewer = Scripted::new(Ok(AssessmentOutput::default()));
+        let mut made_up = report(&[("AC-1", CriterionStatus::Unclear, Some(UnverifiableReason::NeedsContext))]);
+        made_up.assessments[0].evidence = vec![EvidenceRef { file: "gone.go".into(), line: 1, quote: "x".into() }];
+        retry_unverified(&reviewer, &changes, made_up, &[]).await.unwrap();
+        assert_eq!(reviewer.seen.lock().unwrap()[0].3, vec!["a.go".to_string(), "b.go".to_string()]);
     }
 
     #[tokio::test]

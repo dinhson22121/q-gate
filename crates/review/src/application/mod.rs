@@ -31,7 +31,7 @@ pub use crate::domain::unverifiable::{Unverifiable, UnverifiableReason, Unverifi
 pub use caching_reviewer::CachingCodeReviewer;
 pub use feedback_identity::{FindingIdentity, finding_identity};
 pub use ports::HumanVerifications;
-pub use preflight::{AgentPlan, ModelPreflight, ProbeFailure, ReviewPreflight};
+pub use preflight::{AgentPlan, ModelPreflight, ProbeFailure, ProbeMemo, ReviewPreflight};
 pub use review_changes::{NoProgress, ReviewChanges, ReviewError, ReviewProgress, ReviewSettings};
 pub use run_agents::{AgentRun, AgentSuite};
 pub use supplementary_checks::{RunSupplementaryChecks, SupplementarySettings};
