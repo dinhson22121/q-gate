@@ -131,6 +131,7 @@ impl FileChange {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ChangeSet {
     pub files: Vec<FileChange>,
+    pub notes: Vec<String>,
 }
 
 impl ChangeSet {
@@ -219,7 +220,7 @@ mod tests {
 
     #[test]
     fn find_normalizes_dot_slash_prefix() {
-        let set = ChangeSet { files: vec![file("src/a.rs", 1, vec![added(1, "x")], None)] };
+        let set = ChangeSet { files: vec![file("src/a.rs", 1, vec![added(1, "x")], None)], notes: Vec::new() };
         assert!(set.find("./src/a.rs").is_some());
         assert!(set.find("src/b.rs").is_none());
     }

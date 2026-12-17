@@ -246,10 +246,12 @@ where
         progress: &dyn ReviewProgress,
     ) -> Result<ReviewReport, ReviewError> {
         let changes = self.source.load().await?;
+        let source_notes = changes.notes;
         let (reviewable, mut skipped) = self.select(changes.files);
         let human = self.human_inputs(requirements.as_ref()).await;
         if reviewable.is_empty() {
             let mut report = self.empty_report(skipped, requirements, &human);
+            report.notes = source_notes;
             report.ticket = ticket;
             return Ok(report);
         }
@@ -290,7 +292,7 @@ where
             reviewable.iter().map(|f| f.path.clone()).filter(|p| !failed_paths.contains(&p.as_str())).collect();
         skipped.extend(outcome.failed);
 
-        let change_set = ChangeSet { files: reviewable };
+        let change_set = ChangeSet { files: reviewable, notes: Vec::new() };
         let verification = verify_findings(&change_set, outcome.findings);
         let (mut verification, audit) = self.audit(&change_set, &callers.sites, verification).await;
         let policy = self.effective_gate();
@@ -301,7 +303,8 @@ where
             let assessed = feedback.assess(&verification.accepted).await;
             verification.accepted = apply_feedback(verification.accepted, &assessed);
         }
-        let mut notes = Vec::from_iter(audit.note);
+        let mut notes = source_notes;
+        notes.extend(audit.note);
         let mut assessment_usage = assessment.usage;
         let mut assessment_cost = assessment.cost_usd;
         let mut requirements_report = requirements.map(|r| verify_assessments(&change_set, r, assessment.assessments));
@@ -590,7 +593,8 @@ mod tests {
         reviewer: FakeReviewer,
         settings: ReviewSettings,
     ) -> ReviewChanges<FakeSource, FakeReviewer, FakeChecks> {
-        ReviewChanges::new(FakeSource(ChangeSet { files }), reviewer, FakeChecks(vec![]), settings).unwrap()
+        ReviewChanges::new(FakeSource(ChangeSet { files, notes: Vec::new() }), reviewer, FakeChecks(vec![]), settings)
+            .unwrap()
     }
 
     fn requirements(ids: &[&str]) -> Requirements {
@@ -969,7 +973,7 @@ mod tests {
         }
         let files = vec![go_file("a.go")];
         let strict = ReviewChanges::new(
-            FakeSource(ChangeSet { files: files.clone() }),
+            FakeSource(ChangeSet { files: files.clone(), notes: Vec::new() }),
             NotMetReviewer,
             FakeChecks(vec![]),
             sequential(),
@@ -980,7 +984,7 @@ mod tests {
         assert_eq!(blocked.gate.unmet_criteria, vec!["AC-1"]);
 
         let in_progress = ReviewChanges::new(
-            FakeSource(ChangeSet { files }),
+            FakeSource(ChangeSet { files, notes: Vec::new() }),
             NotMetReviewer,
             FakeChecks(vec![]),
             ReviewSettings { block_acceptance: false, ..sequential() },
@@ -1149,7 +1153,7 @@ mod tests {
             output_tail: "FAIL".into(),
         };
         let use_case = ReviewChanges::new(
-            FakeSource(ChangeSet { files: vec![go_file("a.go")] }),
+            FakeSource(ChangeSet { files: vec![go_file("a.go")], notes: Vec::new() }),
             FakeReviewer::new(vec![]),
             FakeChecks(vec![failing]),
             sequential(),
@@ -1158,5 +1162,33 @@ mod tests {
         let report = use_case.execute(None, &NoProgress).await.unwrap();
         assert!(!report.gate.passed);
         assert_eq!(report.gate.failed_checks, vec!["go test"]);
+    }
+
+    #[tokio::test]
+    async fn source_notes_are_copied_into_report_for_normal_and_empty_changes() {
+        let note = "excluded merged branches not on main: feat/QES-62".to_string();
+        let normal = ReviewChanges::new(
+            FakeSource(ChangeSet { files: vec![go_file("a.go")], notes: vec![note.clone()] }),
+            FakeReviewer::new(vec![]),
+            FakeChecks(vec![]),
+            sequential(),
+        )
+        .unwrap()
+        .execute(None, &NoProgress)
+        .await
+        .unwrap();
+        assert_eq!(normal.notes, vec![note.clone()]);
+
+        let empty = ReviewChanges::new(
+            FakeSource(ChangeSet { files: vec![], notes: vec![note.clone()] }),
+            FakeReviewer::new(vec![]),
+            FakeChecks(vec![]),
+            sequential(),
+        )
+        .unwrap()
+        .execute(None, &NoProgress)
+        .await
+        .unwrap();
+        assert_eq!(empty.notes, vec![note]);
     }
 }

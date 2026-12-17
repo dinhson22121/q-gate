@@ -9,6 +9,7 @@ pub mod language;
 pub mod report;
 pub mod reproduce;
 pub mod requirements;
+pub mod scope;
 pub mod tested_criteria;
 pub mod unverifiable;
 pub mod verification;
