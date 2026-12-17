@@ -126,7 +126,35 @@ findings and the gate; findings carry prevention rules into `qgate-rules.md` (se
   scenarios for them (graded in the edge-case group). Matching is by name, not by type, so very common names are
   skipped with a note.
 
-## Quickstart (Docker)
+## Install
+
+One command, no clone and no build. It needs Docker Desktop (macOS, or Windows with WSL 2) or Docker Engine with the
+Compose plugin (Linux):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dinhson22121/q-gate/main/install.sh | sh
+```
+
+The installer asks for the folder that contains your git repositories (default `~/Projects`), writes
+`~/.qgate/qgate.env` (mode 600), pulls `dinhson2212/qgate` and `dinhson2212/qgate-runner` from Docker Hub, starts
+the stack and waits up to 10 minutes for the dashboard at <http://localhost:3690>. The first start installs the
+toolchains, so it can take several minutes; if the wait times out, the installer prints the logs command and exits 0.
+Windows: run it inside WSL, not in PowerShell.
+
+Installed stack: `deploy/compose.yml` uses the project name `qgate`, the same as a dev clone. Run only one of them on
+a machine at a time. A `QGATE_VERSION` set in your shell overrides the value in `qgate.env`.
+
+- **Claude token:** if `CLAUDE_CODE_OAUTH_TOKEN` is not set, the installer prints how to get one. Run
+  `claude setup-token` on a machine logged in to your Claude subscription, put the value into `~/.qgate/qgate.env`,
+  then run the installer again (or `docker compose -f ~/.qgate/compose.yml --env-file ~/.qgate/qgate.env up -d`).
+- **Update:** run the same command again. It downloads the newest `compose.yml`, pulls the images and restarts
+  qgate; `qgate.env` is kept. Pin a version with `QGATE_VERSION=0.1.0`: git tags are `vX.Y.Z`, Docker tags have no
+  `v` (`0.1.0`, `0.1`, `latest` for plain releases). The first install writes `QGATE_VERSION` to `qgate.env` if it is
+  set; later runs use the value in the file, or a `QGATE_VERSION` set in the shell.
+- **Uninstall:** `docker compose -f ~/.qgate/compose.yml --env-file ~/.qgate/qgate.env down`. Add `-v` to also delete
+  the review history and toolchain cache (irreversible), then `rm -rf ~/.qgate`.
+
+## Quickstart (from a clone, for developers)
 
 Requires Docker Desktop (macOS/Windows) or Docker Engine with the Compose plugin (Linux).
 

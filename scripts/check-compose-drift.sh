@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Fails when the security-relevant settings of deploy/compose.yml (published) and docker/compose.qgate.yml
+# (local build) differ: networks, per-service isolation, volume modes, published ports and resource limits.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+printf 'REPOS_PATH=/dummy/repos\n' >"$work/qgate.env"
+
+# Images and build sections legitimately differ and are not projected.
+projection='
+  {
+    networks: (.networks // {} | map_values({internal: (.internal // false)})),
+    services: (.services | map_values({
+      read_only: (.read_only // false),
+      user,
+      cap_drop: (.cap_drop // [] | sort),
+      security_opt: (.security_opt // [] | sort),
+      tmpfs: (.tmpfs // [] | sort),
+      networks: (.networks // {} | keys | sort),
+      env_file: ((.env_file // []) | length > 0),
+      volumes: ([.volumes[]? | {target, read_only: (.read_only // false)}] | sort_by(.target)),
+      ports: ([.ports[]? | {host_ip: (.host_ip // ""), published: ((.published // "") | tostring), target: (.target | tostring)}] | sort_by(.target)),
+      pids_limit,
+      mem_limit,
+      deploy
+    }))
+  }'
+
+project() {
+  docker compose -f "$1" --project-directory "$work" --env-file "$work/qgate.env" \
+    config --no-env-resolution --format json | jq -S "$projection"
+}
+
+project "$root/docker/compose.qgate.yml" >"$work/local.json"
+project "$root/deploy/compose.yml" >"$work/published.json"
+
+if ! diff -u --label docker/compose.qgate.yml --label deploy/compose.yml \
+  "$work/local.json" "$work/published.json"; then
+  echo "Security settings drifted between docker/compose.qgate.yml and deploy/compose.yml." >&2
+  exit 1
+fi
+echo "compose security settings match"
