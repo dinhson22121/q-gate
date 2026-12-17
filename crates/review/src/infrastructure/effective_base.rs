@@ -81,10 +81,11 @@ pub(super) async fn resolve_effective_base(
             continue;
         }
         for parent in commit.parents.iter().skip(1) {
-            if !on_main.contains(parent) && !rev_names.contains_key(parent) {
-                if let Some(name) = name_rev(repo, parent).await {
-                    rev_names.insert(parent.clone(), name);
-                }
+            if !on_main.contains(parent)
+                && !rev_names.contains_key(parent)
+                && let Some(name) = name_rev(repo, parent).await
+            {
+                rev_names.insert(parent.clone(), name);
             }
         }
     }
