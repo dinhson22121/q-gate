@@ -29,7 +29,7 @@ mod tests {
     use crate::domain::change_set::fixtures::{added, file};
 
     fn sized(path: &str, size: usize) -> FileChange {
-        file(path, 1, vec![added(1, "x")], Some(&"y".repeat(size)))
+        file(path, 1, vec![added(1, "x")], Some(&format!("x\n{}", "y".repeat(size))))
     }
 
     #[test]

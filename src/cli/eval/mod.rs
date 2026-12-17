@@ -112,6 +112,7 @@ async fn run(context: Arc<AppContext>, args: EvalRunArgs) -> Result<ExitCode> {
     let baseline = args.baseline.map(|reference| comparer.resolve(reference)).transpose()?;
     ReviewPreflight::new(Arc::new(ClaudePreflight::new(
         context.structured_model(&config.llm.model, config.llm.effort.as_str())?,
+        &config.llm.model,
     )))
     .ensure_available()
     .await?;

@@ -16,7 +16,7 @@ use super::retry_criteria::retry_unverified;
 use super::run_agents::{AgentRun, run_agents};
 use crate::domain::agent_results::{TicketContext, verify_agent_report};
 use crate::domain::callers::{CallerContext, CallerSite};
-use crate::domain::change_set::{ChangeSet, ChangeStatus, FileChange};
+use crate::domain::change_set::{ChangeSet, ChangeStatus, FileChange, normalize_path};
 use crate::domain::checks::CheckSpec;
 use crate::domain::feedback::apply_feedback;
 use crate::domain::finding::Finding;
@@ -199,11 +199,16 @@ where
         if verification.accepted.is_empty() {
             return (verification, AuditRun::default());
         }
+        let finding_files: Vec<&str> = verification.accepted.iter().map(|f| normalize_path(&f.file)).collect();
+        let files: Vec<FileChange> =
+            change_set.files.iter().filter(|f| finding_files.contains(&normalize_path(&f.path))).cloned().collect();
+        let audited_callers: Vec<CallerSite> =
+            callers.iter().filter(|c| finding_files.contains(&normalize_path(&c.defined_in))).cloned().collect();
         let input = AuditInput {
-            files: &change_set.files,
+            files: &files,
             findings: &verification.accepted,
             guidelines: &self.settings.guidelines,
-            callers,
+            callers: &audited_callers,
         };
         match auditor.audit(input).await {
             Ok(output) => {
@@ -772,18 +777,21 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct RecordingAuditor(Mutex<Vec<(String, Vec<String>)>>);
+    struct RecordingAuditor(Mutex<Vec<AuditedInput>>);
+
+    type AuditedInput = (String, Vec<String>, Vec<String>);
 
     impl FindingAuditor for RecordingAuditor {
         fn audit<'a>(&'a self, input: AuditInput<'a>) -> BoxFuture<'a, Result<AuditOutput, ReviewerError>> {
+            let files = input.files.iter().map(|f| f.path.clone()).collect();
             let callers = input.callers.iter().map(|c| c.file.clone()).collect();
-            self.0.lock().unwrap().push((input.guidelines.to_string(), callers));
+            self.0.lock().unwrap().push((input.guidelines.to_string(), files, callers));
             Box::pin(async { Ok(AuditOutput::default()) })
         }
     }
 
     #[tokio::test]
-    async fn the_auditor_gets_the_guidelines_and_callers_the_reviewer_got() {
+    async fn the_auditor_gets_only_finding_files_and_callers_of_their_symbols() {
         let reviewer =
             FakeReviewer::new(vec![Ok(output(vec![finding("a.go", 1, Severity::Major, "total := compute(1)")], 0.05))]);
         let settings = ReviewSettings { guidelines: "Prefer explicit errors.".into(), ..sequential() };
@@ -796,7 +804,10 @@ mod tests {
 
         let callers = vec!["api.go".to_string(), "job.go".to_string()];
         assert_eq!(*use_case.reviewer.callers_seen.lock().unwrap(), std::slice::from_ref(&callers));
-        assert_eq!(*auditor.0.lock().unwrap(), [("Prefer explicit errors.".to_string(), callers)]);
+        assert_eq!(
+            *auditor.0.lock().unwrap(),
+            [("Prefer explicit errors.".to_string(), vec!["a.go".to_string()], vec!["api.go".to_string()])]
+        );
     }
 
     #[tokio::test]
