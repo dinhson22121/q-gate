@@ -56,6 +56,13 @@ jobs:
           docker logs qgate 2>&1 | sed -E 's/token=[^ ]+/token=***/g'
           exit 1
 
+  compose-drift:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - run: scripts/check-compose-drift.sh
+
   flow-runner:
     runs-on: ubuntu-latest
     timeout-minutes: 30
