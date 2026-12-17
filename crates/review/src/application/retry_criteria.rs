@@ -222,6 +222,7 @@ mod tests {
                 file("b.go", 1, vec![added(1, "export()")], Some("export()\n")),
                 file("c.go", 1, vec![added(1, "other()")], Some("other()\n")),
             ],
+            notes: Vec::new(),
         };
         let mut pointed = report(&[("AC-1", CriterionStatus::Unclear, Some(UnverifiableReason::NeedsContext))]);
         pointed.assessments[0].evidence = vec![EvidenceRef { file: "b.go".into(), line: 1, quote: "export()".into() }];
@@ -239,6 +240,7 @@ mod tests {
                 file("a.go", 1, vec![added(1, "total := compute(1)")], Some("total := compute(1)\n")),
                 file("b.go", 1, vec![added(1, "export()")], Some("export()\n")),
             ],
+            notes: Vec::new(),
         };
         let mut mixed_pointers = report(&[
             ("AC-1", CriterionStatus::Unclear, Some(UnverifiableReason::NeedsContext)),
@@ -259,6 +261,7 @@ mod tests {
                 file("a.go", 1, vec![added(1, "total := compute(1)")], Some("total := compute(1)\n")),
                 file("b.go", 1, vec![added(1, "export()")], Some("export()\n")),
             ],
+            notes: Vec::new(),
         };
         let reviewer = Scripted::new(Ok(AssessmentOutput::default()));
         let mut prefixed = report(&[("AC-1", CriterionStatus::Unclear, Some(UnverifiableReason::NeedsContext))]);
