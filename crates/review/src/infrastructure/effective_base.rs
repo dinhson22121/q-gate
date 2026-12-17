@@ -19,10 +19,10 @@ const TEMP_OBJECTS_PREFIX: &str = "qgate-merge-objects-";
 const SYNTHETIC_IDENTITY_ENV: &[(&str, &str)] = &[
     ("GIT_AUTHOR_NAME", "qgate"),
     ("GIT_AUTHOR_EMAIL", "qgate@invalid"),
-    ("GIT_AUTHOR_DATE", "0 +0000"),
+    ("GIT_AUTHOR_DATE", "@0 +0000"),
     ("GIT_COMMITTER_NAME", "qgate"),
     ("GIT_COMMITTER_EMAIL", "qgate@invalid"),
-    ("GIT_COMMITTER_DATE", "0 +0000"),
+    ("GIT_COMMITTER_DATE", "@0 +0000"),
 ];
 
 pub(super) struct EffectiveBase {
