@@ -226,6 +226,7 @@ mod tests {
                 ],
                 Some(content),
             )],
+            notes: Vec::new(),
         }
     }
 
@@ -316,6 +317,7 @@ mod tests {
                 ],
                 Some("func login(u User) {\n\treturn issue(u)\n"),
             )],
+            notes: Vec::new(),
         };
         let f = finding("auth.go", 11, Severity::Critical, "if !u.Verified { return ErrUnverified }");
         assert_eq!(verify_findings(&set, vec![f]).accepted.len(), 1);

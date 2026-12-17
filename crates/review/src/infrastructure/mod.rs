@@ -3,6 +3,7 @@ pub mod check_runner;
 pub mod claude;
 pub mod claude_preflight;
 pub mod commit_snapshots;
+mod effective_base;
 pub mod guidelines;
 pub mod local_git;
 pub mod local_git_ids;

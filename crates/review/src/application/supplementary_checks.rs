@@ -197,7 +197,7 @@ mod tests {
     }
 
     fn change(base: Option<&str>) -> CommitChange {
-        CommitChange { head_sha: "h".into(), base_sha: base.map(String::from), changes: ChangeSet { files: vec![] } }
+        CommitChange { head_sha: "h".into(), base_sha: base.map(String::from), changes: ChangeSet::default() }
     }
 
     fn use_case(

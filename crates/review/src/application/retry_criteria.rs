@@ -116,7 +116,10 @@ mod tests {
     }
 
     fn changes() -> ChangeSet {
-        ChangeSet { files: vec![file("a.go", 1, vec![added(1, "total := compute(1)")], Some("total := compute(1)\n"))] }
+        ChangeSet {
+            files: vec![file("a.go", 1, vec![added(1, "total := compute(1)")], Some("total := compute(1)\n"))],
+            notes: Vec::new(),
+        }
     }
 
     fn report(reasons: &[(&str, CriterionStatus, Option<UnverifiableReason>)]) -> RequirementsReport {

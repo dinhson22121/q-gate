@@ -122,6 +122,7 @@ mod tests {
                 file("gone.go", ChangeStatus::Deleted, vec![DiffLine::Removed { text: "z".into() }]),
                 binary,
             ],
+            notes: Vec::new(),
         }
     }
 
