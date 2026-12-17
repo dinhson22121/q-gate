@@ -6,6 +6,7 @@ use futures::{StreamExt, TryStreamExt, stream};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+use super::effective_base::{TempObjectStore, resolve_effective_base};
 use super::unified_diff::parse_unified_diff;
 use crate::application::ports::{ChangeSource, SourceError};
 use crate::domain::change_set::{ChangeSet, ChangeStatus, DiffLine, FileChange, Hunk};
@@ -200,17 +201,15 @@ impl LocalGit {
         Ok(self.parent_of(commit).await?.unwrap_or_else(|| EMPTY_TREE.to_string()))
     }
 
-    async fn working_tree_base(&self) -> Result<String, SourceError> {
-        match &self.target {
-            DiffTarget::Base(rev) => {
-                let stdout = self.git(&["merge-base", rev, "HEAD"]).await?;
-                Ok(stdout.trim().to_string())
-            }
-            _ => Ok(self.head_commit().await?.unwrap_or_else(|| EMPTY_TREE.to_string())),
-        }
+    async fn diff(&self, revs: &[&str]) -> Result<Vec<FileChange>, SourceError> {
+        self.diff_with_objects(revs, None).await
     }
 
-    async fn diff(&self, revs: &[&str]) -> Result<Vec<FileChange>, SourceError> {
+    async fn diff_with_objects(
+        &self,
+        revs: &[&str],
+        objects: Option<&TempObjectStore>,
+    ) -> Result<Vec<FileChange>, SourceError> {
         let with_revs = |base: &[&'static str]| {
             let mut args: Vec<&str> = base.to_vec();
             args.extend_from_slice(revs);
@@ -218,32 +217,49 @@ impl LocalGit {
             args
         };
         let (patch_args, name_args) = (with_revs(DIFF_ARGS), with_revs(NAME_ONLY_ARGS));
-        let (patch, names) = tokio::try_join!(self.git(&patch_args), self.git(&name_args))?;
+        let (patch, names) = tokio::try_join!(
+            git_stdout_with_objects(&self.root, &patch_args, objects),
+            git_stdout_with_objects(&self.root, &name_args, objects),
+        )?;
         let files = parse_unified_diff(&patch).map_err(|e| SourceError::Git(format!("cannot parse diff: {e}")))?;
         Ok(retain_listed(files, &names))
     }
 
-    async fn load_working_tree(&self) -> Result<Vec<FileChange>, SourceError> {
+    async fn load_working_tree(&self) -> Result<ChangeSet, SourceError> {
         let root = tokio::fs::canonicalize(&self.root).await?;
-        let base = self.working_tree_base().await?;
-        let tracked = self.diff(&[&base]).await?;
+        let (notes, tracked) = match &self.target {
+            DiffTarget::Base(rev) => {
+                let merge_base = self.git(&["merge-base", rev, "HEAD"]).await?.trim().to_string();
+                let head = self.resolve_commit("HEAD").await?;
+                let effective = resolve_effective_base(&self.root, &merge_base, rev, &head).await?;
+                let tracked = self.diff_with_objects(&[&effective.rev], effective.objects.as_ref()).await?;
+                (effective.notes, tracked)
+            }
+            _ => {
+                let base = self.head_commit().await?.unwrap_or_else(|| EMPTY_TREE.to_string());
+                (Vec::new(), self.diff(&[&base]).await?)
+            }
+        };
         let tracked = self.with_contents(tracked, ContentOrigin::WorkingTree(&root)).await?;
         let untracked = self.untracked_files(&root).await?;
-        Ok(merge_untracked(tracked, untracked))
+        Ok(ChangeSet { files: merge_untracked(tracked, untracked), notes })
     }
 
-    async fn load_commit(&self, rev: &str) -> Result<Vec<FileChange>, SourceError> {
+    async fn load_commit(&self, rev: &str) -> Result<ChangeSet, SourceError> {
         let commit = self.resolve_commit(rev).await?;
         let parent = self.parent_or_empty_tree(&commit).await?;
         let files = self.diff(&[&parent, &commit]).await?;
-        self.with_contents(files, ContentOrigin::Commit(&commit)).await
+        let files = self.with_contents(files, ContentOrigin::Commit(&commit)).await?;
+        Ok(ChangeSet { files, notes: Vec::new() })
     }
 
-    async fn load_range(&self, base: &str, head: &str) -> Result<Vec<FileChange>, SourceError> {
+    async fn load_range(&self, base: &str, head: &str) -> Result<ChangeSet, SourceError> {
         let base = self.resolve_commit(base).await?;
         let head = self.resolve_commit(head).await?;
-        let files = self.diff(&[&base, &head]).await?;
-        self.with_contents(files, ContentOrigin::Commit(&head)).await
+        let effective = resolve_effective_base(&self.root, &base, &base, &head).await?;
+        let files = self.diff_with_objects(&[&effective.rev, &head], effective.objects.as_ref()).await?;
+        let files = self.with_contents(files, ContentOrigin::Commit(&head)).await?;
+        Ok(ChangeSet { files, notes: effective.notes })
     }
 
     async fn untracked_files(&self, root: &Path) -> Result<Vec<FileChange>, SourceError> {
@@ -337,12 +353,11 @@ impl LocalGit {
 
 impl ChangeSource for LocalGit {
     async fn load(&self) -> Result<ChangeSet, SourceError> {
-        let files = match &self.target {
-            DiffTarget::WorkingTree | DiffTarget::Base(_) => self.load_working_tree().await?,
-            DiffTarget::Commit(rev) => self.load_commit(rev).await?,
-            DiffTarget::Range { base, head } => self.load_range(base, head).await?,
-        };
-        Ok(ChangeSet { files })
+        match &self.target {
+            DiffTarget::WorkingTree | DiffTarget::Base(_) => self.load_working_tree().await,
+            DiffTarget::Commit(rev) => self.load_commit(rev).await,
+            DiffTarget::Range { base, head } => self.load_range(base, head).await,
+        }
     }
 }
 
@@ -413,28 +428,47 @@ where
 }
 
 async fn run_git(cwd: &Path, args: &[&str]) -> Result<Output, SourceError> {
-    let output = Command::new(GIT)
-        .args(GIT_HARDENING_ARGS)
+    run_git_with_env(cwd, args, None, &[]).await
+}
+
+pub(super) async fn run_git_with_env(
+    cwd: &Path,
+    args: &[&str],
+    objects: Option<&TempObjectStore>,
+    extra_env: &[(&str, &str)],
+) -> Result<Output, SourceError> {
+    let mut cmd = Command::new(GIT);
+    cmd.args(GIT_HARDENING_ARGS)
         .args(GLOBAL_ARGS)
         .args(args)
         .envs(GIT_HARDENING_ENV.iter().copied())
+        .envs(extra_env.iter().copied())
         .current_dir(cwd)
         .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await?;
-    Ok(output)
+        .kill_on_drop(true);
+    if let Some(store) = objects {
+        store.apply_env(&mut cmd);
+    }
+    Ok(cmd.output().await?)
 }
 
 async fn git_stdout(cwd: &Path, args: &[&str]) -> Result<String, SourceError> {
-    let output = run_git(cwd, args).await?;
+    git_stdout_with_objects(cwd, args, None).await
+}
+
+async fn git_stdout_with_objects(
+    cwd: &Path,
+    args: &[&str],
+    objects: Option<&TempObjectStore>,
+) -> Result<String, SourceError> {
+    let output = run_git_with_env(cwd, args, objects, &[]).await?;
     if !output.status.success() {
         return Err(git_error(&output));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
-fn git_error(output: &Output) -> SourceError {
+pub(super) fn git_error(output: &Output) -> SourceError {
     SourceError::Git(String::from_utf8_lossy(&output.stderr).trim().to_string())
 }
 

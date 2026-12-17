@@ -216,6 +216,7 @@ mod tests {
     fn changes() -> ChangeSet {
         ChangeSet {
             files: vec![file("api.py", 1, vec![added(1, "def export_csv(rows):")], Some("def export_csv(rows):\n"))],
+            notes: Vec::new(),
         }
     }
 

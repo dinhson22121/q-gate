@@ -70,7 +70,7 @@ mod tests {
     #[tokio::test]
     async fn a_snapshot_that_is_not_a_go_module_becomes_a_note_not_a_finding() {
         let (head, base) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let changes = ChangeSet { files: vec![] };
+        let changes = ChangeSet::default();
         let request = RegressionRequest {
             base_sha: &"b".repeat(40),
             head_sha: &"h".repeat(40),

@@ -195,6 +195,7 @@ mod tests {
     fn changes() -> ChangeSet {
         ChangeSet {
             files: vec![file("pay.go", 1, vec![added(1, "total := price * qty")], Some("total := price * qty\n"))],
+            notes: Vec::new(),
         }
     }
 
