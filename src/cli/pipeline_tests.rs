@@ -388,3 +388,35 @@ async fn a_rate_limited_preflight_aborts_the_review_before_any_agent_and_records
     assert_eq!((runs.len(), runs[0].status), (1, RunStatus::Error), "recorded as an error, never as a pass");
     assert!(runs[0].error.as_deref().unwrap().contains("not running"));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn structured_model_uses_agy_model_even_when_caller_passes_claude_id() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let work = tempfile::tempdir().unwrap();
+    let script = work.path().join("fake-agy");
+    let body = "#!/bin/sh\n\
+        seen=''\n\
+        while [ $# -gt 0 ]; do\n\
+          if [ \"$1\" = '--model' ]; then shift; seen=\"$1\"; fi\n\
+          shift\n\
+        done\n\
+        cat >/dev/null\n\
+        printf '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"structured_output\":{\"model\":\"%s\"},\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\\n' \"$seen\"\n";
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let mut ctx = context(work.path());
+    ctx.model_override = None;
+    {
+        let mut server = ctx.server.write().unwrap();
+        server.llm.provider = LlmProvider::Agy;
+        server.llm.agy_bin = script.display().to_string();
+        server.llm.agy_model = "gemini-4-carbon-medium".into();
+    }
+
+    let model = ctx.structured_model("claude-sonnet-5-5", "high").unwrap();
+    let out = model.structured_json("sys", "user", &serde_json::json!({"type":"object"})).await.unwrap();
+    assert_eq!(out.value["model"], "gemini-4-carbon-medium");
+}

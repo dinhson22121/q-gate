@@ -16,8 +16,8 @@ pub use agents::{
     TestAgentConfig, TestLanguage, TicketAnalystConfig,
 };
 pub use config::{
-    BUILTIN_IGNORE_PATTERNS, CheckConfig, Config, Effort, GateConfig, LlmConfig, ReportConfig, ReviewConfig,
-    WatchConfig,
+    BUILTIN_IGNORE_PATTERNS, CheckConfig, Config, Effort, GateConfig, LlmConfig, LlmProvider, ReportConfig,
+    ReviewConfig, WatchConfig,
 };
 pub use credentials::{CredentialName, Secret};
 pub use diff::FieldChange;

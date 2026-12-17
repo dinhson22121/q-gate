@@ -136,8 +136,15 @@ ARG QGATE_GID=1000
 # Pinned release of the native Claude Code binary; the download is verified against the release manifest's
 # SHA-256. Bump it deliberately (and re-run the tests): the CLI's flags and output are an interface of qgate.
 ARG QGATE_CLAUDE_VERSION=2.1.330
+ARG QGATE_AGY_VERSION=1.6.0-6289397793030144
+ARG QGATE_AGY_SHA512_AMD64=213ec4765c6d34a570a65755ab67ffb3f64888be7481e2359873aaaa828a99bda23e8b982375a560d05026b52fa12a4750e791b129b78659a35a4fc0669ca843
+ARG QGATE_AGY_SHA512_ARM64=ca6f71b519e4d00c010dc15895c49eddf51cd7701cd2a8c2629b2fa29d5e5f383600988d18f240531cf4318561315e2f133e51cb92d6e7b28043a152de8a4564
 
 USER root
+# hadolint ignore=DL3008
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends dbus gnome-keyring libsecret-1-0 \
+    && rm -rf /var/lib/apt/lists/*
 # hadolint ignore=DL4006
 RUN set -eu; \
     case "$(dpkg --print-architecture)" in \
@@ -151,4 +158,18 @@ RUN set -eu; \
     echo "${sum}  /usr/local/bin/claude" | sha256sum -c -; \
     chmod 0755 /usr/local/bin/claude; \
     claude --version | grep -q "${QGATE_CLAUDE_VERSION}"
+# hadolint ignore=DL4006
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) url="https://storage.googleapis.com/antigravity-public/antigravity-cli/${QGATE_AGY_VERSION}/linux-x64/cli_linux_x64.tar.gz"; sum="${QGATE_AGY_SHA512_AMD64}" ;; \
+        arm64) url="https://storage.googleapis.com/antigravity-public/antigravity-cli/${QGATE_AGY_VERSION}/linux-arm/cli_linux_arm64.tar.gz"; sum="${QGATE_AGY_SHA512_ARM64}" ;; \
+        *) echo "unsupported architecture for the agy CLI" >&2; exit 1 ;; \
+    esac; \
+    curl -fsSL -o /tmp/agy.tar.gz "${url}"; \
+    echo "${sum}  /tmp/agy.tar.gz" | sha512sum -c -; \
+    tar -xzf /tmp/agy.tar.gz -C /tmp; \
+    install -m 0755 /tmp/antigravity /usr/local/bin/agy; \
+    rm -f /tmp/agy.tar.gz /tmp/antigravity
+COPY docker/qgate-agy-login.sh /usr/local/bin/qgate-agy-login
+RUN sed -i 's/\r$//' /usr/local/bin/qgate-agy-login && chmod 0755 /usr/local/bin/qgate-agy-login
 USER ${QGATE_UID}:${QGATE_GID}

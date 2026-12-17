@@ -147,6 +147,16 @@ a machine at a time. A `QGATE_VERSION` set in your shell overrides the value in 
 - **Claude token:** if `CLAUDE_CODE_OAUTH_TOKEN` is not set, the installer prints how to get one. Run
   `claude setup-token` on a machine logged in to your Claude subscription, put the value into `~/.qgate/qgate.env`,
   then run the installer again (or `docker compose -f ~/.qgate/compose.yml --env-file ~/.qgate/qgate.env up -d`).
+- **Gemini via Antigravity (`agy` CLI):** `qgate` also supports Google Antigravity subscriptions as a second model
+  provider (no `GEMINI_API_KEY` needed). On the Settings page, set **Provider** to `agy` and pick a pinned model id
+  (default `gemini-4-neon-medium`), then log in once inside the container:
+  ```sh
+  docker compose exec -it qgate qgate-agy-login
+  ```
+  Follow the printed Google OAuth URL and paste the authorization code; `qgate-agy-login` shares the running container's
+  unlocked keyring under `/data/home/.local/share/keyrings`, so login takes effect immediately and survives
+  `docker compose restart`. `agy` runs in a locked-down, no-tools isolated directory (including server-side web search
+  disabled).
 - **Update:** run the same command again. It downloads the newest `compose.yml`, pulls the images and restarts
   qgate; `qgate.env` is kept. Pin a version with `QGATE_VERSION=0.1.0`: git tags are `vX.Y.Z`, Docker tags have no
   `v` (`0.1.0`, `0.1`, `latest` for plain releases). The first install writes `QGATE_VERSION` to `qgate.env` if it is

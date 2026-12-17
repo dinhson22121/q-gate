@@ -1,13 +1,23 @@
 use serde::{Deserialize, Serialize};
 
-use super::config::{CheckConfig, Effort, GateConfig, ReportConfig, ReviewConfig, inherited_effort};
+use super::config::{
+    CheckConfig, DEFAULT_AGY_MODEL, Effort, GateConfig, LlmProvider, ReportConfig, ReviewConfig, inherited_effort,
+};
 use super::server::ServerConfig;
 use super::validation::ValidationResult;
+
+fn default_agy_model() -> String {
+    DEFAULT_AGY_MODEL.into()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PortableLlm {
+    #[serde(default)]
+    pub provider: LlmProvider,
     pub model: String,
+    #[serde(default = "default_agy_model")]
+    pub agy_model: String,
     pub effort: Effort,
     pub concurrency: usize,
     pub audit_findings: bool,
@@ -48,7 +58,9 @@ impl PortableSettings {
     pub fn from_server(server: &ServerConfig) -> Self {
         Self {
             llm: PortableLlm {
+                provider: server.llm.provider,
                 model: server.llm.model.clone(),
+                agy_model: server.llm.agy_model.clone(),
                 effort: server.llm.effort,
                 concurrency: server.llm.concurrency,
                 audit_findings: server.llm.audit_findings,
@@ -70,7 +82,9 @@ impl PortableSettings {
 
     pub fn applied_to(&self, base: &ServerConfig) -> ServerConfig {
         let mut next = base.clone();
+        next.llm.provider = self.llm.provider;
         next.llm.model.clone_from(&self.llm.model);
+        next.llm.agy_model.clone_from(&self.llm.agy_model);
         next.llm.effort = self.llm.effort;
         next.llm.concurrency = self.llm.concurrency;
         next.llm.audit_findings = self.llm.audit_findings;

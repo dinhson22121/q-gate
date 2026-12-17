@@ -64,11 +64,17 @@ base_refresh_days = 7
 base_max_parts = 12
 
 [llm]
+# Model provider: claude (default) | agy (Antigravity CLI / Gemini on your Antigravity subscription).
+provider = "claude"
 # Claude Code CLI (runs on your Claude subscription; authenticate with `claude login` or CLAUDE_CODE_OAUTH_TOKEN).
 # Server-only (admin): the binary runs with your credentials, so repositories cannot change it.
 # Path of the `claude` executable (looked up on PATH when it has no directory). Env: QGATE_CLAUDE_BIN.
 claude_bin = "claude"
-# Wall-clock limit of one `claude -p` run, in seconds. Env: QGATE_CLI_TIMEOUT_SECS.
+# Path of the `agy` executable (looked up on PATH when it has no directory). Env: QGATE_AGY_BIN.
+agy_bin = "agy"
+# Pinned Gemini model id when provider = "agy".
+agy_model = "gemini-4-neon-medium"
+# Wall-clock limit of one CLI run, in seconds. Env: QGATE_CLI_TIMEOUT_SECS.
 timeout_secs = 600
 
 [jira]
