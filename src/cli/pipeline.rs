@@ -28,7 +28,7 @@ use qgate_handoff::domain::{BlockingRules, HandoffInput, RunMeta as HandoffMeta}
 use qgate_handoff::{ExportReview, FsReviewFileSink};
 use qgate_history::application::{RecordRun, ReviewRun, RunProvenance, RunRepository, RunStatus, Trigger};
 use qgate_history::infrastructure::SqliteRunRepository;
-use qgate_llm::{CliClient, CliConfig, LlmError, StructuredModel};
+use qgate_llm::{AgyCliModel, AgyConfig, CliClient, CliConfig, LlmError, StructuredModel};
 use qgate_review::application::redaction::redact_report;
 use qgate_review::application::work_in_progress::subject_marks_in_progress;
 use qgate_review::application::{
@@ -49,8 +49,8 @@ use qgate_review::infrastructure::working_tree_snapshot::export_working_tree;
 use qgate_sandbox::application::ExecBackend;
 use qgate_sandbox::infrastructure::{backend_from_env, work_dir};
 use qgate_settings::application::{
-    Config, CredentialName, CredentialStore, EffectiveConfig, EnvLookup, LoadEffectiveSettings, ResolveEffectiveConfig,
-    Secret, ServerConfig, ServerConfigStore, SettingsDeps, SharedServerConfig,
+    Config, CredentialName, CredentialStore, EffectiveConfig, EnvLookup, LlmProvider, LoadEffectiveSettings,
+    ResolveEffectiveConfig, Secret, ServerConfig, ServerConfigStore, SettingsDeps, SharedServerConfig,
 };
 use qgate_settings::infrastructure::{
     AppPaths, SqliteServerConfigStore, TomlSeedSource, default_store, process_env, resolve_credential,
@@ -142,7 +142,21 @@ impl AppContext {
         if let Some(model) = &self.model_override {
             return Ok(model.clone());
         }
-        Ok(Arc::new(CliClient::new(self.cli_config(model, effort))?))
+        let llm = self.server().llm;
+        match llm.provider {
+            LlmProvider::Claude => Ok(Arc::new(CliClient::new(self.cli_config(model, effort))?)),
+            LlmProvider::Agy => Ok(Arc::new(AgyCliModel::new(self.agy_config(&llm.agy_model))?)),
+        }
+    }
+
+    pub fn agy_config(&self, model: &str) -> AgyConfig {
+        let llm = self.server().llm;
+        AgyConfig {
+            agy_bin: PathBuf::from(llm.agy_bin),
+            model: model.into(),
+            timeout: Duration::from_secs(llm.timeout_secs),
+            work_dir: Some(self.paths.data_dir.join("agy-work")),
+        }
     }
 
     pub async fn provenance(&self, model: &str) -> RunProvenance {
@@ -281,10 +295,11 @@ impl ReviewPipeline {
         let root = &request.repo_root;
         let config = effective.review.clone();
         let server = effective.server.clone();
+        let review_model = config.llm.active_model().to_owned();
         let agent_model = self.context.structured_model(&server.agents.model, effort_name(&server))?;
         let preflight = ReviewPreflight::new(Arc::new(ClaudePreflight::new(
-            self.context.structured_model(&config.llm.model, config.llm.effort.as_str())?,
-            &config.llm.model,
+            self.context.structured_model(&review_model, config.llm.effort.as_str())?,
+            &review_model,
         )))
         .with_probe_memo(self.context.probe_memo.clone());
         preflight.ensure_available().await?;
@@ -343,10 +358,10 @@ impl ReviewPipeline {
         };
         let checks_root = snapshot.as_ref().map_or_else(|| root.clone(), |s| s.path().to_path_buf());
 
-        let (review_model, review_effort) = (&config.llm.model, config.llm.effort.as_str());
-        let reviewer_tags = cache_tags(review_model, review_effort, prompt_fingerprint());
+        let review_effort = config.llm.effort.as_str();
+        let reviewer_tags = cache_tags(&review_model, review_effort, prompt_fingerprint());
         let reviewer = CachingCodeReviewer::new(
-            ClaudeReviewer::new(self.context.structured_model(review_model, review_effort)?),
+            ClaudeReviewer::new(self.context.structured_model(&review_model, review_effort)?),
             cache.cache.clone(),
             reviewer_tags,
             cache.no_cache,
@@ -495,8 +510,8 @@ impl ReviewPipeline {
         result: &Result<ReviewOutcome>,
     ) -> Option<RunProvenance> {
         let model = match (result, effective) {
-            (Ok(outcome), _) => outcome.config.llm.model.clone(),
-            (Err(_), Ok(effective)) => effective.review.llm.model.clone(),
+            (Ok(outcome), _) => outcome.config.llm.active_model().to_owned(),
+            (Err(_), Ok(effective)) => effective.review.llm.active_model().to_owned(),
             (Err(_), Err(_)) => return None,
         };
         Some(self.context.provenance(&model).await)

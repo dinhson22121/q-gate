@@ -5,7 +5,8 @@ use serde::{Deserialize, Serialize};
 
 use super::agents::{AgentsConfig, FigmaConfig};
 use super::config::{
-    CheckConfig, Config, Effort, GateConfig, LlmConfig, ReportConfig, ReviewConfig, WatchConfig, inherited_effort,
+    CheckConfig, Config, Effort, GateConfig, LlmConfig, LlmProvider, ReportConfig, ReviewConfig, WatchConfig,
+    inherited_effort,
 };
 use super::jira::{JiraConfig, JiraOverride};
 use super::legacy::LegacyField;
@@ -14,6 +15,7 @@ use super::validation::{ValidationError, ValidationResult, require_http_url, req
 use qgate_egress::application::{DEFAULT_ALLOWED_HOSTS as DEFAULT_RUNNER_HOSTS, validate_allowed_hosts};
 
 const DEFAULT_CLAUDE_BIN: &str = "claude";
+const DEFAULT_AGY_BIN: &str = "agy";
 const DEFAULT_CLI_TIMEOUT_SECS: u64 = 600;
 const MAX_CLI_TIMEOUT_SECS: u64 = 6 * 60 * 60;
 const DEFAULT_BIND: &str = "127.0.0.1:3690";
@@ -44,6 +46,7 @@ pub const ENV_REPOS_ROOT: &str = "QGATE_REPOS_ROOT";
 pub const ENV_REPOS_AUTO_SCAN: &str = "QGATE_REPOS_AUTO_SCAN";
 pub const ENV_WEBHOOK_URL: &str = "QGATE_WEBHOOK_URL";
 pub const ENV_CLAUDE_BIN: &str = "QGATE_CLAUDE_BIN";
+pub const ENV_AGY_BIN: &str = "QGATE_AGY_BIN";
 pub const ENV_CLI_TIMEOUT_SECS: &str = "QGATE_CLI_TIMEOUT_SECS";
 pub const ENV_JIRA_BASE_URL: &str = "JIRA_BASE_URL";
 pub const ENV_JIRA_ENABLED: &str = "QGATE_JIRA_ENABLED";
@@ -265,9 +268,12 @@ impl Default for RegressionConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerLlmConfig {
+    pub provider: LlmProvider,
     pub claude_bin: String,
+    pub agy_bin: String,
     pub timeout_secs: u64,
     pub model: String,
+    pub agy_model: String,
     pub effort: Effort,
     pub concurrency: usize,
     pub audit_findings: bool,
@@ -282,9 +288,12 @@ impl Default for ServerLlmConfig {
     fn default() -> Self {
         let review = LlmConfig::default();
         Self {
+            provider: review.provider,
             claude_bin: DEFAULT_CLAUDE_BIN.into(),
+            agy_bin: DEFAULT_AGY_BIN.into(),
             timeout_secs: DEFAULT_CLI_TIMEOUT_SECS,
             model: review.model,
+            agy_model: review.agy_model,
             effort: review.effort,
             concurrency: review.concurrency,
             audit_findings: review.audit_findings,
@@ -298,6 +307,7 @@ impl Default for ServerLlmConfig {
 impl ServerLlmConfig {
     fn validate(&self) -> ValidationResult {
         require_non_empty("llm.claude_bin", &self.claude_bin)?;
+        require_non_empty("llm.agy_bin", &self.agy_bin)?;
         require_range("llm.timeout_secs", self.timeout_secs, 1, MAX_CLI_TIMEOUT_SECS)
     }
 }
@@ -383,7 +393,9 @@ pub struct ServerConfig {
 impl ServerConfig {
     pub fn review_config(&self) -> Config {
         let mut llm = LlmConfig::default();
+        llm.provider = self.llm.provider;
         llm.model.clone_from(&self.llm.model);
+        llm.agy_model.clone_from(&self.llm.agy_model);
         llm.effort = self.llm.effort;
         llm.concurrency = self.llm.concurrency;
         llm.audit_findings = self.llm.audit_findings;
@@ -446,7 +458,7 @@ impl std::fmt::Debug for EnvOverride {
     }
 }
 
-pub const ENV_OVERRIDES: [EnvOverride; 17] = [
+pub const ENV_OVERRIDES: [EnvOverride; 18] = [
     EnvOverride { env_var: ENV_BIND, field: "dashboard.bind", apply: |c, v| c.dashboard.bind = v.into() },
     EnvOverride { env_var: ENV_REPOS_ROOT, field: "repos.roots", apply: |c, v| c.repos.roots = split_list(v) },
     EnvOverride {
@@ -460,6 +472,7 @@ pub const ENV_OVERRIDES: [EnvOverride; 17] = [
         apply: |c, v| c.notify.webhook_url = v.into(),
     },
     EnvOverride { env_var: ENV_CLAUDE_BIN, field: "llm.claude_bin", apply: |c, v| c.llm.claude_bin = v.into() },
+    EnvOverride { env_var: ENV_AGY_BIN, field: "llm.agy_bin", apply: |c, v| c.llm.agy_bin = v.into() },
     EnvOverride {
         env_var: ENV_CLI_TIMEOUT_SECS,
         field: "llm.timeout_secs",
@@ -506,9 +519,10 @@ pub const ENV_OVERRIDES: [EnvOverride; 17] = [
     },
 ];
 
-pub const ADMIN_ONLY_FIELDS: [&str; 9] = [
+pub const ADMIN_ONLY_FIELDS: [&str; 10] = [
     "repos.auto_scan",
     "llm.claude_bin",
+    "llm.agy_bin",
     "llm.timeout_secs",
     "jira.base_url",
     "figma.api_base_url",
@@ -733,7 +747,7 @@ mod tests {
             ("jira.base_url", ENV_JIRA_BASE_URL, "https://a.atlassian.net")
         );
         assert!(format!("{:?}", active[0].0).contains("jira.base_url"));
-        assert_eq!(ENV_OVERRIDES.len(), 17);
+        assert_eq!(ENV_OVERRIDES.len(), 18);
     }
 
     #[test]

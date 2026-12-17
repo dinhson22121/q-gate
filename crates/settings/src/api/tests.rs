@@ -519,9 +519,32 @@ async fn auditor_settings_are_saved_cleared_and_validated_over_http() {
 #[test]
 fn settings_html_has_the_quality_and_regression_toggles() {
     let html = include_str!("assets/settings.html");
-    for needle in ["f(\"quality.enabled\"", "f(\"regression.enabled\"", "\"bool\""] {
+    for needle in [
+        "f(\"quality.enabled\"",
+        "f(\"regression.enabled\"",
+        "\"bool\"",
+        "f(\"llm.provider\"",
+        "f(\"llm.agy_model\"",
+        "qgate-agy-login",
+    ] {
         assert!(html.contains(needle), "settings page must contain {needle}");
     }
+}
+
+#[tokio::test]
+async fn provider_defaults_to_claude_and_switches_to_agy_over_http() {
+    let server = TestServer::start(&[]).await;
+    let mut config = server.settings().await["config"].clone();
+    assert_eq!(config["llm"]["provider"], json!("claude"));
+    assert_eq!(config["llm"]["agy_model"], json!("gemini-4-neon-medium"));
+
+    config["llm"]["provider"] = json!("agy");
+    config["llm"]["agy_model"] = json!("gemini-4-hydrogen-medium");
+    let (status, text) = server.put_config(json!({ "config": config })).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let saved = server.store.load_raw().unwrap().unwrap();
+    assert_eq!(saved.llm.provider, crate::domain::LlmProvider::Agy);
+    assert_eq!(saved.llm.agy_model, "gemini-4-hydrogen-medium");
 }
 
 #[tokio::test]

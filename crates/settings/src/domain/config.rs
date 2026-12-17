@@ -9,6 +9,7 @@ use qgate_review::application::{Category, CheckSpec, Confidence, GatePolicy, Sev
 use qgate_review::domain::checks::{MAX_WHEN_FILE_CHARS, MAX_WHEN_FILES};
 
 const DEFAULT_MODEL: &str = "claude-opus-5-5";
+pub(super) const DEFAULT_AGY_MODEL: &str = "gemini-4-neon-medium";
 const MODEL_NOT_PINNED: &str = "must be a full, pinned model id such as claude-opus-5-5 (aliases like opus, sonnet, haiku, default, best, -latest and [1m] variants are not allowed)";
 const DEFAULT_CONCURRENCY: usize = 4;
 const MIN_CONCURRENCY: usize = 1;
@@ -105,10 +106,41 @@ pub(super) mod inherited_effort {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LlmProvider {
+    #[default]
+    Claude,
+    Agy,
+}
+
+impl LlmProvider {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Agy => "agy",
+        }
+    }
+}
+
+impl std::str::FromStr for LlmProvider {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "claude" => Ok(Self::Claude),
+            "agy" => Ok(Self::Agy),
+            _ => Err(format!("`{value}` is not one of claude, agy")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LlmConfig {
+    pub provider: LlmProvider,
     pub model: String,
+    pub agy_model: String,
     pub effort: Effort,
     pub concurrency: usize,
     pub audit_findings: bool,
@@ -124,7 +156,9 @@ pub struct LlmConfig {
 impl Default for LlmConfig {
     fn default() -> Self {
         Self {
+            provider: LlmProvider::default(),
             model: DEFAULT_MODEL.into(),
+            agy_model: DEFAULT_AGY_MODEL.into(),
             effort: Effort::default(),
             concurrency: DEFAULT_CONCURRENCY,
             audit_findings: true,
@@ -137,8 +171,15 @@ impl Default for LlmConfig {
 }
 
 impl LlmConfig {
+    pub fn active_model(&self) -> &str {
+        match self.provider {
+            LlmProvider::Claude => self.model.as_str(),
+            LlmProvider::Agy => self.agy_model.as_str(),
+        }
+    }
+
     pub fn auditor(&self) -> (&str, Effort) {
-        let model = if self.audit_model.is_empty() { self.model.as_str() } else { self.audit_model.as_str() };
+        let model = if self.audit_model.is_empty() { self.active_model() } else { self.audit_model.as_str() };
         (model, self.audit_effort.unwrap_or(self.effort))
     }
 
@@ -146,6 +187,10 @@ impl LlmConfig {
         require_non_empty("llm.model", &self.model)?;
         if !is_pinned_model_id(&self.model) {
             return Err(ValidationError::new("llm.model", MODEL_NOT_PINNED));
+        }
+        require_non_empty("llm.agy_model", &self.agy_model)?;
+        if !is_pinned_model_id(&self.agy_model) {
+            return Err(ValidationError::new("llm.agy_model", MODEL_NOT_PINNED));
         }
         if !self.audit_model.is_empty() && !is_pinned_model_id(&self.audit_model) {
             return Err(ValidationError::new("llm.audit_model", MODEL_NOT_PINNED));
@@ -569,5 +614,22 @@ mod tests {
         assert_eq!(Effort::Medium.as_str(), "medium");
         assert_eq!(Effort::Max.as_str(), "max");
         assert_eq!(Effort::High.as_str(), "high");
+    }
+
+    #[test]
+    fn provider_defaults_to_claude_and_validates_agy_model() {
+        let default = Config::default();
+        assert_eq!(default.llm.provider, LlmProvider::Claude);
+        assert_eq!(default.llm.active_model(), default.llm.model.as_str());
+        assert_eq!(default.llm.agy_model, "gemini-4-neon-medium");
+
+        let agy: Config =
+            toml::from_str("[llm]\nprovider = \"agy\"\nagy_model = \"gemini-4-carbon-medium\"\n").unwrap();
+        assert_eq!(agy.llm.provider, LlmProvider::Agy);
+        assert_eq!(agy.llm.active_model(), "gemini-4-carbon-medium");
+        assert!(agy.validate().is_ok());
+
+        let bad: Config = toml::from_str("[llm]\nagy_model = \"neon\"\n").unwrap();
+        assert_eq!(bad.validate().unwrap_err().field, "llm.agy_model");
     }
 }
