@@ -15,12 +15,15 @@ use crate::application::pick_ticket::PickError;
 use crate::application::ports::{RepoRegistry, WatchError, WatchedRepo};
 use crate::domain::browse::DiscoverPage;
 use crate::domain::main_tickets::LandedTicket;
+use crate::domain::open_tickets::OpenTicket;
 use qgate_web::ui::{self, Nav};
 
 const REPOS_HTML: &str = include_str!("assets/repos.html");
 const PATH_HINT: &str = "body must be {\"path\": \"<folder>\"} or {\"paths\": [\"<folder>\"]}";
-const SCAN_HINT: &str = "body must be {\"path\": \"<folder>\", \"ticket\": \"<KEY>\"}";
+const SCAN_HINT: &str =
+    "body must be {\"path\": \"<folder>\", \"ticket\": \"<KEY>\"}, plus \"branch\" for an open branch";
 const MAX_TICKET_LEN: usize = 64;
+const MAX_BRANCH_LEN: usize = 255;
 const MAX_QUERY_CHARS: usize = 100;
 const SHORT_SHA_CHARS: usize = 7;
 
@@ -193,16 +196,35 @@ pub(super) async fn tickets<R: RepoRegistry, B: RepoBrowser>(
     };
     let path = require_imported(&state, &path).await?;
     let list = state.scanner.tickets(&path, &search).await.map_err(pick_error)?;
-    let tickets: Vec<Value> = list.tickets.iter().map(ticket_json).collect();
+    let tickets: Vec<Value> =
+        list.open.iter().map(open_ticket_json).chain(list.tickets.iter().map(ticket_json)).collect();
     Ok(Json(json!({ "base_ref": list.base_ref, "tickets": tickets })).into_response())
+}
+
+fn short_sha(sha: &str) -> String {
+    sha.chars().take(SHORT_SHA_CHARS).collect()
+}
+
+fn open_ticket_json(ticket: &OpenTicket) -> Value {
+    json!({
+        "state": "open",
+        "key": ticket.key,
+        "branch": ticket.tip.branch,
+        "sha": ticket.tip.sha,
+        "short_sha": short_sha(&ticket.tip.sha),
+        "subject": ticket.tip.subject,
+        "author": ticket.tip.author,
+        "committed_at": ticket.tip.committed_at,
+    })
 }
 
 fn ticket_json(ticket: &LandedTicket) -> Value {
     json!({
+        "state": "merged",
         "key": ticket.key,
         "branch": ticket.branch,
         "sha": ticket.sha,
-        "short_sha": ticket.sha.chars().take(SHORT_SHA_CHARS).collect::<String>(),
+        "short_sha": short_sha(&ticket.sha),
         "subject": ticket.subject,
         "author": ticket.author,
         "committed_at": ticket.committed_at,
@@ -215,11 +237,13 @@ fn ticket_json(ticket: &LandedTicket) -> Value {
 struct ScanBody {
     path: String,
     ticket: String,
+    branch: Option<String>,
 }
 
 fn parse_scan(request: &Bytes) -> Result<ScanBody, ApiError> {
     let body: ScanBody = serde_json::from_slice(request).map_err(|_| scan_hint())?;
-    if is_ticket_key(&body.ticket) { Ok(body) } else { Err(scan_hint()) }
+    let branch_ok = body.branch.as_deref().is_none_or(|branch| !branch.is_empty() && branch.len() <= MAX_BRANCH_LEN);
+    if is_ticket_key(&body.ticket) && branch_ok { Ok(body) } else { Err(scan_hint()) }
 }
 
 fn scan_hint() -> ApiError {
@@ -238,10 +262,11 @@ pub(super) async fn scan<R: RepoRegistry, B: RepoBrowser>(
 ) -> ApiResult {
     let body = parse_scan(&request)?;
     let path = require_imported(&state, &body.path).await?;
-    let started = state.scanner.scan(&path, &body.ticket).await.map_err(pick_error)?;
+    let started = state.scanner.scan(&path, &body.ticket, body.branch.as_deref()).await.map_err(pick_error)?;
     let reply = json!({
         "started": true,
         "ticket": started.key,
+        "branch": started.branch,
         "base": started.base,
         "head": started.head,
         "base_ref": started.base_ref,

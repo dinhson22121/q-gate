@@ -26,7 +26,12 @@ impl ManualScanner for NoopScanner {
         Box::pin(async { Err(PickError::NoBaseBranch(String::new())) })
     }
 
-    fn scan<'a>(&'a self, _repo: &'a Path, _key: &'a str) -> BoxFuture<'a, Result<TicketScan, PickError>> {
+    fn scan<'a>(
+        &'a self,
+        _repo: &'a Path,
+        _key: &'a str,
+        _open_branch: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<TicketScan, PickError>> {
         Box::pin(async { Err(PickError::NoBaseBranch(String::new())) })
     }
 }

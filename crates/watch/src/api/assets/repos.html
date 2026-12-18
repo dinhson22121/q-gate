@@ -232,7 +232,7 @@
       return el("div", { class: "scan-wrap" },
         el("div", { class: "scan-head" },
           el("span", { class: "spin" }),
-          el("span", {}, "Scanning ", el("strong", {}, sc.ticket), " in ", el("strong", {}, repo.name)),
+          el("span", {}, "Scanning ", el("strong", {}, sc.ticket), sc.branch && el("span", { class: "mono muted" }, " " + sc.branch), " in ", el("strong", {}, repo.name)),
           sc.elapsedNode),
         el("div", { class: "scan-bar", role: "progressbar", "aria-label": "Scanning" }));
     }
@@ -278,21 +278,23 @@
     if (sc.timer) { clearInterval(sc.timer); sc.timer = null; }
   }
 
-  async function startScan(repo, ticket) {
+  async function startScan(repo, choice) {
     showError("");
     showNotice("");
     const existing = state.scans[repo.path];
     if (existing && existing.phase === "running") return;
     if (existing) stopScan(existing);
     const picker = pickerFor(repo);
-    const sc = { phase: "running", ticket, sinceId: 0, startedAt: Date.now(), elapsed: 0, busy: false, timer: null, elapsedNode: null };
+    const sc = { phase: "running", ticket: choice.key, branch: choice.state === "open" ? choice.branch : null, sinceId: 0, startedAt: Date.now(), elapsed: 0, busy: false, timer: null, elapsedNode: null };
     state.scans[repo.path] = sc;
     picker.error = "";
     renderImported();
     renderPicker(repo, picker);
     sc.sinceId = await latestRunId(repo.name);
     try {
-      await call("POST", "/api/repos/scan", { path: repo.path, ticket });
+      const body = { path: repo.path, ticket: sc.ticket };
+      if (sc.branch) body.branch = sc.branch;
+      await call("POST", "/api/repos/scan", body);
     } catch (err) {
       if (state.scans[repo.path] === sc) delete state.scans[repo.path];
       picker.error = err.message;
@@ -391,7 +393,7 @@
   function renderPicker(repo, picker) {
     const base = picker.data ? picker.data.base_ref : "";
     picker.status.className = picker.error ? "picker-status bad" : "picker-status";
-    const normal = picker.data ? (picker.query ? "Matches in " + base : "Tickets merged into " + base) : "";
+    const normal = picker.data ? (picker.query ? "Matches on open branches and in " + base : "Open branches, then tickets merged into " + base) : "";
     replace(picker.status, picker.error || normal);
     if (!picker.data) {
       replace(picker.results);
@@ -401,7 +403,7 @@
     if (!tickets.length) {
       const empty = picker.query
         ? "No ticket matches \u201c" + picker.query + "\u201d"
-        : "No ticket found in the latest " + RECENT_COMMITS + " commits on " + base;
+        : "No ticket found on open branches or in the latest " + RECENT_COMMITS + " commits on " + base;
       replace(picker.results, el("p", { class: "empty" }, empty));
       return;
     }
@@ -411,15 +413,17 @@
   }
 
   function ticketRow(repo, ticket, scanning) {
+    const open = ticket.state === "open";
     return el("li", { class: "ticket-row" },
       el("div", { class: "ticket-main" },
         el("div", { class: "ticket-title" }, el("strong", {}, ticket.key), ticket.branch && el("span", { class: "mono muted" }, ticket.branch)),
         el("div", { class: "ticket-subject" }, ticket.subject),
         el("div", { class: "ticket-meta" },
           el("span", { class: "mono muted" }, ticket.short_sha),
-          chip(ticket.style === "merge" ? "merge commit" : "direct commit", "info"),
+          chip(open ? "Open" : "Merged", open ? "warn" : "ok"),
+          !open && chip(ticket.style === "merge" ? "merge commit" : "direct commit", "info"),
           el("span", { class: "muted" }, ticket.author + " · " + relativeTime(ticket.committed_at)))),
-      el("button", { type: "button", class: "primary", disabled: scanning, onclick: () => startScan(repo, ticket.key) }, "Scan"));
+      el("button", { type: "button", class: "primary", disabled: scanning, onclick: () => startScan(repo, ticket) }, "Scan"));
   }
 
   function relativeTime(unixSeconds) {

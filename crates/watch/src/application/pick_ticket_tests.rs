@@ -7,12 +7,14 @@ use futures::future::BoxFuture;
 use super::pick_ticket::{ListMainTickets, PickError, ResolveTicketScan};
 use super::ports::{BaseCandidate, MainHistory, WatchError};
 use crate::domain::main_tickets::{LandingStyle, MAIN_HISTORY_DEPTH, MainCommit};
+use crate::domain::open_tickets::OpenBranch;
 
 #[derive(Default)]
 struct FakeHistory {
     candidates: Vec<BaseCandidate>,
     resolvable: Vec<String>,
     commits: Vec<MainCommit>,
+    branches: Vec<OpenBranch>,
     merge_bases: HashMap<(String, String), String>,
     fail_log: bool,
     seen_limit: Mutex<Option<usize>>,
@@ -42,6 +44,15 @@ impl MainHistory for FakeHistory {
             }
             Ok(self.commits.clone())
         })
+    }
+
+    fn unmerged_branches<'a>(
+        &'a self,
+        _repo: &'a Path,
+        _base_ref: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<OpenBranch>, WatchError>> {
+        let branches = self.branches.clone();
+        Box::pin(async move { Ok(branches) })
     }
 
     fn merge_base<'a>(
@@ -255,4 +266,69 @@ async fn the_first_resolvable_candidate_is_the_base() {
     let list = ListMainTickets::new(shared(fake), projects()).execute(&repo(), "").await.unwrap();
 
     assert_eq!(list.base_ref, "origin/main");
+}
+
+fn open_branch(branch: &str, sha: &str) -> OpenBranch {
+    OpenBranch {
+        branch: branch.into(),
+        sha: sha.into(),
+        subject: "wip".into(),
+        author: "Dev".into(),
+        committed_at: 1_700_000_100,
+    }
+}
+
+#[tokio::test]
+async fn listing_keeps_merged_work_and_an_open_branch_of_one_key_apart() {
+    let fake = FakeHistory {
+        branches: vec![open_branch("feature/KAN-1-rework", "tip2"), open_branch("OPS-4-deploy", "tip3")],
+        ..history(Some("origin/main"), vec![commit("m1", &["p1", "p2"], "Merge branch 'KAN-1-x'")])
+    };
+
+    let list = ListMainTickets::new(shared(fake), projects()).execute(&repo(), "").await.unwrap();
+
+    assert_eq!(list.tickets.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(), vec!["KAN-1"]);
+    let open: Vec<(&str, &str)> = list.open.iter().map(|t| (t.key.as_str(), t.tip.branch.as_str())).collect();
+    assert_eq!(open, vec![("KAN-1", "feature/KAN-1-rework")]);
+}
+
+#[tokio::test]
+async fn scanning_an_open_branch_covers_it_from_the_merge_base_every_time() {
+    let mut fake = FakeHistory {
+        branches: vec![open_branch("feature/KAN-13-a", "tip-a"), open_branch("feature/KAN-13-b", "tip-b")],
+        ..history(Some("origin/main"), vec![])
+    };
+    fake.merge_bases.insert(("origin/main".into(), "tip-b".into()), "fork".into());
+    let resolver = ResolveTicketScan::new(shared(fake), projects());
+
+    let first = resolver.execute_open(&repo(), "kan-13", "feature/KAN-13-b").await.unwrap();
+    let again = resolver.execute_open(&repo(), "kan-13", "feature/KAN-13-b").await.unwrap();
+
+    assert_eq!(first.key, "KAN-13");
+    assert_eq!(first.branch.as_deref(), Some("feature/KAN-13-b"));
+    assert_eq!((first.base.as_str(), first.head.as_str()), ("fork", "tip-b"));
+    assert!(first.included_commits.is_empty() && first.excluded_commits.is_empty());
+    assert_eq!(first, again);
+}
+
+#[tokio::test]
+async fn scanning_a_branch_that_is_not_open_for_the_key_is_an_error() {
+    let fake = FakeHistory { branches: vec![open_branch("KAN-13-a", "tip")], ..history(Some("main"), vec![]) };
+    let resolver = ResolveTicketScan::new(shared(fake), projects());
+
+    let error = resolver.execute_open(&repo(), "KAN-13", "KAN-13-gone").await.unwrap_err();
+    assert_eq!(error.to_string(), "KAN-13 has no open branch KAN-13-gone");
+
+    let error = resolver.execute_open(&repo(), "KAN-14", "KAN-13-a").await.unwrap_err();
+    assert!(matches!(error, PickError::NotOpen { .. }));
+}
+
+#[tokio::test]
+async fn scanning_an_open_branch_unrelated_to_the_base_is_an_error() {
+    let fake = FakeHistory { branches: vec![open_branch("KAN-13-a", "tip")], ..history(Some("main"), vec![]) };
+
+    let error =
+        ResolveTicketScan::new(shared(fake), projects()).execute_open(&repo(), "KAN-13", "KAN-13-a").await.unwrap_err();
+
+    assert!(matches!(error, PickError::NoMergeBase(ref sha) if sha == "tip"), "{error}");
 }
