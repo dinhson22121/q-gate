@@ -20,6 +20,22 @@ const DENIED_TOOLS: &str = "Bash,Edit,Write,WebFetch,WebSearch";
 const SPAWN_RETRIES: u32 = 20;
 const SPAWN_RETRY_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
 
+pub const CLAUDE_REQUIRED_FLAGS: &[&str] = &[
+    "--add-dir",
+    "--allowedTools",
+    "--append-system-prompt",
+    "--disable-slash-commands",
+    "--disallowedTools",
+    "--effort",
+    "--json-schema",
+    "--model",
+    "--no-session-persistence",
+    "--output-format",
+    "--setting-sources",
+    "--strict-mcp-config",
+    "--tools",
+];
+
 pub fn estimate_input_tokens(system: &str, user_prompt: &str, schema: &Value) -> u64 {
     tokens_for_chars(system.chars().count() + user_prompt.chars().count() + schema.to_string().chars().count())
 }
@@ -81,6 +97,15 @@ impl CliClient {
         self.run(args, PROBE_PROMPT, None).await.map(|_| ())
     }
 
+    fn structured_args(&self, system: &str, schema: &Value, share_dir: Option<&Path>) -> Vec<String> {
+        let mut args = self.base_args();
+        if let Some(dir) = share_dir {
+            enable_read(&mut args, dir);
+        }
+        args.extend(["--append-system-prompt".into(), system.into(), "--json-schema".into(), schema.to_string()]);
+        args
+    }
+
     async fn attempt<T: DeserializeOwned>(
         &self,
         system: &str,
@@ -88,11 +113,7 @@ impl CliClient {
         schema: &Value,
         share_dir: Option<&Path>,
     ) -> Result<Structured<T>, LlmError> {
-        let mut args = self.base_args();
-        if let Some(dir) = share_dir {
-            enable_read(&mut args, dir);
-        }
-        args.extend(["--append-system-prompt".into(), system.into(), "--json-schema".into(), schema.to_string()]);
+        let args = self.structured_args(system, schema, share_dir);
         let Answer { payload, usage, cost_usd } = self.run(args, user_prompt, share_dir).await?;
         let value = match payload {
             Value::String(text) => serde_json::from_str(&text),
@@ -230,3 +251,20 @@ fn set_effort(args: &mut [String], effort: &str) {
 #[cfg(test)]
 #[path = "client_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod flag_tests {
+    use super::*;
+
+    #[test]
+    fn every_long_flag_passed_by_claude_adapter_is_in_required_flags() {
+        let client = CliClient::new(CliConfig::default()).unwrap();
+        let args = client.structured_args("sys", &serde_json::json!({}), Some(Path::new("/tmp")));
+        for arg in args.iter().filter(|a| a.starts_with("--")) {
+            assert!(
+                CLAUDE_REQUIRED_FLAGS.contains(&arg.as_str()),
+                "flag {arg} is passed by CliClient but missing from CLAUDE_REQUIRED_FLAGS"
+            );
+        }
+    }
+}

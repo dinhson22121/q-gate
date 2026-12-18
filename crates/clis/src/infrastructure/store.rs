@@ -72,6 +72,9 @@ impl FsCliStore {
             }
             let path = entry.path();
             if name.starts_with(".tmp-") || name.starts_with(".current.new-") || name.contains(".new-") {
+                if staging_pid(&name).is_some_and(is_pid_alive) {
+                    continue;
+                }
                 if path.is_dir() {
                     let _ = fs::remove_dir_all(&path);
                 } else {
@@ -100,6 +103,24 @@ impl Drop for FileLock {
             libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
         }
     }
+}
+
+fn staging_pid(name: &str) -> Option<libc::pid_t> {
+    let rest = name
+        .strip_prefix(".tmp-")
+        .or_else(|| name.strip_prefix(".current.new-"))
+        .or_else(|| name.split_once(".new-").map(|(_, tail)| tail))?;
+    let pid_str = rest.split('-').next()?;
+    let pid: libc::pid_t = pid_str.parse().ok()?;
+    (pid > 0).then_some(pid)
+}
+
+fn is_pid_alive(pid: libc::pid_t) -> bool {
+    let rc = unsafe { libc::kill(pid, 0) };
+    if rc == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
 }
 
 fn validate_version_dir_name(version: &str) -> Result<(), CliError> {
@@ -329,18 +350,30 @@ mod tests {
         store.cleanup_staging(&stage);
 
         let cli_dir = tmp.path().join("clis/claude");
-        fs::create_dir_all(cli_dir.join(".tmp-999-1")).unwrap();
-        fs::write(cli_dir.join(".tmp-999-1/partial"), b"junk").unwrap();
-        symlink("2.1.0", cli_dir.join(".current.new-999-2")).unwrap();
-        fs::create_dir_all(cli_dir.join("2.2.0.new-999-3")).unwrap();
+        let dead_pid = 99_999_999;
+        let live_pid = std::process::id();
+        let dead_tmp = cli_dir.join(format!(".tmp-{dead_pid}-1"));
+        let dead_link = cli_dir.join(format!(".current.new-{dead_pid}-2"));
+        let dead_ver = cli_dir.join(format!("2.2.0.new-{dead_pid}-3"));
+        let live_tmp = cli_dir.join(format!(".tmp-{live_pid}-4"));
+        let live_ver = cli_dir.join(format!("2.2.0.new-{live_pid}-5"));
+
+        fs::create_dir_all(&dead_tmp).unwrap();
+        fs::write(dead_tmp.join("partial"), b"junk").unwrap();
+        symlink("2.1.0", &dead_link).unwrap();
+        fs::create_dir_all(&dead_ver).unwrap();
+        fs::create_dir_all(&live_tmp).unwrap();
+        fs::create_dir_all(&live_ver).unwrap();
         fs::create_dir_all(cli_dir.join("2.3.0")).unwrap();
 
         store.recover().unwrap();
 
-        assert!(!cli_dir.join(".tmp-999-1").exists());
-        assert!(fs::symlink_metadata(cli_dir.join(".current.new-999-2")).is_err());
-        assert!(!cli_dir.join("2.2.0.new-999-3").exists());
+        assert!(!dead_tmp.exists());
+        assert!(fs::symlink_metadata(&dead_link).is_err());
+        assert!(!dead_ver.exists());
         assert!(!cli_dir.join("2.3.0").exists());
+        assert!(live_tmp.exists(), "live process staging dir must not be deleted");
+        assert!(live_ver.exists(), "live process version staging dir must not be deleted");
         assert_eq!(store.current(CliKind::Claude).unwrap().unwrap().version, "2.1.0");
     }
 

@@ -467,7 +467,7 @@ async fn endpoints_commands_and_webhook_are_read_only_over_http() {
     assert_eq!(status, StatusCode::OK, "{text}");
     let saved = server.store.load_raw().unwrap().unwrap();
     assert!(!saved.watch.run_repo_checks && saved.notify.webhook_url.is_empty());
-    assert_eq!(saved.llm.claude_bin, "claude", "the env value is not persisted");
+    assert_eq!(saved.llm.claude_bin, "", "the env value is not persisted");
 
     let mut config = server.settings().await["config"].clone();
     config["watch"]["run_repo_checks"] = json!(true);

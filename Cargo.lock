@@ -1589,6 +1589,7 @@ dependencies = [
  "owo-colors",
  "qgate-cache",
  "qgate-changeover",
+ "qgate-clis",
  "qgate-conventions",
  "qgate-design",
  "qgate-egress",

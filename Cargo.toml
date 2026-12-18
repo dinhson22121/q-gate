@@ -11,6 +11,7 @@ publish = false
 qgate-cache = { path = "crates/cache" }
 qgate-callgraph = { path = "crates/callgraph" }
 qgate-changeover = { path = "crates/changeover" }
+qgate-clis = { path = "crates/clis" }
 qgate-conventions = { path = "crates/conventions" }
 qgate-design = { path = "crates/design" }
 qgate-egress = { path = "crates/egress" }
@@ -79,6 +80,7 @@ publish.workspace = true
 [dependencies]
 qgate-cache.workspace = true
 qgate-changeover.workspace = true
+qgate-clis.workspace = true
 qgate-conventions.workspace = true
 qgate-design.workspace = true
 qgate-egress.workspace = true

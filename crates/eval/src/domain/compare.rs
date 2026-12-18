@@ -185,7 +185,7 @@ fn provenance_changes(current: &RunProvenance, baseline: &RunProvenance) -> Vec<
         }
     };
     note("model", &current.model, &baseline.model);
-    note("claude CLI version", &current.claude_cli_version, &baseline.claude_cli_version);
+    note("CLI version", &current.cli_label(), &baseline.cli_label());
     note("prompt hash", short(&current.prompt_hash), short(&baseline.prompt_hash));
     changes
 }
@@ -225,7 +225,12 @@ mod tests {
     use qgate_review::application::CriterionStatus;
 
     fn provenance(model: &str) -> RunProvenance {
-        RunProvenance { model: model.into(), claude_cli_version: "1.0".into(), prompt_hash: "h".repeat(64) }
+        RunProvenance {
+            model: model.into(),
+            cli: "claude".into(),
+            cli_version: "1.0".into(),
+            prompt_hash: "h".repeat(64),
+        }
     }
 
     fn run(id: i64, results: Vec<CaseScore>) -> EvalRun {
@@ -377,7 +382,7 @@ mod tests {
     #[test]
     fn provenance_and_setup_differences_are_noted() {
         let mut current = run(2, vec![score("a", 0, &[true], 0)]);
-        current.provenance = RunProvenance { claude_cli_version: "2.0".into(), ..provenance("other") };
+        current.provenance = RunProvenance { cli_version: "2.0".into(), ..provenance("other") };
         current.provenance.prompt_hash = "p".repeat(64);
         current.runs_per_case = 3;
         current.with_tests = true;

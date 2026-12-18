@@ -372,7 +372,8 @@ mod tests {
 
     #[test]
     fn eval_run_new_computes_metrics_and_starts_unsaved() {
-        let provenance = RunProvenance { model: "m".into(), claude_cli_version: "1".into(), prompt_hash: "h".into() };
+        let provenance =
+            RunProvenance { model: "m".into(), cli: "claude".into(), cli_version: "1".into(), prompt_hash: "h".into() };
 
         let run = EvalRun::new(chrono::Utc::now(), provenance, 1, false, vec![score("a", 0, &[true], 0)]);
 
@@ -383,7 +384,8 @@ mod tests {
 
     #[test]
     fn with_partial_marks_the_run_as_partial() {
-        let provenance = RunProvenance { model: "m".into(), claude_cli_version: "1".into(), prompt_hash: "h".into() };
+        let provenance =
+            RunProvenance { model: "m".into(), cli: "claude".into(), cli_version: "1".into(), prompt_hash: "h".into() };
 
         let run = EvalRun::new(chrono::Utc::now(), provenance, 1, false, Vec::new()).with_partial(true);
 
@@ -392,7 +394,8 @@ mod tests {
 
     #[test]
     fn a_stored_run_without_the_partial_flag_loads_as_full() {
-        let provenance = RunProvenance { model: "m".into(), claude_cli_version: "1".into(), prompt_hash: "h".into() };
+        let provenance =
+            RunProvenance { model: "m".into(), cli: "claude".into(), cli_version: "1".into(), prompt_hash: "h".into() };
         let run = EvalRun::new(chrono::Utc::now(), provenance, 1, false, Vec::new());
         let mut value = serde_json::to_value(&run).unwrap();
         value.as_object_mut().unwrap().remove("partial");

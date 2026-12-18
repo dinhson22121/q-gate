@@ -17,8 +17,8 @@ use qgate_design::infrastructure::{
     FigmaDesignReviewer, FigmaRestConfig, FigmaRestSource, FigmaToken, SqliteDesignCache,
 };
 use qgate_llm::{CliConfig, MeteredModel, StructuredModel, UsageMeter};
-use qgate_redteam::application::{RedteamService, RunPentest, TargetPolicy};
-use qgate_redteam::domain::ScanBudget;
+use qgate_redteam::application::{AttackModel, RedteamError, RedteamService, RunPentest, TargetPolicy};
+use qgate_redteam::domain::{AttackSurface, Endpoint, Hypothesis, ScanBudget};
 use qgate_redteam::infrastructure::{AllowlistTargetPolicy, ClaudeAttackModel, ReqwestProbe, SqliteScanStore};
 use qgate_review::application::{AgentSuite, Category, DesignMismatchKind, GatePolicy};
 use qgate_sandbox::application::ExecBackend;
@@ -45,10 +45,12 @@ pub struct Agents {
     pub notes: Vec<String>,
 }
 
+pub const TEST_AGENT_REQUIRES_CLAUDE_NOTE: &str = "test agent disabled: requires the Claude Code component";
+
 pub fn build_agents(
     server: &ServerConfig,
     model: Arc<dyn StructuredModel>,
-    cli: &CliConfig,
+    cli: Option<&CliConfig>,
     db: &Path,
     store: &dyn CredentialStore,
     exec: Arc<dyn ExecBackend>,
@@ -84,14 +86,19 @@ pub fn build_agents(
         }
     }
     if config.tests.enabled {
-        let settings = test_settings(server);
-        let session = test_session_timeout(&settings);
-        match CliToolLoop::new(CliConfig { timeout: session, ..cli.clone() }) {
-            Ok(driver) => {
-                let driver = Arc::new(MeteredToolLoop::new(driver, meter.clone()));
-                suite.tests = Some(Arc::new(ClaudeTestAgent::new(driver, settings, exec, snapshots)));
+        match cli {
+            Some(cli) => {
+                let settings = test_settings(server);
+                let session = test_session_timeout(&settings);
+                match CliToolLoop::new(CliConfig { timeout: session, ..cli.clone() }) {
+                    Ok(driver) => {
+                        let driver = Arc::new(MeteredToolLoop::new(driver, meter.clone()));
+                        suite.tests = Some(Arc::new(ClaudeTestAgent::new(driver, settings, exec, snapshots)));
+                    }
+                    Err(e) => notes.push(format!("test agent disabled: {e}")),
+                }
             }
-            Err(e) => notes.push(format!("test agent disabled: {e}")),
+            None => notes.push(TEST_AGENT_REQUIRES_CLAUDE_NOTE.to_string()),
         }
     }
     if config.architecture.enabled {
@@ -128,18 +135,49 @@ pub fn rulebook_service(context: Arc<AppContext>) -> Result<Arc<RulebookService>
 
 pub fn redteam_service(context: Arc<AppContext>) -> Result<Arc<RedteamService>> {
     let server = context.server();
-    let model = context
-        .structured_model(&server.agents.model, effort_name(&server))
-        .map_err(|e| anyhow::anyhow!("cannot build the red team model: {e}"))?;
     let policy: Arc<dyn TargetPolicy> =
         Arc::new(AllowlistTargetPolicy::new(&server.redteam.allowed_targets, &server.redteam.isolated_targets));
     let probe = ReqwestProbe::new(policy.clone(), REDTEAM_PROBE_TIMEOUT)
         .map_err(|e| anyhow::anyhow!("cannot build the red team probe: {e}"))?;
-    let run = RunPentest::new(Arc::new(ClaudeAttackModel::new(model)), Arc::new(probe), policy, ScanBudget::default());
+    let run = RunPentest::new(
+        Arc::new(LiveAttackModel { context: context.clone() }),
+        Arc::new(probe),
+        policy,
+        ScanBudget::default(),
+    );
     let db = context.paths.data_dir.join(HISTORY_DB_FILE);
     let store = SqliteScanStore::open(&db)
         .map_err(|e| anyhow::anyhow!("cannot open red team scans in {}: {e}", db.display()))?;
     Ok(Arc::new(RedteamService::new(run, Arc::new(store))))
+}
+
+struct LiveAttackModel {
+    context: Arc<AppContext>,
+}
+
+impl LiveAttackModel {
+    fn model(&self) -> Result<ClaudeAttackModel, RedteamError> {
+        let server = self.context.server();
+        let model = self
+            .context
+            .structured_model(&server.agents.model, effort_name(&server))
+            .map_err(|e| RedteamError::Model(e.to_string()))?;
+        Ok(ClaudeAttackModel::new(model))
+    }
+}
+
+impl AttackModel for LiveAttackModel {
+    fn propose_attacks<'a>(
+        &'a self,
+        endpoint: &'a Endpoint,
+        surface: &'a AttackSurface,
+    ) -> BoxFuture<'a, Result<Vec<Hypothesis>, RedteamError>> {
+        Box::pin(async move { self.model()?.propose_attacks(endpoint, surface).await })
+    }
+
+    fn preflight(&self) -> BoxFuture<'_, Result<(), RedteamError>> {
+        Box::pin(async move { self.model()?.preflight().await })
+    }
 }
 
 struct LiveRuleModel {
@@ -270,7 +308,7 @@ mod tests {
         let snapshots = Arc::new(GitScenarioSnapshots::new(dir.join("work")));
         let model = Arc::new(FakeModel::new(vec![]));
         let cli = CliConfig::default();
-        build_agents(server, model, &cli, &dir.join("q.db"), store, Arc::new(LocalBackend), snapshots).unwrap()
+        build_agents(server, model, Some(&cli), &dir.join("q.db"), store, Arc::new(LocalBackend), snapshots).unwrap()
     }
 
     #[test]
@@ -333,7 +371,7 @@ mod tests {
         let built = build_agents(
             &ServerConfig::default(),
             model,
-            &cli,
+            Some(&cli),
             &dir.path().join("q.db"),
             &store,
             Arc::new(LocalBackend),
@@ -344,6 +382,29 @@ mod tests {
 
         assert!(built.suite.tests.is_none());
         assert!(built.notes.iter().any(|n| n.starts_with("test agent disabled") && n.contains("effort")));
+    }
+
+    #[test]
+    fn missing_claude_component_disables_test_agent_with_clear_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FileStore::new(dir.path().join("c.toml"));
+        let snapshots = Arc::new(GitScenarioSnapshots::new(dir.path().join("work")));
+        let model = Arc::new(FakeModel::new(vec![]));
+
+        let built = build_agents(
+            &ServerConfig::default(),
+            model,
+            None,
+            &dir.path().join("q.db"),
+            &store,
+            Arc::new(LocalBackend),
+            snapshots,
+        )
+        .unwrap()
+        .unwrap();
+
+        assert!(built.suite.tests.is_none());
+        assert!(built.notes.iter().any(|n| n == TEST_AGENT_REQUIRES_CLAUDE_NOTE));
     }
 
     #[test]
@@ -378,5 +439,36 @@ mod tests {
         let strict = apply_agent_policy(GatePolicy::default(), &server);
         assert!(strict.fail_on_test_failure && strict.fail_on_rule_violation);
         assert_eq!(strict.fail_on_design, vec![DesignMismatchKind::Copy]);
+    }
+
+    #[tokio::test]
+    async fn serve_time_wiring_builds_with_no_cli_ready_and_redteam_fails_lazily() {
+        use std::sync::RwLock;
+
+        use crate::cli::eval::bases::eval_base_service;
+        use crate::cli::policy::policy_service;
+        use qgate_settings::infrastructure::{AppPaths, SqliteServerConfigStore};
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppPaths::with_dirs(dir.path().join("config"), dir.path().join("data"));
+        let db = paths.data_dir.join(HISTORY_DB_FILE);
+        let settings_store = Arc::new(SqliteServerConfigStore::open(&db).unwrap());
+        let cred_store = Arc::new(FileStore::new(dir.path().join("creds.toml")));
+        let ctx = Arc::new(AppContext::new(
+            paths,
+            Arc::new(RwLock::new(ServerConfig::default())),
+            cred_store,
+            settings_store,
+            Arc::new(|_| None),
+        ));
+        let history = ctx.open_history().unwrap();
+        let rulebooks = rulebook_service(ctx.clone()).expect("rulebook_service must build with no CLI ready");
+        let _policy = policy_service(ctx.clone(), ctx.settings_deps(), rulebooks, history)
+            .expect("policy_service must build with no CLI ready");
+        let _redteam = redteam_service(ctx.clone()).expect("redteam_service must build with no CLI ready");
+        let _eval_bases = eval_base_service(ctx.clone());
+
+        let err = LiveAttackModel { context: ctx }.preflight().await.unwrap_err();
+        assert!(err.to_string().contains("no AI provider ready: enable one in Settings"), "{err}");
     }
 }

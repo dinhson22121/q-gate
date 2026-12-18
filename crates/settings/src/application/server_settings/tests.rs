@@ -96,7 +96,7 @@ fn view_masks_webhook_and_lists_locks_and_secrets() {
     assert!(view.webhook_configured);
     assert_eq!(view.config.jira.base_url, "https://acme.atlassian.net");
     assert_eq!(view.locked, vec![LockedField { field: "jira.base_url", env_var: "JIRA_BASE_URL" }]);
-    assert_eq!(view.admin_only.len(), 12);
+    assert_eq!(view.admin_only.len(), 14);
     assert!(view.admin_only.contains(&LockedField { field: "llm.claude_bin", env_var: "QGATE_CLAUDE_BIN" }));
     assert!(view.admin_only.contains(&LockedField { field: "llm.agy_bin", env_var: "QGATE_AGY_BIN" }));
     assert!(view.admin_only.contains(&LockedField { field: "watch.base_branch", env_var: "QGATE_WATCH_BASE_BRANCH" }));
@@ -335,7 +335,7 @@ fn admin_only_fields_cannot_change_over_http() {
     let mut patch = page_patch(&f);
     patch.agents.max_parallel = 4;
     UpdateSettings::new(&f.deps).execute(patch, WebhookChange::Keep, false).unwrap();
-    assert_eq!(latest(&f).llm.claude_bin, "claude");
+    assert_eq!(latest(&f).llm.claude_bin, "");
     assert_eq!(f.shared.read().unwrap().llm.claude_bin, "/opt/claude/bin/claude");
 }
 
@@ -377,7 +377,7 @@ fn rollback_keeps_current_admin_only_values() {
     RollbackSettings::new(&f.deps).execute(1, false).unwrap();
     let rolled = latest(&f);
     assert_eq!(rolled.agents.max_parallel, 5, "ordinary fields are restored");
-    assert_eq!(rolled.llm.claude_bin, "claude");
+    assert_eq!(rolled.llm.claude_bin, "");
     assert_eq!(rolled.jira.base_url, ServerConfig::default().jira.base_url);
     assert_eq!(rolled.notify.webhook_url, "");
     assert!(!rolled.watch.run_repo_checks, "a rollback never turns repository checks on");

@@ -67,8 +67,11 @@ enabled = true
 [llm]
 # Claude Code CLI, running on your Claude subscription (`claude login`, or CLAUDE_CODE_OAUTH_TOKEN in qgate.env).
 # Admin-only: the binary runs with your credentials, so repositories cannot override it.
-# Path of the `claude` executable (looked up on PATH when it has no directory). Env: QGATE_CLAUDE_BIN.
-claude_bin = "claude"
+# Optional admin override for the `claude` binary (empty = use qgate's managed download). Env: QGATE_CLAUDE_BIN.
+claude_bin = ""
+# Version policy for managed CLIs. Env: QGATE_CLAUDE_VERSION / QGATE_AGY_VERSION.
+claude_version = "auto"
+agy_version = "auto"
 # Wall-clock limit of one `claude -p` run, in seconds. Env: QGATE_CLI_TIMEOUT_SECS.
 timeout_secs = 600
 

@@ -1,6 +1,7 @@
 mod agents;
 mod args;
 mod caching;
+mod clis_wiring;
 mod commands;
 mod dashboard_url;
 mod doctor;

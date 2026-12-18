@@ -122,7 +122,7 @@ tr.selected td { background: var(--selected); }
 
   function provenanceLine(p) {
     if (!p) return null;
-    return el("span", { class: "mono" }, [p.model, "cli " + p.claude_cli_version, "prompt " + shortHash(p.prompt_hash)].join(" \u00b7 "));
+    return el("span", { class: "mono" }, [p.model, "CLI version " + (p.cli || "claude") + " " + (p.cli_version || p.claude_cli_version || ""), "prompt " + shortHash(p.prompt_hash)].join(" \u00b7 "));
   }
 
   function stat(name, value) {

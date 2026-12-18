@@ -3,5 +3,5 @@ pub mod config;
 pub mod env;
 mod envelope;
 
-pub use client::AgyCliModel;
+pub use client::{AGY_REQUIRED_FLAGS, AgyCliModel};
 pub use config::AgyConfig;

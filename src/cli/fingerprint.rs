@@ -2,8 +2,6 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use tokio::sync::OnceCell;
-
 use qgate_cache::application::digest;
 use qgate_conventions::infrastructure::prompt_material as conventions_material;
 use qgate_history::application::RunProvenance;
@@ -16,7 +14,6 @@ const UNKNOWN_VERSION: &str = "unknown";
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 
 static PROMPT_HASH: OnceLock<String> = OnceLock::new();
-static CLI_VERSION: OnceCell<String> = OnceCell::const_new();
 
 fn combine_prompts<S: AsRef<[u8]>>(parts: &[S]) -> String {
     digest(std::iter::once(PROMPT_HASH_VERSION.as_bytes()).chain(parts.iter().map(AsRef::as_ref)))
@@ -34,11 +31,7 @@ pub fn prompt_hash() -> String {
         .clone()
 }
 
-pub async fn claude_cli_version(bin: &Path) -> String {
-    CLI_VERSION.get_or_init(|| read_cli_version(bin)).await.clone()
-}
-
-async fn read_cli_version(bin: &Path) -> String {
+pub async fn read_cli_version(bin: &Path) -> String {
     let run = tokio::process::Command::new(bin).arg("--version").kill_on_drop(true).output();
     match tokio::time::timeout(VERSION_TIMEOUT, run).await {
         Ok(Ok(output)) if output.status.success() => parse_version(&String::from_utf8_lossy(&output.stdout)),
@@ -51,12 +44,18 @@ fn parse_version(stdout: &str) -> String {
     if line.is_empty() { UNKNOWN_VERSION.into() } else { line.into() }
 }
 
-pub async fn current_provenance(model: &str, claude_bin: &Path) -> RunProvenance {
+pub fn provenance_for(model: &str, cli: &str, cli_version: &str) -> RunProvenance {
     RunProvenance {
         model: model.trim().to_string(),
-        claude_cli_version: claude_cli_version(claude_bin).await,
+        cli: cli.trim().to_string(),
+        cli_version: cli_version.trim().to_string(),
         prompt_hash: prompt_hash(),
     }
+}
+
+pub async fn current_provenance(model: &str, cli: &str, bin: &Path) -> RunProvenance {
+    let version = read_cli_version(bin).await;
+    provenance_for(model, cli, &version)
 }
 
 #[cfg(test)]
@@ -92,11 +91,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_working_binary_reports_its_version() {
+    async fn provenance_reflects_updated_binary_version_without_stale_cache() {
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("claude");
-        std::fs::write(&fake, "#!/bin/sh\necho '9.9.9 (Claude Code)'\n").unwrap();
+        std::fs::write(&fake, "#!/bin/sh\necho '1.0.0'\n").unwrap();
         std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        assert_eq!(read_cli_version(&fake).await, "9.9.9 (Claude Code)");
+        let p1 = current_provenance("claude-opus-4-6", "claude", &fake).await;
+        assert_eq!(p1.cli, "claude");
+        assert_eq!(p1.cli_version, "1.0.0");
+
+        let fake2 = dir.path().join("claude-v2");
+        std::fs::write(&fake2, "#!/bin/sh\necho '2.0.0'\n").unwrap();
+        std::fs::set_permissions(&fake2, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let p2 = current_provenance("claude-opus-4-6", "claude", &fake2).await;
+        assert_eq!(p2.cli_version, "2.0.0");
     }
 }

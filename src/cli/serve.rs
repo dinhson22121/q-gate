@@ -22,6 +22,7 @@ use crate::cli::pipeline::HISTORY_DB_FILE;
 use qgate_changeover::api::{ChangeoverApiState, router as changeover_router};
 use qgate_changeover::application::ChangeoverService;
 use qgate_changeover::infrastructure::SqliteJobStore;
+use qgate_clis::{ClisApiState, router as clis_router};
 use qgate_conventions::{RulebookApiState, router as rulebook_router};
 use qgate_egress::{EgressApiState, router as egress_router};
 use qgate_eval::infrastructure::SqliteEvalStore;
@@ -173,7 +174,10 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
                 token.clone(),
             )))
             .merge(egress_router(EgressApiState::new(context.blocked_hosts())))
+            .merge(clis_router(ClisApiState::new(context.clis.clone(), hosts.clone(), token.clone())))
             .merge(policy_router(PolicyApiState::new(policy, hosts, token)));
+    let cli_updates =
+        context.clis.clone().spawn_update_loop(std::time::Duration::from_secs(24 * 60 * 60), stop_rx.clone());
     let allowlist = AllowlistPublisher::new(context.clone());
     let dashboard_stop = stop_tx.clone();
     let dashboard_shutdown = stopped(stop_rx.clone());
@@ -203,6 +207,7 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         allowlist.run(stop_rx.clone()),
         changes.run(stopped(stop_rx))
     );
+    let _ = cli_updates.await;
     println!("qgate: stopped after {} review(s), {} aborted", report.reviews_completed, report.reviews_aborted);
     dashboard_result.with_context(|| format!("dashboard failed on {addr}"))
 }

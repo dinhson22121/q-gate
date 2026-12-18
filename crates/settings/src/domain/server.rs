@@ -11,11 +11,12 @@ use super::config::{
 use super::jira::{JiraConfig, JiraOverride};
 use super::legacy::LegacyField;
 use super::output::OutputConfig;
-use super::validation::{ValidationError, ValidationResult, require_http_url, require_non_empty, require_range};
+use super::validation::{ValidationError, ValidationResult, require_http_url, require_range};
 use qgate_egress::application::{DEFAULT_ALLOWED_HOSTS as DEFAULT_RUNNER_HOSTS, validate_allowed_hosts};
 
-const DEFAULT_CLAUDE_BIN: &str = "claude";
-const DEFAULT_AGY_BIN: &str = "agy";
+const DEFAULT_CLAUDE_BIN: &str = "";
+const DEFAULT_AGY_BIN: &str = "";
+const DEFAULT_CLI_VERSION_POLICY: &str = "auto";
 const DEFAULT_CLI_TIMEOUT_SECS: u64 = 600;
 const MAX_CLI_TIMEOUT_SECS: u64 = 6 * 60 * 60;
 const DEFAULT_BIND: &str = "127.0.0.1:3690";
@@ -47,6 +48,8 @@ pub const ENV_REPOS_AUTO_SCAN: &str = "QGATE_REPOS_AUTO_SCAN";
 pub const ENV_WEBHOOK_URL: &str = "QGATE_WEBHOOK_URL";
 pub const ENV_CLAUDE_BIN: &str = "QGATE_CLAUDE_BIN";
 pub const ENV_AGY_BIN: &str = "QGATE_AGY_BIN";
+pub const ENV_CLAUDE_VERSION: &str = "QGATE_CLAUDE_VERSION";
+pub const ENV_AGY_VERSION: &str = "QGATE_AGY_VERSION";
 pub const ENV_CLI_TIMEOUT_SECS: &str = "QGATE_CLI_TIMEOUT_SECS";
 pub const ENV_JIRA_BASE_URL: &str = "JIRA_BASE_URL";
 pub const ENV_JIRA_ENABLED: &str = "QGATE_JIRA_ENABLED";
@@ -265,12 +268,38 @@ impl Default for RegressionConfig {
     }
 }
 
+fn deserialize_legacy_bin<'de, D>(deserializer: D, legacy_default: &str) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = String::deserialize(deserializer)?;
+    if raw.trim() == legacy_default { Ok(String::new()) } else { Ok(raw) }
+}
+
+fn deserialize_claude_bin<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_legacy_bin(deserializer, "claude")
+}
+
+fn deserialize_agy_bin<'de, D>(deserializer: D) -> Result<String, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_legacy_bin(deserializer, "agy")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ServerLlmConfig {
     pub provider: LlmProvider,
+    #[serde(default, deserialize_with = "deserialize_claude_bin")]
     pub claude_bin: String,
+    #[serde(default, deserialize_with = "deserialize_agy_bin")]
     pub agy_bin: String,
+    pub claude_version: String,
+    pub agy_version: String,
     pub timeout_secs: u64,
     pub model: String,
     pub agy_model: String,
@@ -291,6 +320,8 @@ impl Default for ServerLlmConfig {
             provider: review.provider,
             claude_bin: DEFAULT_CLAUDE_BIN.into(),
             agy_bin: DEFAULT_AGY_BIN.into(),
+            claude_version: DEFAULT_CLI_VERSION_POLICY.into(),
+            agy_version: DEFAULT_CLI_VERSION_POLICY.into(),
             timeout_secs: DEFAULT_CLI_TIMEOUT_SECS,
             model: review.model,
             agy_model: review.agy_model,
@@ -306,10 +337,45 @@ impl Default for ServerLlmConfig {
 
 impl ServerLlmConfig {
     fn validate(&self) -> ValidationResult {
-        require_non_empty("llm.claude_bin", &self.claude_bin)?;
-        require_non_empty("llm.agy_bin", &self.agy_bin)?;
+        validate_claude_version_policy(&self.claude_version)?;
+        validate_agy_version_policy(&self.agy_version)?;
         require_range("llm.timeout_secs", self.timeout_secs, 1, MAX_CLI_TIMEOUT_SECS)
     }
+}
+
+fn validate_claude_version_policy(raw: &str) -> ValidationResult {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+        return Ok(());
+    }
+    let (core, pre) = match trimmed.split_once('-') {
+        Some((c, p)) => (c, Some(p)),
+        None => (trimmed, None),
+    };
+    let parts: Vec<&str> = core.split('.').collect();
+    let valid_core = parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+    let valid_pre = pre.is_none_or(|p| {
+        !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-') && !p.contains("..")
+    });
+    if trimmed.len() <= 64 && valid_core && valid_pre {
+        return Ok(());
+    }
+    Err(ValidationError::new("llm.claude_version", "must be 'auto' or a semver version (e.g. 2.1.114)"))
+}
+
+fn validate_agy_version_policy(raw: &str) -> ValidationResult {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("auto")
+        || trimmed.eq_ignore_ascii_case("frozen")
+        || trimmed.eq_ignore_ascii_case("pinned")
+    {
+        return Ok(());
+    }
+    Err(ValidationError::new(
+        "llm.agy_version",
+        "must be 'auto' or 'frozen' (upstream manifest has no checksums for older versions)",
+    ))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -458,7 +524,7 @@ impl std::fmt::Debug for EnvOverride {
     }
 }
 
-pub const ENV_OVERRIDES: [EnvOverride; 18] = [
+pub const ENV_OVERRIDES: [EnvOverride; 20] = [
     EnvOverride { env_var: ENV_BIND, field: "dashboard.bind", apply: |c, v| c.dashboard.bind = v.into() },
     EnvOverride { env_var: ENV_REPOS_ROOT, field: "repos.roots", apply: |c, v| c.repos.roots = split_list(v) },
     EnvOverride {
@@ -473,6 +539,12 @@ pub const ENV_OVERRIDES: [EnvOverride; 18] = [
     },
     EnvOverride { env_var: ENV_CLAUDE_BIN, field: "llm.claude_bin", apply: |c, v| c.llm.claude_bin = v.into() },
     EnvOverride { env_var: ENV_AGY_BIN, field: "llm.agy_bin", apply: |c, v| c.llm.agy_bin = v.into() },
+    EnvOverride {
+        env_var: ENV_CLAUDE_VERSION,
+        field: "llm.claude_version",
+        apply: |c, v| c.llm.claude_version = v.into(),
+    },
+    EnvOverride { env_var: ENV_AGY_VERSION, field: "llm.agy_version", apply: |c, v| c.llm.agy_version = v.into() },
     EnvOverride {
         env_var: ENV_CLI_TIMEOUT_SECS,
         field: "llm.timeout_secs",
@@ -519,10 +591,12 @@ pub const ENV_OVERRIDES: [EnvOverride; 18] = [
     },
 ];
 
-pub const ADMIN_ONLY_FIELDS: [&str; 10] = [
+pub const ADMIN_ONLY_FIELDS: [&str; 12] = [
     "repos.auto_scan",
     "llm.claude_bin",
     "llm.agy_bin",
+    "llm.claude_version",
+    "llm.agy_version",
     "llm.timeout_secs",
     "jira.base_url",
     "figma.api_base_url",
@@ -587,7 +661,44 @@ mod tests {
         assert_eq!(config.watch.max_concurrent_reviews, 2);
         assert_eq!(config.watch.remote, "origin");
         assert_eq!(config.watch.base_branch, "");
-        assert_eq!((config.llm.claude_bin.as_str(), config.llm.timeout_secs), ("claude", 600));
+        assert_eq!((config.llm.claude_bin.as_str(), config.llm.timeout_secs), ("", 600));
+        assert_eq!((config.llm.claude_version.as_str(), config.llm.agy_version.as_str()), ("auto", "auto"));
+    }
+
+    #[test]
+    fn cli_version_policy_validation_differs_between_claude_and_agy() {
+        let mut config = ServerConfig::default();
+        config.llm.claude_version = "2.1.114".into();
+        config.llm.agy_version = "frozen".into();
+        assert!(config.validate().is_ok());
+
+        config.llm.claude_version = "frozen".into();
+        assert_eq!(config.validate().unwrap_err().field, "llm.claude_version");
+
+        config.llm.claude_version = "auto".into();
+        config.llm.agy_version = "1.2.3".into();
+        assert_eq!(config.validate().unwrap_err().field, "llm.agy_version");
+    }
+
+    #[test]
+    fn legacy_bare_cli_defaults_normalize_to_empty_on_load_but_env_override_stays_explicit() {
+        let from_json: ServerConfig =
+            serde_json::from_str(r#"{"llm":{"claude_bin":"claude","agy_bin":"agy"}}"#).unwrap();
+        assert_eq!(from_json.llm.claude_bin, "");
+        assert_eq!(from_json.llm.agy_bin, "");
+
+        let from_toml: ServerConfig = toml::from_str("[llm]\nclaude_bin = \"claude\"\nagy_bin = \"agy\"\n").unwrap();
+        assert_eq!(from_toml.llm.claude_bin, "");
+        assert_eq!(from_toml.llm.agy_bin, "");
+
+        let custom: ServerConfig =
+            serde_json::from_str(r#"{"llm":{"claude_bin":"/opt/claude","agy_bin":"/opt/agy"}}"#).unwrap();
+        assert_eq!(custom.llm.claude_bin, "/opt/claude");
+        assert_eq!(custom.llm.agy_bin, "/opt/agy");
+
+        let with_env = from_json.with_env_overrides(env(&[(ENV_CLAUDE_BIN, "claude"), (ENV_AGY_BIN, "agy")]));
+        assert_eq!(with_env.llm.claude_bin, "claude");
+        assert_eq!(with_env.llm.agy_bin, "agy");
     }
 
     #[test]
@@ -597,7 +708,7 @@ mod tests {
         let written: toml::Value = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();
         assert!(written["llm"].get("base_url").is_none());
         let json: ServerConfig = serde_json::from_str(r#"{"llm":{"base_url":"http://127.0.0.1:4000"}}"#).unwrap();
-        assert_eq!(json.llm.claude_bin, "claude");
+        assert_eq!(json.llm.claude_bin, "");
     }
 
     #[test]
@@ -702,8 +813,8 @@ mod tests {
         c.watch.base_branch = "bad branch".into();
         cases.push((c, "watch.base_branch"));
         let mut c = base.clone();
-        c.llm.claude_bin = " ".into();
-        cases.push((c, "llm.claude_bin"));
+        c.llm.claude_version = "not-a-semver".into();
+        cases.push((c, "llm.claude_version"));
         let mut c = base.clone();
         c.llm.timeout_secs = 0;
         cases.push((c, "llm.timeout_secs"));
@@ -747,7 +858,7 @@ mod tests {
             ("jira.base_url", ENV_JIRA_BASE_URL, "https://a.atlassian.net")
         );
         assert!(format!("{:?}", active[0].0).contains("jira.base_url"));
-        assert_eq!(ENV_OVERRIDES.len(), 18);
+        assert_eq!(ENV_OVERRIDES.len(), 20);
     }
 
     #[test]
