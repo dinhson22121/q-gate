@@ -19,7 +19,7 @@ permission_hint() {
 }
 
 prepare_data_dir() {
-  if mkdir -p "$DATA_DIR/cache" "$DATA_DIR/logs" 2>/dev/null && [[ -w "$DATA_DIR" ]]; then
+  if mkdir -p "$DATA_DIR/cache" "$DATA_DIR/logs" "$DATA_DIR/clis" 2>/dev/null && [[ -w "$DATA_DIR" ]]; then
     return
   fi
   permission_hint "$DATA_DIR"

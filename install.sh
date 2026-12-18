@@ -118,6 +118,7 @@ wait_healthy() {
   while [ "$attempt" -lt "$HEALTH_ATTEMPTS" ]; do
     if curl -fsS --max-time 2 -o /dev/null "$url" 2>/dev/null; then
       log "qgate is up: http://localhost:$port"
+      log "Next: open http://localhost:$port/settings and enable an AI provider (Claude Code or Antigravity)."
       return 0
     fi
     attempt=$((attempt + 1))

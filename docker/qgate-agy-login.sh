@@ -4,6 +4,24 @@ set -euo pipefail
 DATA_DIR="${QGATE_DATA_DIR:-/data}"
 PASS_FILE="$DATA_DIR/.keyring-pass"
 DBUS_ENV_FILE="/tmp/qgate-dbus.env"
+MANAGED_AGY="$DATA_DIR/clis/agy/current/agy"
+
+resolve_agy_bin() {
+  if [[ -n "${QGATE_AGY_BIN:-}" ]]; then
+    if [[ -x "$QGATE_AGY_BIN" ]] || command -v "$QGATE_AGY_BIN" >/dev/null 2>&1; then
+      printf '%s' "$QGATE_AGY_BIN"
+      return 0
+    fi
+    printf 'error: QGATE_AGY_BIN (%s) is not executable.\n' "$QGATE_AGY_BIN" >&2
+    return 1
+  fi
+  if [[ -x "$MANAGED_AGY" ]]; then
+    printf '%s' "$MANAGED_AGY"
+    return 0
+  fi
+  printf 'error: Antigravity (agy) is not installed. Enable Antigravity in Settings > AI providers first.\n' >&2
+  return 1
+}
 
 ensure_keyring_pass() {
   if [[ ! -f "$PASS_FILE" ]]; then
@@ -13,11 +31,14 @@ ensure_keyring_pass() {
   fi
 }
 
+AGY_BIN="$(resolve_agy_bin)"
+export AGY_CLI_DISABLE_AUTO_UPDATE=1
+
 if [[ -f "$DBUS_ENV_FILE" ]]; then
   # shellcheck disable=SC1090
   . "$DBUS_ENV_FILE"
   export DBUS_SESSION_BUS_ADDRESS GNOME_KEYRING_CONTROL
-  exec agy login --no-browser "$@"
+  exec "$AGY_BIN" login --no-browser "$@"
 fi
 
 ensure_keyring_pass
@@ -26,8 +47,10 @@ chmod 700 "$HOME/.local/share/keyrings"
 # shellcheck disable=SC2016
 exec dbus-run-session -- bash -c '
   set -euo pipefail
-  eval "$(gnome-keyring-daemon --unlock --components=secrets <"$1" 2>/dev/null || true)"
+  agy_bin="$1"
+  pass_file="$2"
+  shift 2
+  eval "$(gnome-keyring-daemon --unlock --components=secrets <"$pass_file" 2>/dev/null || true)"
   export GNOME_KEYRING_CONTROL
-  shift
-  exec agy login --no-browser "$@"
-' _ "$PASS_FILE" "$@"
+  exec "$agy_bin" login --no-browser "$@"
+' _ "$AGY_BIN" "$PASS_FILE" "$@"
