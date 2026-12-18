@@ -23,6 +23,17 @@ const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(15);
 const SPAWN_RETRIES: u32 = 20;
 const SPAWN_RETRY_DELAY: Duration = Duration::from_millis(50);
 
+pub const AGY_REQUIRED_FLAGS: &[&str] = &[
+    "--agent",
+    "--disable-slash-commands",
+    "--input-format",
+    "--json-schema",
+    "--model",
+    "--output-format",
+    "--print-timeout",
+    "--settings",
+];
+
 #[derive(Debug, Clone)]
 pub struct AgyCliModel {
     config: AgyConfig,
@@ -294,5 +305,17 @@ mod tests {
         assert!(
             matches!(err, LlmError::Unavailable(m) if m.contains("not logged in") && m.contains("qgate-agy-login"))
         );
+    }
+
+    #[test]
+    fn every_long_flag_passed_by_agy_adapter_is_in_required_flags() {
+        let model = AgyCliModel::new(AgyConfig::default()).unwrap();
+        let args = model.build_args(&json!({"type": "object"}));
+        for arg in args.iter().filter(|a| a.starts_with("--")) {
+            assert!(
+                AGY_REQUIRED_FLAGS.contains(&arg.as_str()),
+                "flag {arg} is passed by AgyCliModel but missing from AGY_REQUIRED_FLAGS"
+            );
+        }
     }
 }

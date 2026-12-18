@@ -7,7 +7,8 @@ use chrono::Utc;
 
 use super::agents::{apply_agent_policy, build_agents, effort_name};
 use super::caching::{ReviewCache, cache_tags, wrap_test_agent};
-use super::fingerprint::{current_provenance, prompt_hash};
+use super::clis_wiring::{NO_PROVIDER_READY_REASON, build_cli_manager, cli_kind_for};
+use super::fingerprint::{current_provenance, prompt_hash, provenance_for};
 use super::tickets::{TicketLoad, load_ticket_context};
 use crate::adapters::{
     GitScenarioSnapshots, StoredFeedback, StoredHumanVerifications, StoredModelEvals, languages_from_settings,
@@ -15,6 +16,7 @@ use crate::adapters::{
 };
 use qgate_cache::application::NoCacheTrailer;
 use qgate_changeover::application::RunActivity;
+use qgate_clis::{CliError, CliKind, CliManager, CliPathProvider, PinnedCli};
 use qgate_conventions::application::{RulebookStore, repo_key};
 use qgate_conventions::infrastructure::SqliteRulebookStore;
 use qgate_egress::application::{BlockedHostsSource, ListBlockedHosts};
@@ -73,6 +75,8 @@ pub struct AppContext {
     pub env: EnvLookup,
     pub model_override: Option<Arc<dyn StructuredModel>>,
     pub activity: Arc<RunActivity>,
+    pub clis: Arc<CliManager>,
+    pub cli_provider: Arc<dyn CliPathProvider>,
     pub probe_memo: Arc<ProbeMemo>,
     settings: OnceLock<Arc<SettingsDeps>>,
 }
@@ -85,6 +89,9 @@ impl AppContext {
         settings_store: Arc<dyn ServerConfigStore>,
         env: EnvLookup,
     ) -> Self {
+        let activity = RunActivity::new();
+        let clis = build_cli_manager(&paths.data_dir, server.clone(), activity.clone());
+        let cli_provider: Arc<dyn CliPathProvider> = clis.clone();
         Self {
             paths,
             server,
@@ -92,7 +99,9 @@ impl AppContext {
             settings_store,
             env,
             model_override: None,
-            activity: RunActivity::new(),
+            activity,
+            clis,
+            cli_provider,
             probe_memo: Arc::default(),
             settings: OnceLock::new(),
         }
@@ -138,21 +147,57 @@ impl AppContext {
         }
     }
 
+    pub fn resolve_active_cli(&self) -> Result<PinnedCli, CliError> {
+        let kind = cli_kind_for(self.server().llm.provider);
+        self.cli_provider.resolve(kind)
+    }
+
     pub fn structured_model(&self, model: &str, effort: &str) -> Result<Arc<dyn StructuredModel>, LlmError> {
+        self.structured_model_with_pin(model, effort, None)
+    }
+
+    pub fn structured_model_with_pin(
+        &self,
+        model: &str,
+        effort: &str,
+        pinned: Option<&PinnedCli>,
+    ) -> Result<Arc<dyn StructuredModel>, LlmError> {
         if let Some(model) = &self.model_override {
             return Ok(model.clone());
         }
         let llm = self.server().llm;
+        let resolved;
+        let active = match pinned {
+            Some(p) => p,
+            None => {
+                resolved = self.resolve_active_cli().map_err(|err| match err {
+                    CliError::NotReady(_) => LlmError::Unavailable(NO_PROVIDER_READY_REASON.into()),
+                    other => LlmError::Unavailable(other.to_string()),
+                })?;
+                &resolved
+            }
+        };
         match llm.provider {
-            LlmProvider::Claude => Ok(Arc::new(CliClient::new(self.cli_config(model, effort))?)),
-            LlmProvider::Agy => Ok(Arc::new(AgyCliModel::new(self.agy_config(&llm.agy_model))?)),
+            LlmProvider::Claude => Ok(Arc::new(CliClient::new(self.cli_config_with_pin(model, effort, Some(active)))?)),
+            LlmProvider::Agy => Ok(Arc::new(AgyCliModel::new(self.agy_config_with_pin(&llm.agy_model, Some(active)))?)),
         }
     }
 
     pub fn agy_config(&self, model: &str) -> AgyConfig {
+        self.agy_config_with_pin(model, None)
+    }
+
+    pub fn agy_config_with_pin(&self, model: &str, pinned: Option<&PinnedCli>) -> AgyConfig {
         let llm = self.server().llm;
+        let agy_bin = pinned
+            .filter(|p| p.cli == CliKind::Agy)
+            .map(|p| p.binary_path.clone())
+            .or_else(|| self.cli_provider.resolve(CliKind::Agy).ok().map(|p| p.binary_path))
+            .unwrap_or_else(|| {
+                if llm.agy_bin.trim().is_empty() { PathBuf::from("agy") } else { PathBuf::from(llm.agy_bin) }
+            });
         AgyConfig {
-            agy_bin: PathBuf::from(llm.agy_bin),
+            agy_bin,
             model: model.into(),
             timeout: Duration::from_secs(llm.timeout_secs),
             work_dir: Some(self.paths.data_dir.join("agy-work")),
@@ -160,13 +205,33 @@ impl AppContext {
     }
 
     pub async fn provenance(&self, model: &str) -> RunProvenance {
-        current_provenance(model, &PathBuf::from(self.server().llm.claude_bin)).await
+        if let Ok(pinned) = self.resolve_active_cli() {
+            return provenance_for(model, pinned.cli.as_str(), &pinned.version);
+        }
+        let llm = self.server().llm;
+        let cli = cli_kind_for(llm.provider);
+        let bin = match cli {
+            CliKind::Claude => self.cli_config(model, "").claude_bin,
+            CliKind::Agy => self.agy_config(model).agy_bin,
+        };
+        current_provenance(model, cli.as_str(), &bin).await
     }
 
     pub fn cli_config(&self, model: &str, effort: &str) -> CliConfig {
+        self.cli_config_with_pin(model, effort, None)
+    }
+
+    pub fn cli_config_with_pin(&self, model: &str, effort: &str, pinned: Option<&PinnedCli>) -> CliConfig {
         let llm = self.server().llm;
+        let claude_bin = pinned
+            .filter(|p| p.cli == CliKind::Claude)
+            .map(|p| p.binary_path.clone())
+            .or_else(|| self.cli_provider.resolve(CliKind::Claude).ok().map(|p| p.binary_path))
+            .unwrap_or_else(|| {
+                if llm.claude_bin.trim().is_empty() { PathBuf::from("claude") } else { PathBuf::from(llm.claude_bin) }
+            });
         CliConfig {
-            claude_bin: PathBuf::from(llm.claude_bin),
+            claude_bin,
             model: model.into(),
             effort: effort.into(),
             timeout: Duration::from_secs(llm.timeout_secs),
@@ -235,11 +300,37 @@ impl ReviewPipeline {
         let _admitted = self.context.activity.begin().await;
         let meta = collect_meta(request).await;
         let effective = self.context.effective();
-        let result = match &effective {
-            Ok(effective) => self.review(request, &meta, effective, progress).await,
-            Err(e) => Err(anyhow::anyhow!("cannot resolve the settings: {e:#}")),
+        let pinned = if self.context.model_override.is_some() {
+            Ok(None)
+        } else {
+            match self.context.resolve_active_cli() {
+                Ok(p) => Ok(Some(p)),
+                Err(CliError::NotReady(_)) => Err(anyhow::anyhow!("{NO_PROVIDER_READY_REASON}")),
+                Err(e) => Err(anyhow::anyhow!("{e}")),
+            }
         };
-        let provenance = self.provenance(&effective, &result).await;
+        let claude_pin = if self.context.model_override.is_some() {
+            None
+        } else if let Ok(Some(ref p)) = pinned
+            && p.cli == CliKind::Claude
+        {
+            Some(p.clone())
+        } else if pinned.is_ok() {
+            self.context.cli_provider.resolve(CliKind::Claude).ok()
+        } else {
+            None
+        };
+        let result = match (&effective, &pinned) {
+            (Ok(effective), Ok(pinned)) => {
+                self.review(request, &meta, effective, pinned.as_ref(), claude_pin.as_ref(), progress).await
+            }
+            (Err(e), _) => Err(anyhow::anyhow!("cannot resolve the settings: {e:#}")),
+            (_, Err(e)) => Err(anyhow::anyhow!("{e:#}")),
+        };
+        let provenance = match &pinned {
+            Ok(p) => self.provenance(&effective, &result, p.as_ref()).await,
+            Err(_) => None,
+        };
         let run_id = self.record(request, &meta, &result, provenance).await;
         if let (Ok(outcome), Ok(effective)) = (&result, &effective) {
             self.export(&meta, outcome, &effective.server, run_id);
@@ -289,6 +380,8 @@ impl ReviewPipeline {
         request: &ReviewRequest,
         meta: &RunMeta,
         effective: &EffectiveConfig,
+        pinned: Option<&PinnedCli>,
+        claude_pin: Option<&PinnedCli>,
         progress: &dyn ReviewProgress,
     ) -> Result<ReviewOutcome> {
         let started_at = Utc::now().timestamp();
@@ -296,9 +389,9 @@ impl ReviewPipeline {
         let config = effective.review.clone();
         let server = effective.server.clone();
         let review_model = config.llm.active_model().to_owned();
-        let agent_model = self.context.structured_model(&server.agents.model, effort_name(&server))?;
+        let agent_model = self.context.structured_model_with_pin(&server.agents.model, effort_name(&server), pinned)?;
         let preflight = ReviewPreflight::new(Arc::new(ClaudePreflight::new(
-            self.context.structured_model(&review_model, config.llm.effort.as_str())?,
+            self.context.structured_model_with_pin(&review_model, config.llm.effort.as_str(), pinned)?,
             &review_model,
         )))
         .with_probe_memo(self.context.probe_memo.clone());
@@ -310,10 +403,15 @@ impl ReviewPipeline {
         let snapshots = Arc::new(if includes_working_tree { snapshots.including_working_tree() } else { snapshots });
         let cache = ReviewCache::open(&db, NoCacheTrailer::is_in(&meta.commit_messages));
         let ids = Arc::new(LocalGit::new(root.clone(), request.target.clone())?);
+        let test_agent_cli = if self.context.model_override.is_some() {
+            Some(self.context.cli_config(&server.agents.model, effort_name(&server)))
+        } else {
+            claude_pin.map(|p| self.context.cli_config_with_pin(&server.agents.model, effort_name(&server), Some(p)))
+        };
         let mut agents = build_agents(
             &server,
             agent_model,
-            &self.context.cli_config(&server.agents.model, effort_name(&server)),
+            test_agent_cli.as_ref(),
             &db,
             self.context.store.as_ref(),
             exec.clone(),
@@ -361,7 +459,7 @@ impl ReviewPipeline {
         let review_effort = config.llm.effort.as_str();
         let reviewer_tags = cache_tags(&review_model, review_effort, prompt_fingerprint());
         let reviewer = CachingCodeReviewer::new(
-            ClaudeReviewer::new(self.context.structured_model(&review_model, review_effort)?),
+            ClaudeReviewer::new(self.context.structured_model_with_pin(&review_model, review_effort, pinned)?),
             cache.cache.clone(),
             reviewer_tags,
             cache.no_cache,
@@ -386,7 +484,11 @@ impl ReviewPipeline {
         )?;
         if config.llm.audit_findings {
             let (audit_model, audit_effort) = config.llm.auditor();
-            let auditor = ClaudeAuditor::new(self.context.structured_model(audit_model, audit_effort.as_str())?);
+            let auditor = ClaudeAuditor::new(self.context.structured_model_with_pin(
+                audit_model,
+                audit_effort.as_str(),
+                pinned,
+            )?);
             use_case = use_case.with_auditor(Arc::new(auditor));
         }
         use_case = use_case.with_callers(Arc::new(CallgraphCallers::new(checks_root)));
@@ -508,12 +610,16 @@ impl ReviewPipeline {
         &self,
         effective: &Result<EffectiveConfig>,
         result: &Result<ReviewOutcome>,
+        pinned: Option<&PinnedCli>,
     ) -> Option<RunProvenance> {
         let model = match (result, effective) {
             (Ok(outcome), _) => outcome.config.llm.active_model().to_owned(),
             (Err(_), Ok(effective)) => effective.review.llm.active_model().to_owned(),
             (Err(_), Err(_)) => return None,
         };
+        if let Some(p) = pinned {
+            return Some(provenance_for(&model, p.cli.as_str(), &p.version));
+        }
         Some(self.context.provenance(&model).await)
     }
 

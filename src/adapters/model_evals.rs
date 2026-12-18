@@ -50,8 +50,12 @@ mod tests {
     const PROMPTS: &str = "current prompts";
 
     fn save(store: &SqliteEvalStore, model: &str, caught: &[bool]) {
-        let provenance =
-            RunProvenance { model: model.into(), claude_cli_version: "1.0".into(), prompt_hash: PROMPTS.into() };
+        let provenance = RunProvenance {
+            model: model.into(),
+            cli: "claude".into(),
+            cli_version: "1.0".into(),
+            prompt_hash: PROMPTS.into(),
+        };
         let results = vec![score("a", 0, caught, 0)];
         store.save(&EvalRun::new(chrono::Utc::now(), provenance, 1, false, results)).unwrap();
     }

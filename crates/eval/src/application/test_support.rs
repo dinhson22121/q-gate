@@ -21,7 +21,7 @@ use qgate_review::application::{
 };
 
 pub fn provenance() -> RunProvenance {
-    RunProvenance { model: "m".into(), claude_cli_version: "1.0".into(), prompt_hash: "h".repeat(64) }
+    RunProvenance { model: "m".into(), cli: "claude".into(), cli_version: "1.0".into(), prompt_hash: "h".repeat(64) }
 }
 
 pub fn setup() -> RunSetup {

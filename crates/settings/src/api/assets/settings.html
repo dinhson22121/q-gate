@@ -78,6 +78,22 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .savebar.qg-hidden { transform: translateY(160%); opacity: 0; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .page-head, .savebar { transition: none; } }
 .savebar .status { flex: 1 1 200px; color: var(--muted); }
+.cli-pill { position: sticky; top: 12px; z-index: 8; align-self: flex-start; display: inline-flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 14px; margin-bottom: 12px; background: var(--sub); border: 1px solid var(--line); border-radius: 9999px; box-shadow: var(--shadow-lg); font-size: 13px; }
+.cli-pill-track { width: 140px; height: 4px; border-radius: 4px; background: var(--line); overflow: hidden; }
+.cli-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+.cli-card { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; border: 1.5px solid var(--line); border-radius: 14px; background: var(--main); }
+.cli-card-head { display: flex; align-items: center; gap: 10px; }
+.cli-card-toggle { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; cursor: pointer; margin: 0; }
+.cli-card-title { font: 600 19px/1.2 var(--serif); color: var(--text); }
+.cli-bar-track { height: 6px; border-radius: 6px; background: var(--line); overflow: hidden; }
+.cli-bar-fill { height: 100%; background: var(--primary-dark); transition: width .25s linear; }
+.cli-bar-meta { display: flex; justify-content: space-between; margin-top: 4px; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.cli-meta { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; margin: 0; font-size: 13.5px; }
+.cli-meta dt { color: var(--muted); }
+.cli-meta dd { margin: 0; word-break: break-word; }
+.cli-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.cli-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
+@media (prefers-reduced-motion: reduce) { .cli-bar-fill { transition: none; } }
 @media (min-width: 861px) { .savebar { left: calc(var(--sidebar) + 24px); } }
 @media (max-width: 480px) {
   section.panel { padding: 12px; }
@@ -99,6 +115,8 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
   <div id="error" class="banner bad" role="alert" hidden></div>
   <div id="jira-connected" class="banner ok" role="status" hidden></div>
   <div id="restart" class="banner warn" role="status" hidden></div>
+  <div id="cli-pill" class="cli-pill" role="status" aria-live="polite" hidden></div>
+  <div id="cli-providers"></div>
   <div id="sections"><p class="empty">Loading settings…</p></div>
   <div id="extra" style="display: grid; gap: 16px"></div>
 </main>
@@ -226,8 +244,10 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
       f("llm.audit_model", "Auditor model", "select", { options: [["", "Same as the reviewer"], ...MODELS],
         hint: "The auditor tries to refute the reviewer's findings. A different model does not share the reviewer's blind spots." }),
       f("llm.audit_effort", "Auditor effort", "select", { options: [["", "Same as the reviewer"], ...EFFORTS] }),
-      f("llm.claude_bin", "Claude CLI binary (llm.claude_bin)", "text", { hint: "Path of the `claude` executable (Claude Code, on your subscription). Admin-only: set QGATE_CLAUDE_BIN. Log in with `claude login` or CLAUDE_CODE_OAUTH_TOKEN." }),
-      f("llm.agy_bin", "Antigravity CLI binary (llm.agy_bin)", "text", { hint: "Path of the `agy` executable. Admin-only: set QGATE_AGY_BIN. Uses your Antigravity subscription; run qgate-agy-login once." }),
+      f("llm.claude_bin", "Claude CLI binary (llm.claude_bin)", "text", { hint: "Optional admin override (QGATE_CLAUDE_BIN). Leave empty to use qgate's managed download." }),
+      f("llm.agy_bin", "Antigravity CLI binary (llm.agy_bin)", "text", { hint: "Optional admin override (QGATE_AGY_BIN). Leave empty to use qgate's managed download." }),
+      f("llm.claude_version", "Claude version policy (llm.claude_version)", "text", { hint: "Admin-only: set QGATE_CLAUDE_VERSION. 'auto' (default) or a semver version (e.g. 2.1.114)." }),
+      f("llm.agy_version", "Antigravity version policy (llm.agy_version)", "text", { hint: "Admin-only: set QGATE_AGY_VERSION. 'auto' (default) or 'frozen' (upstream manifest has no checksums for older versions)." }),
       f("llm.timeout_secs", "CLI timeout (llm.timeout_secs)", "int", { hint: "Seconds one CLI run may take. Admin-only: set QGATE_CLI_TIMEOUT_SECS." }),
       sub("Sub-agents", "Called many times per review, so a lighter model saves cost. Configure each task under Sub-agent tasks."),
       f("agents.enabled", "Run the sub-agents", "bool"),
@@ -778,11 +798,12 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
   function render() {
     const visible = SECTIONS.filter((s) => visibleBlocks(s).length);
-    const navs = [...visible.map((s) => [s.id, s.title]), ...EXTRA_NAV];
+    const navs = [["providers", "AI providers"], ...visible.map((s) => [s.id, s.title]), ...EXTRA_NAV];
     replace($("toc"), navs.map(([id, title]) => el("a", { class: "nav-link", href: "#s-" + id }, title)));
     replace($("sections"), el("div", { style: "display: grid; gap: 16px" }, visible.map(renderSection), renderHistory(state.history)));
     showRestart();
     wirePreview();
+    syncProviderOptions();
   }
 
   function showError(message) { $("error").textContent = message || ""; $("error").hidden = !message; }
@@ -1299,11 +1320,224 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     }
   }
 
+  const CLI_META = {
+    claude: {
+      name: "Claude Code",
+      desc: "Anthropic CLI for Claude models. Uses your Claude subscription token.",
+    },
+    agy: {
+      name: "Antigravity (agy)",
+      desc: "Antigravity CLI for Gemini models. Uses your Antigravity subscription.",
+    },
+  };
+  const cliState = { components: [], selected: new Set(), pollTimer: 0 };
+
+  function fmtMb(bytes) {
+    return (Number(bytes || 0) / (1024 * 1024)).toFixed(1) + " MB";
+  }
+
+  function cliChipClass(st) {
+    if (st === "ready" || st === "external") return "ok";
+    if (st === "downloading" || st === "verifying" || st === "updating") return "info";
+    if (st === "error") return "bad";
+    return "muted";
+  }
+
+  function cliStateLabel(st) {
+    const labels = {
+      off: "Off",
+      downloading: "Downloading",
+      verifying: "Verifying",
+      ready: "Ready",
+      updating: "Updating",
+      error: "Error",
+      external: "External",
+    };
+    return labels[st] || st;
+  }
+
+  function cliPolicyText(c) {
+    if (c.state === "external") return "Managed outside qgate: " + (c.external_path || "");
+    if (!c.policy || c.policy.mode === "auto") return "Automatic · checked daily";
+    if (c.policy.mode === "frozen") return "Frozen on installed version (no auto-update)";
+    if (c.policy.mode === "pinned") return "Pinned to " + (c.policy.version || "");
+    return "Automatic · checked daily";
+  }
+
+  function isTransferring(c) {
+    return c.state === "downloading" || c.state === "verifying" || c.state === "updating";
+  }
+
+  function isUsable(c) {
+    return c.state === "ready" || c.state === "updating" || c.state === "external";
+  }
+
+  function renderCliPill() {
+    const pill = $("cli-pill");
+    const active = cliState.components.filter(isTransferring);
+    if (!active.length) {
+      pill.hidden = true;
+      return;
+    }
+    let dl = 0;
+    let total = 0;
+    let knownTotal = true;
+    for (const c of active) {
+      if (c.progress) {
+        dl += Number(c.progress.downloaded_bytes || 0);
+        if (c.progress.total_bytes) total += Number(c.progress.total_bytes);
+        else knownTotal = false;
+      } else {
+        knownTotal = false;
+      }
+    }
+    const pct = knownTotal && total > 0 ? Math.min(100, Math.round((dl * 100) / total)) : 0;
+    const label = active.every((c) => c.state === "verifying")
+      ? "Verifying " + active.length + " provider" + (active.length > 1 ? "s" : "")
+      : "Downloading " + active.length + " provider" + (active.length > 1 ? "s" : "");
+    const fill = el("div", { class: "cli-bar-fill" });
+    fill.style.width = (knownTotal ? pct : 35) + "%";
+    const meta = knownTotal && total > 0 ? pct + "% · " + fmtMb(dl) + " / " + fmtMb(total) : fmtMb(dl);
+    replace(pill,
+      el("strong", {}, label),
+      el("div", { class: "cli-pill-track" }, fill),
+      el("span", { class: "muted", style: "font-variant-numeric: tabular-nums" }, meta));
+    pill.hidden = false;
+  }
+
+  function renderCliCard(c) {
+    const info = CLI_META[c.id] || { name: c.id, desc: "" };
+    const busy = isTransferring(c);
+    const locked = busy || c.state === "ready" || c.state === "external";
+    const checked = c.state === "ready" || c.state === "external" || busy || cliState.selected.has(c.id);
+    const checkbox = el("input", {
+      type: "checkbox",
+      checked,
+      disabled: locked,
+      onchange: (e) => {
+        if (e.target.checked) cliState.selected.add(c.id);
+        else cliState.selected.delete(c.id);
+        renderCliProviders();
+      },
+    });
+    const nodes = [
+      el("div", { class: "cli-card-head" },
+        el("label", { class: "cli-card-toggle" }, checkbox, el("span", { class: "cli-card-title" }, info.name)),
+        chip(cliStateLabel(c.state), cliChipClass(c.state))),
+      el("p", { class: "muted", style: "margin: 0; font-size: 14px" }, info.desc),
+    ];
+    if (busy) {
+      const dl = c.progress ? Number(c.progress.downloaded_bytes || 0) : 0;
+      const tot = c.progress && c.progress.total_bytes ? Number(c.progress.total_bytes) : 0;
+      const pct = c.state === "verifying" ? 100 : (tot > 0 ? Math.min(100, Math.round((dl * 100) / tot)) : 0);
+      const fill = el("div", { class: "cli-bar-fill" });
+      fill.style.width = (tot > 0 || c.state === "verifying" ? pct : 35) + "%";
+      const left = c.state === "verifying" ? "Verifying checksum and flags…" : (tot > 0 ? fmtMb(dl) + " / " + fmtMb(tot) : fmtMb(dl));
+      const right = tot > 0 || c.state === "verifying" ? pct + "%" : "";
+      nodes.push(el("div", {},
+        el("div", { class: "cli-bar-track" }, fill),
+        el("div", { class: "cli-bar-meta" }, el("span", {}, left), el("span", {}, right))));
+    }
+    const verText = c.installed_version || (c.state === "external" ? "unknown" : "Not installed");
+    const authText = c.auth ? c.auth.detail : "Unknown";
+    nodes.push(el("dl", { class: "cli-meta" },
+      el("dt", {}, "Version"), el("dd", { class: "mono" }, verText),
+      el("dt", {}, "Updates"), el("dd", {}, cliPolicyText(c)),
+      el("dt", {}, "Sign-in"), el("dd", {}, authText)));
+    if (c.last_error) {
+      nodes.push(el("p", { class: "field-error" }, c.last_error));
+    }
+    const actions = [];
+    if (c.state === "downloading" || c.state === "updating") {
+      actions.push(el("button", { type: "button", onclick: () => cliAction("POST", "/api/clis/" + encodeURIComponent(c.id) + "/cancel") }, "Cancel"));
+    }
+    if (c.state === "ready") {
+      actions.push(el("button", { type: "button", onclick: () => cliAction("POST", "/api/clis/" + encodeURIComponent(c.id) + "/check-update") }, "Check for updates"));
+      actions.push(el("button", { type: "button", onclick: () => confirmRemoveCli(c.id, info.name) }, "Turn off and remove"));
+    }
+    if (c.state === "error") {
+      actions.push(el("button", { type: "button", class: "primary", onclick: () => cliAction("POST", "/api/clis/install", { clis: [c.id] }) }, "Retry"));
+    }
+    if (actions.length) nodes.push(el("div", { class: "cli-actions" }, actions));
+    return el("article", { class: "cli-card" }, nodes);
+  }
+
+  function renderCliProviders() {
+    renderCliPill();
+    const toDownload = cliState.components
+      .filter((c) => (c.state === "off" || c.state === "error") && cliState.selected.has(c.id))
+      .map((c) => c.id);
+    const dlBtn = el("button", {
+      type: "button",
+      class: "primary",
+      disabled: toDownload.length === 0,
+      onclick: () => cliAction("POST", "/api/clis/install", { clis: toDownload }),
+    }, toDownload.length > 1 ? "Download " + toDownload.length + " providers" : "Download selected");
+    const section = el("section", { class: "panel", id: "s-providers", "aria-labelledby": "h-providers", style: "margin-bottom: 16px" },
+      el("h2", { id: "h-providers" }, "AI providers"),
+      el("p", { class: "muted", style: "margin: 0 0 16px" }, "Pick one or more. Selected providers download at the same time and keep themselves up to date."),
+      el("div", { class: "cli-grid" }, cliState.components.map(renderCliCard)),
+      el("div", { class: "cli-footer" },
+        dlBtn,
+        el("span", { class: "muted", style: "font-size: 13px" }, "Admins only. Files go to the qgate data volume, never to the runner.")));
+    replace($("cli-providers"), section);
+    syncProviderOptions();
+  }
+
+  function syncProviderOptions() {
+    const sel = document.querySelector('[data-field="llm.provider"] select');
+    if (!sel || !cliState.components.length) return;
+    const byId = Object.fromEntries(cliState.components.map((c) => [c.id, c]));
+    for (const opt of sel.options) {
+      const c = byId[opt.value];
+      if (!c) continue;
+      if (!opt.dataset.baseLabel) opt.dataset.baseLabel = opt.textContent;
+      const ready = isUsable(c);
+      opt.disabled = !ready && sel.value !== opt.value;
+      opt.textContent = ready ? opt.dataset.baseLabel : opt.dataset.baseLabel + " (not ready)";
+    }
+  }
+
+  async function cliAction(method, url, body) {
+    try {
+      showError("");
+      await request(method, url, body);
+      await refreshClis();
+    } catch (err) {
+      showError(err.message);
+    }
+  }
+
+  async function confirmRemoveCli(id, name) {
+    const ok = await askConfirm("Turn off and remove " + name + "?", [
+      "Deletes the downloaded binary from the qgate data volume.",
+      "Refused if a review is currently using it.",
+    ], "Turn off and remove", true);
+    if (!ok) return;
+    cliState.selected.delete(id);
+    await cliAction("DELETE", "/api/clis/" + encodeURIComponent(id));
+  }
+
+  async function refreshClis() {
+    try {
+      const data = await request("GET", "/api/clis");
+      cliState.components = data.components || [];
+      renderCliProviders();
+      clearTimeout(cliState.pollTimer);
+      if (cliState.components.some(isTransferring)) {
+        cliState.pollTimer = setTimeout(refreshClis, 1000);
+      }
+    } catch (err) {
+      replace($("cli-providers"), el("p", { class: "field-error" }, "Could not load AI providers: " + err.message));
+    }
+  }
+
   $("save").addEventListener("click", save);
   $("save-restart").addEventListener("click", saveAndRestart);
   $("reload").addEventListener("click", () => { clearFieldErrors(); load(); });
   replace($("extra"), renderChangesPanel(), renderKeysPanel(), renderTransfer());
   load();
+  refreshClis();
   refreshKeys();
   pollChanges();
 })();

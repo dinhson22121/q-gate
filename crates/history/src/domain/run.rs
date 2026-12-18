@@ -64,11 +64,24 @@ impl RunStatus {
     }
 }
 
+fn default_cli() -> String {
+    "claude".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunProvenance {
     pub model: String,
-    pub claude_cli_version: String,
+    #[serde(default = "default_cli")]
+    pub cli: String,
+    #[serde(alias = "claude_cli_version")]
+    pub cli_version: String,
     pub prompt_hash: String,
+}
+
+impl RunProvenance {
+    pub fn cli_label(&self) -> String {
+        format!("{} {}", self.cli, self.cli_version)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -175,5 +188,14 @@ mod tests {
         }
         let err = "bogus".parse::<RunStatus>().unwrap_err();
         assert_eq!(err.to_string(), "unknown status 'bogus'");
+    }
+
+    #[test]
+    fn old_provenance_row_without_cli_deserializes_as_claude() {
+        let legacy = r#"{"model":"claude-opus-4-6","claude_cli_version":"2.1.0","prompt_hash":"abc"}"#;
+        let parsed: RunProvenance = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.cli, "claude");
+        assert_eq!(parsed.cli_version, "2.1.0");
+        assert_eq!(parsed.cli_label(), "claude 2.1.0");
     }
 }

@@ -112,10 +112,19 @@ async fn review(context: &Arc<AppContext>, config: &Config, job: &ReviewJob) -> 
     tests_only.agents.architecture.enabled = false;
     tests_only.figma.enabled = false;
     let agent_model = context.structured_model(&server.agents.model, effort_name(&server))?;
+    let claude_cli = if context.model_override.is_some() {
+        Some(context.cli_config(&server.agents.model, effort_name(&server)))
+    } else {
+        context
+            .cli_provider
+            .resolve(qgate_clis::CliKind::Claude)
+            .ok()
+            .map(|p| context.cli_config_with_pin(&server.agents.model, effort_name(&server), Some(&p)))
+    };
     let agents = build_agents(
         &tests_only,
         agent_model,
-        &context.cli_config(&server.agents.model, effort_name(&server)),
+        claude_cli.as_ref(),
         &context.paths.data_dir.join(HISTORY_DB_FILE),
         context.store.as_ref(),
         exec,

@@ -263,7 +263,7 @@ async fn a_review_snapshots_the_settings_once_so_later_saves_do_not_change_a_run
     };
 
     let outcome = ReviewPipeline::new(context.clone(), None)
-        .review(&request, &collect_meta(&request).await, &effective, &NoProgress)
+        .review(&request, &collect_meta(&request).await, &effective, None, None, &NoProgress)
         .await
         .unwrap();
 
@@ -324,6 +324,7 @@ fn structured_model_uses_the_override_else_validates_the_cli_settings() {
     assert!(ctx.structured_model("claude-opus-5-5", "high").is_ok(), "the override is returned as is");
 
     ctx.model_override = None;
+    ctx.server.write().unwrap().llm.claude_bin = "/opt/claude".into();
     assert!(ctx.structured_model("claude-opus-5-5", "high").is_ok());
     let rejected = |model: &str, effort: &str| match ctx.structured_model(model, effort) {
         Err(LlmError::Rejected(reason)) => reason,
@@ -331,7 +332,6 @@ fn structured_model_uses_the_override_else_validates_the_cli_settings() {
     };
     assert!(rejected("claude-opus-5-5", "huge").contains("effort"));
     assert!(rejected("--dangerous", "high").contains("model"));
-    ctx.server.write().unwrap().llm.claude_bin = "/opt/claude".into();
     ctx.server.write().unwrap().llm.timeout_secs = 42;
     let config = ctx.cli_config("claude-opus-5-5", "high");
     assert_eq!(config.claude_bin, std::path::PathBuf::from("/opt/claude"));
@@ -419,4 +419,58 @@ async fn structured_model_uses_agy_model_even_when_caller_passes_claude_id() {
     let model = ctx.structured_model("claude-sonnet-5-5", "high").unwrap();
     let out = model.structured_json("sys", "user", &serde_json::json!({"type":"object"})).await.unwrap();
     assert_eq!(out.value["model"], "gemini-4-carbon-medium");
+}
+
+#[tokio::test]
+async fn run_registers_active_before_resolving_cli_and_gates_when_not_ready() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct ObservingProvider {
+        activity: Arc<RunActivity>,
+        observed_active: AtomicUsize,
+        resolve_calls: AtomicUsize,
+    }
+
+    impl qgate_clis::CliPathProvider for ObservingProvider {
+        fn resolve(&self, cli: qgate_clis::CliKind) -> Result<qgate_clis::PinnedCli, qgate_clis::CliError> {
+            self.resolve_calls.fetch_add(1, Ordering::SeqCst);
+            self.observed_active.store(self.activity.running(), Ordering::SeqCst);
+            Err(qgate_clis::CliError::NotReady(cli.to_string()))
+        }
+    }
+
+    let repo = tempfile::tempdir().unwrap();
+    let sha = repo_with_commit(repo.path());
+    let work = tempfile::tempdir().unwrap();
+    let mut ctx = context(work.path());
+    ctx.model_override = None;
+    let observer = Arc::new(ObservingProvider {
+        activity: ctx.activity.clone(),
+        observed_active: AtomicUsize::new(0),
+        resolve_calls: AtomicUsize::new(0),
+    });
+    ctx.cli_provider = observer.clone();
+    let ctx = Arc::new(ctx);
+    let history = ctx.open_history().unwrap();
+    let pipeline = ReviewPipeline::new(ctx, Some(history.clone()));
+    let request = ReviewRequest {
+        repo_root: repo.path().to_path_buf(),
+        target: DiffTarget::Commit(sha),
+        trigger: Trigger::Push,
+        explicit_ticket: None,
+        branch: None,
+        ticket_in_progress: false,
+    };
+
+    let err = pipeline.run(&request, &NoProgress).await.err().expect("must fail when provider is not ready");
+    assert!(format!("{err:#}").contains("no AI provider ready: enable one in Settings"), "{err:#}");
+    assert_eq!(observer.resolve_calls.load(Ordering::SeqCst), 1, "resolved once for the run");
+    assert!(
+        observer.observed_active.load(Ordering::SeqCst) >= 1,
+        "run must be registered as active in RunActivity BEFORE calling resolve()"
+    );
+
+    let runs = history.list(&qgate_history::application::RunFilter { limit: 10, ..Default::default() }).unwrap();
+    assert_eq!((runs.len(), runs[0].status), (1, RunStatus::Error));
+    assert!(runs[0].error.as_deref().unwrap_or("").contains("no AI provider ready: enable one in Settings"));
 }

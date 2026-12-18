@@ -337,8 +337,8 @@ button.small { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 10
         run.ticket_key ? el("span", {}, "ticket ", ticketLink(run.ticket_key)) : null,
         el("span", {}, fmtTime(run.created_at)),
         el("span", { class: "chip info", title: triggerOf(run.trigger).hint }, triggerOf(run.trigger).label),
-        run.provenance ? el("span", { class: "mono", title: "model, Claude CLI and prompt version of this run" },
-          [run.provenance.model, "cli " + run.provenance.claude_cli_version, "prompt " + String(run.provenance.prompt_hash).slice(0, 12)].filter(Boolean).join(" · ")) : null),
+        run.provenance ? el("span", { class: "mono", title: "model, CLI and prompt version of this run" },
+          [run.provenance.model, (run.provenance.cli || "cli") + " " + (run.provenance.cli_version || run.provenance.claude_cli_version || ""), "prompt " + String(run.provenance.prompt_hash).slice(0, 12)].filter(Boolean).join(" · ")) : null),
     ];
     if (run.error) nodes.push(el("div", { class: "card bad", role: "status" }, el("strong", {}, "Error: "), run.error));
     state.run = run;

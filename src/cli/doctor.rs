@@ -63,15 +63,21 @@ pub async fn doctor(context: &AppContext) -> ExitCode {
 }
 
 async fn provenance_lines(context: &AppContext) -> Vec<Line> {
-    let bin = context.cli_config("", "").claude_bin;
     let model = context.server().llm.model;
-    provenance_lines_for(&current_provenance(&model, &bin).await)
+    let provenance = match context.resolve_active_cli() {
+        Ok(pinned) => crate::cli::fingerprint::provenance_for(&model, pinned.cli.as_str(), &pinned.version),
+        Err(_) => {
+            let bin = context.cli_config("", "").claude_bin;
+            current_provenance(&model, "claude", &bin).await
+        }
+    };
+    provenance_lines_for(&provenance)
 }
 
 fn provenance_lines_for(provenance: &RunProvenance) -> Vec<Line> {
     vec![
         Line { level: Level::Ok, text: format!("model {}", provenance.model) },
-        Line { level: Level::Ok, text: format!("claude CLI version {}", provenance.claude_cli_version) },
+        Line { level: Level::Ok, text: format!("CLI version {}", provenance.cli_label()) },
         Line { level: Level::Ok, text: format!("prompt hash {}", provenance.prompt_hash) },
     ]
 }
@@ -128,11 +134,12 @@ mod tests {
     fn provenance_lines_show_model_cli_version_and_prompt_hash() {
         let provenance = RunProvenance {
             model: "claude-opus-5-5".into(),
-            claude_cli_version: "2.1.0".into(),
+            cli: "claude".into(),
+            cli_version: "2.1.0".into(),
             prompt_hash: "ff".into(),
         };
         let texts: Vec<String> = provenance_lines_for(&provenance).into_iter().map(|l| l.text).collect();
-        assert_eq!(texts, ["model claude-opus-5-5", "claude CLI version 2.1.0", "prompt hash ff"]);
+        assert_eq!(texts, ["model claude-opus-5-5", "CLI version claude 2.1.0", "prompt hash ff"]);
     }
 
     #[tokio::test]

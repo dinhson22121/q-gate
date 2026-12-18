@@ -35,11 +35,11 @@ pub fn render_run(run: &EvalRun, comparison: Option<&Comparison>) -> String {
     let p = &run.provenance;
     let _ = writeln!(
         out,
-        "Eval run #{} · {} · model {} · claude {} · prompt {} · {} run(s)/case · tests {}",
+        "Eval run #{} · {} · model {} · {} · prompt {} · {} run(s)/case · tests {}",
         run.id,
         run.created_at.format("%Y-%m-%d %H:%M UTC"),
         p.model,
-        p.claude_cli_version,
+        p.cli_label(),
         p.prompt_hash.get(..12).unwrap_or(&p.prompt_hash),
         run.runs_per_case,
         if run.with_tests { "on" } else { "off" },
@@ -288,8 +288,12 @@ mod tests {
     use qgate_history::application::RunProvenance;
 
     fn run(id: i64, runs: Vec<qgate_eval::domain::scoring::CaseScore>, runs_per_case: u32) -> EvalRun {
-        let provenance =
-            RunProvenance { model: "claude-x".into(), claude_cli_version: "2.0".into(), prompt_hash: "ab".repeat(32) };
+        let provenance = RunProvenance {
+            model: "claude-x".into(),
+            cli: "claude".into(),
+            cli_version: "2.0".into(),
+            prompt_hash: "ab".repeat(32),
+        };
         EvalRun { id, ..EvalRun::new(chrono::Utc::now(), provenance, runs_per_case, false, runs) }
     }
 

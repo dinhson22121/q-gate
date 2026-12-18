@@ -199,11 +199,12 @@ impl EvalStore for SqliteEvalStore {
     fn latest_full_for(&self, provenance: &RunProvenance) -> Result<Option<EvalRun>, EvalError> {
         let runs = self.runs_where(
             "WHERE json_extract(provenance, '$.model') = ?1
-               AND json_extract(provenance, '$.claude_cli_version') = ?2
-               AND json_extract(provenance, '$.prompt_hash') = ?3
+               AND COALESCE(json_extract(provenance, '$.cli'), 'claude') = ?2
+               AND COALESCE(json_extract(provenance, '$.cli_version'), json_extract(provenance, '$.claude_cli_version')) = ?3
+               AND json_extract(provenance, '$.prompt_hash') = ?4
                AND partial = 0
              ORDER BY id DESC LIMIT 1",
-            params![provenance.model, provenance.claude_cli_version, provenance.prompt_hash],
+            params![provenance.model, provenance.cli, provenance.cli_version, provenance.prompt_hash],
         )?;
         Ok(runs.into_iter().next())
     }
@@ -302,7 +303,7 @@ mod tests {
     #[test]
     fn lookups_by_model_skip_partial_runs_and_the_prompt_lookup_ignores_the_cli_version() {
         let (_dir, store) = store();
-        let newer_cli = RunProvenance { claude_cli_version: "2.0".into(), ..provenance() };
+        let newer_cli = RunProvenance { cli_version: "2.0".into(), ..provenance() };
         let full = store.save(&sample_run(&[true])).unwrap();
         store.save(&sample_run(&[true]).with_partial(true)).unwrap();
 

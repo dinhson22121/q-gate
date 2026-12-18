@@ -122,14 +122,16 @@ async fn runs_expose_provenance_or_null_for_old_runs() {
     assert!(old["provenance"].is_null());
     let provenance = crate::domain::RunProvenance {
         model: "claude-opus-5-5".into(),
-        claude_cli_version: "2.1.0".into(),
+        cli: "claude".into(),
+        cli_version: "2.1.0".into(),
         prompt_hash: "ab".repeat(32),
     };
     let run = ReviewRun { provenance: Some(provenance), ..live_run("api", chrono::Utc::now()) };
     let id = RecordRun::new(server.repository.clone()).execute(&run).unwrap();
     let (_, detail) = server.json(&format!("/api/runs/{id}")).await;
     assert_eq!(detail["provenance"]["model"], "claude-opus-5-5");
-    assert_eq!(detail["provenance"]["claude_cli_version"], "2.1.0");
+    assert_eq!(detail["provenance"]["cli"], "claude");
+    assert_eq!(detail["provenance"]["cli_version"], "2.1.0");
     let (_, list) = server.json("/api/runs").await;
     let items = list["items"].as_array().unwrap();
     let listed = items.iter().find(|i| i["id"] == id).unwrap();

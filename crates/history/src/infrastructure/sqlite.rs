@@ -271,7 +271,8 @@ mod tests {
         let (_dir, repo) = open_temp();
         let provenance = RunProvenance {
             model: "claude-opus-5-5".into(),
-            claude_cli_version: "2.1.0".into(),
+            cli: "claude".into(),
+            cli_version: "2.1.0".into(),
             prompt_hash: "ab".repeat(32),
         };
         let with =
