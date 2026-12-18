@@ -433,6 +433,21 @@ button.small { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 10
         d ? d.frame + ": design says “" + d.design_value + "”" : key,
         d ? el("span", { class: "mono muted" }, " " + d.file + ":" + d.line) : null);
     }
+    if (!gate.passed) {
+      const recorded = gate.reasons || [];
+      const hasBlocking = reasons.some((r) => r.kind !== "advisory");
+      if (!hasBlocking && recorded.length) {
+        for (const text of recorded) add("hard", "gate", text);
+      } else if (recorded.length) {
+        for (const text of recorded) {
+          if (text.startsWith("edge-case tests:") || text.startsWith("must-pass tests inconclusive")) {
+            add("hard", "tests", text);
+          }
+        }
+      } else if (!hasBlocking) {
+        add("hard", "gate", "reason not recorded (run from an older version)");
+      }
+    }
     return reasons;
   }
 

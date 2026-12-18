@@ -215,8 +215,10 @@ fn verdict(input: &HandoffInput<'_>) -> Verdict {
     if gate.incomplete && rules.incomplete {
         reasons.push("review incomplete: some files could not be reviewed".into());
     }
-    if !gate.passed && reasons.is_empty() {
-        reasons.push("the gate failed (see the dashboard for details)".into());
+    if !gate.passed && !gate.reasons.is_empty() {
+        reasons = gate.reasons.clone();
+    } else if !gate.passed && reasons.is_empty() {
+        reasons.push("reason not recorded (run from an older version)".into());
     }
     if gate.passed {
         reasons.clear();

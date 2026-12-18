@@ -104,6 +104,8 @@ impl Default for GatePolicy {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct GateDecision {
     pub passed: bool,
+    #[serde(default)]
+    pub reasons: Vec<String>,
     pub blocking: Vec<usize>,
     pub unmet_criteria: Vec<String>,
     pub failed_checks: Vec<String>,
@@ -119,6 +121,37 @@ pub struct GateDecision {
     pub design_mismatches: Vec<String>,
     #[serde(default)]
     pub unverified_criteria: Vec<String>,
+}
+
+impl GateDecision {
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_outcome(
+        reasons: Vec<String>,
+        blocking: Vec<usize>,
+        unmet_criteria: Vec<String>,
+        failed_checks: Vec<String>,
+        incomplete: bool,
+        failed_tests: Vec<String>,
+        advisory_tests: Vec<String>,
+        rule_violations: Vec<String>,
+        design_mismatches: Vec<String>,
+        unverified_criteria: Vec<String>,
+    ) -> Self {
+        let passed = reasons.is_empty();
+        Self {
+            passed,
+            reasons,
+            blocking,
+            unmet_criteria,
+            failed_checks,
+            incomplete,
+            failed_tests,
+            advisory_tests,
+            rule_violations,
+            design_mismatches,
+            unverified_criteria,
+        }
+    }
 }
 
 pub struct GateInput<'a> {
@@ -143,18 +176,48 @@ impl GatePolicy {
         let (unmet_criteria, unverified_criteria) = self.criteria_outcome(input.requirements);
         let failed_checks: Vec<String> =
             input.checks.iter().filter(|c| c.is_blocking()).map(|c| c.name.clone()).collect();
-        let criteria_ok = !self.fail_on_unmet_criteria || unmet_criteria.is_empty();
         let incomplete = input.incomplete || input.agents.is_some_and(|a| self.has_unchecked_rules(a));
-        let completeness_ok = self.is_advisory() || !self.fail_on_incomplete || !incomplete;
         let (rule_violations, design_mismatches) =
             input.agents.map_or_else(Default::default, |a| self.agent_violations(a));
-        let (tests_block, failed_tests, advisory_tests) =
-            input.agents.map_or((false, Vec::new(), Vec::new()), |a| self.test_gate(a, input.requirements));
-        let agents_ok = !tests_block
-            && (!self.fail_on_rule_violation || rule_violations.is_empty())
-            && design_mismatches.is_empty();
-        GateDecision {
-            passed: blocking.is_empty() && criteria_ok && failed_checks.is_empty() && completeness_ok && agents_ok,
+        let (test_reasons, failed_tests, advisory_tests) =
+            input.agents.map_or((Vec::new(), Vec::new(), Vec::new()), |a| self.test_gate(a, input.requirements));
+
+        let mut reasons = Vec::new();
+        if !blocking.is_empty() {
+            let titles: Vec<String> = blocking
+                .iter()
+                .filter_map(|&i| input.findings.get(i))
+                .map(|f| format!("{} ({}:{})", f.title.trim(), f.file, f.line))
+                .collect();
+            reasons.push(format!("blocking findings ({}): {}", blocking.len(), titles.join(", ")));
+        }
+        if self.fail_on_unmet_criteria && !unmet_criteria.is_empty() {
+            reasons.push(format!(
+                "acceptance criteria not met ({}): {}",
+                unmet_criteria.len(),
+                unmet_criteria.join(", ")
+            ));
+        }
+        if !failed_checks.is_empty() {
+            reasons.push(format!("required checks failed ({}): {}", failed_checks.len(), failed_checks.join(", ")));
+        }
+        if !self.is_advisory() && self.fail_on_incomplete && incomplete {
+            reasons.push("review incomplete: some files could not be reviewed".to_string());
+        }
+        reasons.extend(test_reasons);
+        if self.fail_on_rule_violation && !rule_violations.is_empty() {
+            reasons.push(format!(
+                "approved architecture rules violated ({}): {}",
+                rule_violations.len(),
+                rule_violations.join(", ")
+            ));
+        }
+        if !design_mismatches.is_empty() {
+            reasons.push(format!("design mismatches ({}): {}", design_mismatches.len(), design_mismatches.join(", ")));
+        }
+
+        GateDecision::from_outcome(
+            reasons,
             blocking,
             unmet_criteria,
             failed_checks,
@@ -164,7 +227,7 @@ impl GatePolicy {
             rule_violations,
             design_mismatches,
             unverified_criteria,
-        }
+        )
     }
 
     fn has_unchecked_rules(&self, agents: &AgentReport) -> bool {
@@ -191,7 +254,7 @@ impl GatePolicy {
         &self,
         agents: &AgentReport,
         requirements: Option<&RequirementsReport>,
-    ) -> (bool, Vec<String>, Vec<String>) {
+    ) -> (Vec<String>, Vec<String>, Vec<String>) {
         let failed: Vec<String> = agents
             .tests
             .iter()
@@ -199,7 +262,11 @@ impl GatePolicy {
             .map(|t| t.scenario_id.clone())
             .collect();
         let Some(brief) = &agents.brief else {
-            return (self.fail_on_test_failure && !failed.is_empty(), failed, Vec::new());
+            let mut reasons = Vec::new();
+            if self.fail_on_test_failure && !failed.is_empty() {
+                reasons.push(format!("generated tests failed ({}): {}", failed.len(), failed.join(", ")));
+            }
+            return (reasons, failed, Vec::new());
         };
         let inferred = |id: &String| requirements.is_some_and(|r| r.is_inferred(id));
         let scenario = |id: &str| brief.scenarios.iter().find(|s| s.id == id);
@@ -207,11 +274,13 @@ impl GatePolicy {
         let advisory_only = |id: &str| {
             scenario(id).is_some_and(|s| !s.criterion_ids.is_empty() && s.criterion_ids.iter().all(inferred))
         };
-        let mut must_failed = false;
+        let mut must_failed = Vec::new();
         let mut unverified = Vec::new();
         let mut inferred_unpassed = Vec::new();
         let mut edge_total = 0u32;
         let mut edge_pass = 0u32;
+        let mut edge_failed = Vec::new();
+        let mut edge_inconclusive = Vec::new();
         let mut edge_unpassed = Vec::new();
         let mut edge_unpassed_advisory = Vec::new();
         for test in &agents.tests {
@@ -222,31 +291,63 @@ impl GatePolicy {
             } else if must_pass(&test.scenario_id) {
                 match test.verdict {
                     TestVerdict::Passed => {}
-                    TestVerdict::FailedAssertion => must_failed = true,
+                    TestVerdict::FailedAssertion => must_failed.push(test.scenario_id.clone()),
                     _ => unverified.push(test.scenario_id.clone()),
                 }
             } else if self.is_advisory() && test.verdict == TestVerdict::Inconclusive {
                 edge_unpassed_advisory.push(test.scenario_id.clone());
             } else {
                 edge_total += 1;
-                if test.verdict == TestVerdict::Passed {
-                    edge_pass += 1;
-                } else {
-                    edge_unpassed.push(test.scenario_id.clone());
+                match test.verdict {
+                    TestVerdict::Passed => edge_pass += 1,
+                    TestVerdict::FailedAssertion => {
+                        edge_failed.push(test.scenario_id.clone());
+                        edge_unpassed.push(test.scenario_id.clone());
+                    }
+                    _ => {
+                        edge_inconclusive.push(test.scenario_id.clone());
+                        edge_unpassed.push(test.scenario_id.clone());
+                    }
                 }
             }
         }
         let edge_ok = edge_total == 0 || edge_pass * 100 >= edge_total * self.min_edge_pass_pct;
         let must_unverified_blocks = !self.is_advisory() && self.fail_on_test_failure && !unverified.is_empty();
         let edge_blocks = !edge_ok || (self.fail_on_test_failure && !edge_unpassed.is_empty());
-        let block = (self.require_must_pass_tests && must_failed) || edge_blocks || must_unverified_blocks;
+
+        let mut reasons = Vec::new();
+        if self.require_must_pass_tests && !must_failed.is_empty() {
+            reasons.push(format!("must-pass tests failed ({}): {}", must_failed.len(), must_failed.join(", ")));
+        }
+        if must_unverified_blocks {
+            reasons.push(format!("must-pass tests inconclusive ({}): {}", unverified.len(), unverified.join(", ")));
+        }
+        if edge_blocks {
+            let mut parts = Vec::new();
+            if !edge_failed.is_empty() {
+                parts.push(format!("failed: {}", edge_failed.join(", ")));
+            }
+            if !edge_inconclusive.is_empty() {
+                parts.push(format!("inconclusive: {}", edge_inconclusive.join(", ")));
+            }
+            let detail = parts.join("; ");
+            if !edge_ok {
+                reasons.push(format!(
+                    "edge-case tests: {edge_pass}/{edge_total} passed, below {}% ({detail})",
+                    self.min_edge_pass_pct
+                ));
+            } else {
+                reasons.push(format!("edge-case tests: {edge_pass}/{edge_total} passed ({detail})"));
+            }
+        }
+
         let mut advisory = unverified;
         advisory.extend(inferred_unpassed);
         if !edge_blocks {
             advisory.extend(edge_unpassed);
         }
         advisory.extend(edge_unpassed_advisory);
-        (block, failed, advisory)
+        (reasons, failed, advisory)
     }
 
     fn agent_violations(&self, agents: &AgentReport) -> (Vec<String>, Vec<String>) {
@@ -783,5 +884,91 @@ mod tests {
         assert_eq!(UnverifiablePolicy::parse(" Advisory "), Some(UnverifiablePolicy::Advisory));
         assert_eq!(UnverifiablePolicy::parse("lax"), None);
         assert_eq!(UnverifiablePolicy::default(), UnverifiablePolicy::Strict);
+    }
+
+    #[test]
+    fn run_119_all_acs_met_with_inconclusive_edge_tests_records_reason_naming_scenarios() {
+        use crate::domain::agent_results::*;
+        use crate::domain::requirements::{AcceptanceCriterion, CriterionAssessment, CriterionStatus, Requirements};
+
+        let requirements = RequirementsReport {
+            requirements: Requirements {
+                key: "QES-119".into(),
+                title: "run 119".into(),
+                url: None,
+                criteria: vec![AcceptanceCriterion { id: "AC-1".into(), text: "works".into(), inferred: false }],
+            },
+            assessments: vec![CriterionAssessment {
+                criterion_id: "AC-1".into(),
+                status: CriterionStatus::Met,
+                explanation: "verified".into(),
+                evidence: Vec::new(),
+                reason: None,
+                retried: false,
+                human: None,
+            }],
+        };
+        let scenario = |id: &str| TestScenario {
+            id: id.into(),
+            criterion_ids: Vec::new(),
+            title: id.into(),
+            given: String::new(),
+            when: String::new(),
+            then: String::new(),
+        };
+        let result = |id: &str, verdict| TestResult {
+            scenario_id: id.into(),
+            language: "go".into(),
+            verdict,
+            evidence: None,
+            note: String::new(),
+            reason: None,
+        };
+        let agents = AgentReport {
+            brief: Some(TicketBrief {
+                scenarios: vec![scenario("S1"), scenario("S2"), scenario("S3"), scenario("S4")],
+                ..TicketBrief::default()
+            }),
+            tests: vec![
+                result("S1", TestVerdict::Passed),
+                result("S2", TestVerdict::Passed),
+                result("S3", TestVerdict::Inconclusive),
+                result("S4", TestVerdict::Inconclusive),
+            ],
+            ..AgentReport::default()
+        };
+        let decision = GatePolicy::default().decide(GateInput {
+            findings: &[],
+            requirements: Some(&requirements),
+            checks: &[],
+            incomplete: false,
+            agents: Some(&agents),
+        });
+        assert!(!decision.passed);
+        assert!(decision.failed_tests.is_empty());
+        assert_eq!(decision.reasons, vec!["edge-case tests: 2/4 passed, below 80% (inconclusive: S3, S4)".to_string()]);
+    }
+
+    #[test]
+    fn gate_decision_invariant_passed_matches_empty_reasons() {
+        let passed = GatePolicy::default().decide(GateInput {
+            findings: &[],
+            requirements: None,
+            checks: &[],
+            incomplete: false,
+            agents: None,
+        });
+        assert!(passed.passed);
+        assert!(passed.reasons.is_empty());
+
+        let failed = GatePolicy::default().decide(GateInput {
+            findings: &[],
+            requirements: None,
+            checks: &[],
+            incomplete: true,
+            agents: None,
+        });
+        assert!(!failed.passed);
+        assert!(!failed.reasons.is_empty());
     }
 }
