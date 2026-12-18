@@ -163,34 +163,98 @@ async fn page_is_self_contained_and_carries_the_token() {
 }
 
 #[tokio::test]
-async fn browse_lists_folders_and_flags_git_roots() {
+async fn discover_empty_and_short_queries_return_no_roots() {
     let server = TestServer::start().await;
-    let (status, body) = server.get_json("/api/repos/browse").await;
+    let (status, body) = server.get_json("/api/repos/discover").await;
     assert_eq!(status, StatusCode::OK);
-    let entries: Vec<_> = body["entries"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|e| (e["name"].as_str().unwrap(), e["is_git_root"].as_bool().unwrap()))
-        .collect();
-    assert_eq!(entries, vec![("one", true), ("plain", false), ("two", true)]);
     assert_eq!(body["base"], json!(server.base));
-    assert!(body["parent"].is_null());
+    assert_eq!(body["repos"], json!([]));
+    assert_eq!(body["query_too_short"], json!(false));
+
+    let (status, body) = server.get_json("/api/repos/discover?q=o").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["repos"], json!([]));
+    assert_eq!(body["query_too_short"], json!(true));
+
+    let long_q = "a".repeat(101);
+    let (status, _) = server.get_json(&format!("/api/repos/discover?q={long_q}")).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, _) = server.get_json("/api/repos/browse").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
-async fn browse_refuses_to_leave_the_base() {
+async fn discover_searches_paginates_flags_imported_and_refreshes() {
     let server = TestServer::start().await;
-    for path in ["..", "%2e%2e%2f", "%2Fetc"] {
-        let (status, _) = server.get_json(&format!("/api/repos/browse?path={path}")).await;
-        assert!(matches!(status, StatusCode::FORBIDDEN | StatusCode::NOT_FOUND), "{path}: {status}");
+    for idx in 1..=12 {
+        let dir = server.base.join(format!("team/app-{idx:02}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        init_repo(&dir);
     }
-    let (status, _) = server.get_json("/api/repos/browse?path=..").await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = server.get_json("/api/repos/browse?path=%2Fetc").await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    let (status, _) = server.get_json("/api/repos/browse?path=nope").await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    for skipped in ["node_modules/app-ignored", ".hidden/app-secret"] {
+        let dir = server.base.join(skipped);
+        std::fs::create_dir_all(&dir).unwrap();
+        init_repo(&dir);
+    }
+
+    let (status, page1) = server.get_json("/api/repos/discover?q=app&page=1&refresh=1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page1["total"], 12);
+    assert_eq!(page1["page"], 1);
+    assert_eq!(page1["page_size"], 10);
+    assert_eq!(page1["total_pages"], 2);
+    assert_eq!(page1["repos"].as_array().unwrap().len(), 10);
+
+    let (status, page2) = server.get_json("/api/repos/discover?q=app&page=2").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(page2["page"], 2);
+    assert_eq!(page2["repos"].as_array().unwrap().len(), 2);
+
+    let (status, narrow) = server.get_json("/api/repos/discover?q=TEAM/APP-01").await;
+    assert_eq!(status, StatusCode::OK);
+    let found = narrow["repos"].as_array().unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["rel_path"], "team/app-01");
+    assert_eq!(found[0]["imported"], false);
+
+    server.import("team/app-01").await;
+    let (status, narrow_after) = server.get_json("/api/repos/discover?q=team/app-01").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(narrow_after["repos"][0]["imported"], true);
+
+    let added = server.base.join("team/app-13");
+    std::fs::create_dir_all(&added).unwrap();
+    init_repo(&added);
+    let (_, cached) = server.get_json("/api/repos/discover?q=app-13").await;
+    assert_eq!(cached["total"], 0);
+    let (_, refreshed) = server.get_json("/api/repos/discover?q=app-13&refresh=1").await;
+    assert_eq!(refreshed["total"], 1);
+}
+
+#[tokio::test]
+async fn import_many_is_atomic_and_validates_all_paths() {
+    let server = TestServer::start().await;
+    let one = server.base.join("one");
+    let two = server.base.join("two");
+    let plain = server.base.join("plain");
+
+    let (status, _) =
+        TestServer::send(server.mutate(reqwest::Method::POST, "/api/repos/import", json!({ "paths": [one, plain] })))
+            .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(server.registry.list().await.unwrap().is_empty(), "invalid batch must not import partial repos");
+
+    let (status, _) =
+        TestServer::send(server.mutate(reqwest::Method::POST, "/api/repos/import", json!({ "paths": [] }))).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, body) =
+        TestServer::send(server.mutate(reqwest::Method::POST, "/api/repos/import", json!({ "paths": [one, two] })))
+            .await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["repos"].as_array().unwrap().len(), 2);
+    assert_eq!(server.registry.list().await.unwrap().len(), 2);
 }
 
 #[tokio::test]

@@ -10,15 +10,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::ReposApiState;
-use crate::application::manage_repos::{MAX_IMPORTED_REPOS, ManageError, RepoBrowser};
+use crate::application::manage_repos::{DEFAULT_DISCOVER_PAGE_SIZE, MAX_IMPORTED_REPOS, ManageError, RepoBrowser};
 use crate::application::pick_ticket::PickError;
 use crate::application::ports::{RepoRegistry, WatchError, WatchedRepo};
-use crate::domain::browse::Listing;
+use crate::domain::browse::DiscoverPage;
 use crate::domain::main_tickets::LandedTicket;
 use qgate_web::ui::{self, Nav};
 
 const REPOS_HTML: &str = include_str!("assets/repos.html");
-const PATH_HINT: &str = "body must be {\"path\": \"<folder>\"}";
+const PATH_HINT: &str = "body must be {\"path\": \"<folder>\"} or {\"paths\": [\"<folder>\"]}";
 const SCAN_HINT: &str = "body must be {\"path\": \"<folder>\", \"ticket\": \"<KEY>\"}";
 const MAX_TICKET_LEN: usize = 64;
 const MAX_QUERY_CHARS: usize = 100;
@@ -78,20 +78,28 @@ fn text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-fn listing_json(listing: &Listing) -> Value {
-    let base = text(&listing.base);
-    let host_base = std::env::var("REPOS_PATH").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| base.clone());
+fn host_base_for(base: &Path) -> String {
+    std::env::var("REPOS_PATH").ok().filter(|v| !v.is_empty()).unwrap_or_else(|| text(base))
+}
+
+fn discover_json(page: &DiscoverPage) -> Value {
+    let base = text(&page.base);
+    let host_base = host_base_for(&page.base);
     json!({
         "base": base,
         "host_base": host_base,
-        "path": text(&listing.path),
-        "parent": listing.parent.as_deref().map(text),
-        "is_git_root": listing.is_git_root,
-        "truncated": listing.truncated,
-        "crumbs": listing.crumbs.iter().map(|c| json!({ "name": c.name, "path": text(&c.path) })).collect::<Vec<_>>(),
-        "entries": listing.entries.iter()
-            .map(|e| json!({ "name": e.name, "path": text(&e.path), "is_git_root": e.is_git_root }))
-            .collect::<Vec<_>>(),
+        "total": page.total,
+        "page": page.page,
+        "page_size": page.page_size,
+        "total_pages": page.total_pages,
+        "truncated": page.truncated,
+        "query_too_short": page.query_too_short,
+        "repos": page.repos.iter().map(|r| json!({
+            "name": r.name,
+            "path": text(&r.path),
+            "rel_path": r.rel_path,
+            "imported": r.imported,
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -100,22 +108,40 @@ fn repo_json(repo: &WatchedRepo) -> Value {
 }
 
 #[derive(Deserialize)]
-pub(super) struct BrowseQuery {
-    path: Option<String>,
+pub(super) struct DiscoverQuery {
+    q: Option<String>,
+    page: Option<usize>,
+    refresh: Option<String>,
 }
 
-pub(super) async fn browse<R: RepoRegistry, B: RepoBrowser>(
+pub(super) async fn discover<R: RepoRegistry, B: RepoBrowser>(
     State(state): State<ReposApiState<R, B>>,
-    Query(query): Query<BrowseQuery>,
+    Query(query): Query<DiscoverQuery>,
 ) -> ApiResult {
-    let listing = state.service.browse(query.path.as_deref().unwrap_or("")).await.map_err(manage_error)?;
-    Ok(Json(listing_json(&listing)).into_response())
+    let q = query.q.unwrap_or_default();
+    if q.chars().count() > MAX_QUERY_CHARS {
+        return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "q must be at most 100 characters"));
+    }
+    let page = query.page.unwrap_or(1);
+    let refresh = matches!(query.refresh.as_deref().map(str::trim), Some("1" | "true" | "yes"));
+    let result = state.service.discover(&q, page, DEFAULT_DISCOVER_PAGE_SIZE, refresh).await.map_err(manage_error)?;
+    Ok(Json(discover_json(&result)).into_response())
 }
 
 pub(super) async fn list<R: RepoRegistry, B: RepoBrowser>(State(state): State<ReposApiState<R, B>>) -> ApiResult {
     let repos = state.service.list().await.map_err(manage_error)?;
     let repos: Vec<Value> = repos.iter().map(repo_json).collect();
-    Ok(Json(json!({ "repos": repos, "max_repos": MAX_IMPORTED_REPOS })).into_response())
+    let base = state.service.base_dir();
+    let host_base = host_base_for(&base);
+    Ok(Json(json!({ "repos": repos, "max_repos": MAX_IMPORTED_REPOS, "base": text(&base), "host_base": host_base }))
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ImportBody {
+    Single { path: String },
+    Many { paths: Vec<String> },
 }
 
 #[derive(Deserialize)]
@@ -134,9 +160,18 @@ pub(super) async fn import<R: RepoRegistry, B: RepoBrowser>(
     State(state): State<ReposApiState<R, B>>,
     body: Bytes,
 ) -> ApiResult {
-    let path = parse_path(&body)?;
-    let repo = state.service.import(&path).await.map_err(manage_error)?;
-    Ok((StatusCode::CREATED, Json(json!({ "repo": repo_json(&repo) }))).into_response())
+    match serde_json::from_slice::<ImportBody>(&body) {
+        Ok(ImportBody::Single { path }) => {
+            let repo = state.service.import(&path).await.map_err(manage_error)?;
+            Ok((StatusCode::CREATED, Json(json!({ "repo": repo_json(&repo) }))).into_response())
+        }
+        Ok(ImportBody::Many { paths }) if !paths.is_empty() => {
+            let repos = state.service.import_many(&paths).await.map_err(manage_error)?;
+            let repos: Vec<Value> = repos.iter().map(repo_json).collect();
+            Ok((StatusCode::CREATED, Json(json!({ "repos": repos }))).into_response())
+        }
+        _ => Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, PATH_HINT)),
+    }
 }
 
 #[derive(Deserialize)]

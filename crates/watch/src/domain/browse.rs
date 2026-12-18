@@ -1,25 +1,28 @@
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DirEntry {
+pub struct DiscoveredRepo {
     pub name: String,
     pub path: PathBuf,
-    pub is_git_root: bool,
+    pub rel_path: String,
+    pub imported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Crumb {
-    pub name: String,
-    pub path: PathBuf,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Listing {
+pub struct DiscoverIndex {
     pub base: PathBuf,
-    pub path: PathBuf,
-    pub parent: Option<PathBuf>,
-    pub crumbs: Vec<Crumb>,
-    pub is_git_root: bool,
-    pub entries: Vec<DirEntry>,
+    pub repos: Vec<DiscoveredRepo>,
     pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoverPage {
+    pub base: PathBuf,
+    pub repos: Vec<DiscoveredRepo>,
+    pub total: usize,
+    pub page: usize,
+    pub page_size: usize,
+    pub total_pages: usize,
+    pub truncated: bool,
+    pub query_too_short: bool,
 }
