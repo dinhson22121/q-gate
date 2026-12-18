@@ -41,6 +41,34 @@ pub struct LandedTicket {
     pub parents: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InterveningCommit {
+    pub parent: String,
+    pub sha: String,
+    pub subject: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TicketLandings {
+    pub landings: Vec<LandedTicket>,
+    pub intervening: Vec<InterveningCommit>,
+}
+
+pub fn pr_number(subject: &str) -> Option<u32> {
+    if let Some(rest) = subject.strip_prefix("Merge pull request #") {
+        let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+        return digits.parse().ok();
+    }
+    let trimmed = subject.trim_end();
+    if let Some(inner) = trimmed.strip_suffix(')').and_then(|s| s.rsplit_once("(#")).map(|(_, n)| n)
+        && !inner.is_empty()
+        && inner.bytes().all(|b| b.is_ascii_digit())
+    {
+        return inner.parse().ok();
+    }
+    None
+}
+
 pub fn merged_branch(subject: &str) -> Option<String> {
     if let Some(rest) = subject.strip_prefix("Merge remote-tracking branch '") {
         return quoted(rest).and_then(|name| name.split_once('/')).and_then(|(_, branch)| non_empty(branch));
@@ -93,6 +121,52 @@ pub fn find_ticket(
     collect(commits, &key_of, base_branch, commits.len(), usize::MAX, |ticket| ticket.key.eq_ignore_ascii_case(key))
         .into_iter()
         .next()
+}
+
+pub fn find_all_ticket_landings(
+    commits: &[MainCommit],
+    key_of: impl Fn(Option<&str>, &str) -> Option<String>,
+    base_branch: &str,
+    key: &str,
+) -> Option<TicketLandings> {
+    let mut matched_indices = Vec::new();
+    let mut matched_tickets = Vec::new();
+    for (idx, commit) in commits.iter().enumerate() {
+        if commit.parents.is_empty() {
+            continue;
+        }
+        let branch = merged_branch(&commit.subject);
+        if is_excluded(&commit.subject, branch.as_deref(), base_branch) {
+            continue;
+        }
+        let Some(found_key) = key_of(branch.as_deref(), &commit.message) else { continue };
+        if found_key.eq_ignore_ascii_case(key) {
+            matched_indices.push(idx);
+            matched_tickets.push(landed(commit, found_key, branch));
+        }
+    }
+    if matched_indices.is_empty() {
+        return None;
+    }
+    let newest_idx = matched_indices[0];
+    let oldest_idx = *matched_indices.last().unwrap();
+    let matched_set: HashSet<usize> = matched_indices.iter().copied().collect();
+    let mut intervening = Vec::new();
+    for idx in (newest_idx + 1..oldest_idx).rev() {
+        if matched_set.contains(&idx) {
+            continue;
+        }
+        let commit = &commits[idx];
+        if let Some(parent) = commit.parents.first() {
+            intervening.push(InterveningCommit {
+                parent: parent.clone(),
+                sha: commit.sha.clone(),
+                subject: commit.subject.clone(),
+            });
+        }
+    }
+    matched_tickets.reverse();
+    Some(TicketLandings { landings: matched_tickets, intervening })
 }
 
 fn collect(

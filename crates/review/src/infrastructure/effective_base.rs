@@ -13,7 +13,15 @@ use crate::domain::scope::{
 
 const GIT_QUIET_MISS: i32 = 1;
 const MERGE_TREE_CONFLICT: i32 = 1;
+pub const MAX_EXCLUDED_COMMITS: usize = 50;
 const LOG_FORMAT: &str = "--format=%H%x00%P%x00%s%x00";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExcludedCommit {
+    pub parent: String,
+    pub sha: String,
+    pub subject: String,
+}
 const TEMP_OBJECTS_PREFIX: &str = "qgate-merge-objects-";
 
 const SYNTHETIC_IDENTITY_ENV: &[(&str, &str)] = &[
@@ -136,6 +144,80 @@ async fn build_merged_base(
         }
     }
     Ok(EffectiveBase { rev: acc_tree, objects: Some(store), notes: vec![excluded_branches_note(foreign)] })
+}
+
+pub(super) async fn resolve_excluded_base(
+    repo: &Path,
+    base: &str,
+    exclude: &[ExcludedCommit],
+) -> Result<EffectiveBase, SourceError> {
+    if exclude.is_empty() {
+        return Ok(passthrough(base));
+    }
+    if exclude.len() > MAX_EXCLUDED_COMMITS {
+        return Ok(EffectiveBase {
+            rev: base.to_owned(),
+            objects: None,
+            notes: vec![format!(
+                "ticket scan spanned {} unrelated commit(s) between merges (above cap of {MAX_EXCLUDED_COMMITS}); reviewed full range without excluding intervening commits",
+                exclude.len()
+            )],
+        });
+    }
+    let store = TempObjectStore::create(repo).await?;
+    let mut acc_commit = base.to_owned();
+    let mut acc_tree = String::new();
+    for (index, item) in exclude.iter().enumerate() {
+        let merge_base_arg = format!("--merge-base={}", item.parent);
+        let output = run_git_with_env(
+            repo,
+            &["merge-tree", "--write-tree", "--no-messages", &merge_base_arg, &acc_commit, &item.sha],
+            Some(&store),
+            &[],
+        )
+        .await?;
+        if !output.status.success() {
+            let reason = if output.status.code() == Some(MERGE_TREE_CONFLICT) {
+                format!(
+                    "could not exclude unrelated commit {} ({}) due to merge conflict; reviewed full range between ticket merges",
+                    short_sha(&item.sha),
+                    item.subject
+                )
+            } else {
+                "git merge-tree --write-tree --merge-base unavailable; reviewed full range between ticket merges"
+                    .to_string()
+            };
+            return Ok(EffectiveBase { rev: base.to_owned(), objects: None, notes: vec![reason] });
+        }
+        let tree = String::from_utf8_lossy(&output.stdout).lines().next().unwrap_or_default().trim().to_owned();
+        if tree.is_empty() {
+            return Ok(EffectiveBase {
+                rev: base.to_owned(),
+                objects: None,
+                notes: vec![
+                    "git merge-tree returned empty tree; reviewed full range between ticket merges".to_string(),
+                ],
+            });
+        }
+        acc_tree = tree;
+        if index + 1 < exclude.len() {
+            acc_commit = commit_tree(repo, &acc_tree, &acc_commit, &item.sha, &store).await?;
+        }
+    }
+    let shas: Vec<&str> = exclude.iter().map(|c| short_sha(&c.sha)).collect();
+    Ok(EffectiveBase {
+        rev: acc_tree,
+        objects: Some(store),
+        notes: vec![format!(
+            "excluded {} unrelated commit(s) between ticket merges: {}",
+            exclude.len(),
+            shas.join(", ")
+        )],
+    })
+}
+
+fn short_sha(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
 }
 
 async fn commit_tree(

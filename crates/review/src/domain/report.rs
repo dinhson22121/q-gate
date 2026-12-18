@@ -1,6 +1,6 @@
 use std::ops::AddAssign;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::agent_results::{AgentReport, TicketContext};
 use super::checks::CheckResult;
@@ -57,6 +57,16 @@ pub struct SkippedFile {
     pub reason: SkipReason,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IncludedCommit {
+    pub sha: String,
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr_number: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SettingsStamp {
     pub version: i64,
@@ -83,6 +93,8 @@ pub struct ReviewReport {
     pub unverifiable: Vec<Unverifiable>,
     #[serde(default)]
     pub settings: Option<SettingsStamp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub included_commits: Vec<IncludedCommit>,
 }
 
 impl ReviewReport {
@@ -131,6 +143,7 @@ mod tests {
             notes: vec![],
             unverifiable: vec![],
             settings: None,
+            included_commits: Vec::new(),
         };
         assert!(!report.is_incomplete());
         report.skipped.push(SkippedFile { path: "b".into(), reason: SkipReason::ReviewFailed("x".into()) });

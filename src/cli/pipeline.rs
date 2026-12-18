@@ -34,9 +34,9 @@ use qgate_llm::{AgyCliModel, AgyConfig, CliClient, CliConfig, LlmError, Structur
 use qgate_review::application::redaction::redact_report;
 use qgate_review::application::work_in_progress::subject_marks_in_progress;
 use qgate_review::application::{
-    AgentPlan, AgentRun, CachingCodeReviewer, GateStamp, ProbeMemo, Requirements, ReviewChanges, ReviewPreflight,
-    ReviewProgress, ReviewReport, ReviewSettings, RunSupplementaryChecks, SettingsStamp, SupplementarySettings,
-    TicketContext,
+    AgentPlan, AgentRun, CachingCodeReviewer, GateStamp, IncludedCommit, ProbeMemo, Requirements, ReviewChanges,
+    ReviewPreflight, ReviewProgress, ReviewReport, ReviewSettings, RunSupplementaryChecks, SettingsStamp,
+    SupplementarySettings, TicketContext,
 };
 use qgate_review::infrastructure::callers::CallgraphCallers;
 use qgate_review::infrastructure::check_runner::ProcessCheckRunner;
@@ -269,6 +269,7 @@ pub struct ReviewRequest {
     pub explicit_ticket: Option<String>,
     pub branch: Option<String>,
     pub ticket_in_progress: bool,
+    pub included_commits: Vec<IncludedCommit>,
 }
 
 pub struct ReviewOutcome {
@@ -441,9 +442,9 @@ impl ReviewPipeline {
         preflight.log_estimate(ids.as_ref(), plan, requirements.as_ref(), &guidelines).await;
 
         let snapshot = match &request.target {
-            DiffTarget::Commit(sha) | DiffTarget::Range { head: sha, .. } => {
-                Some(export_commit(root, sha, &work_dir).await?)
-            }
+            DiffTarget::Commit(sha)
+            | DiffTarget::Range { head: sha, .. }
+            | DiffTarget::TicketRange { head: sha, .. } => Some(export_commit(root, sha, &work_dir).await?),
             DiffTarget::Base(_) | DiffTarget::WorkingTree => match export_working_tree(root, &work_dir).await {
                 Ok(snapshot) => Some(snapshot),
                 Err(e) => {
@@ -512,6 +513,7 @@ impl ReviewPipeline {
             snapshot_root: snapshot.as_ref().map(|s| s.path()),
         });
         let mut report = use_case.execute_with_agents(requirements, ticket.clone(), agent_run, progress).await?;
+        report.included_commits = request.included_commits.clone();
         report.settings = Some(SettingsStamp { version: effective.settings_version, gate: GateStamp::from(&policy) });
         if let Some(agents) = &agents {
             preflight.settle_agent_spend(&mut report, agents.meter.cost_usd(), &agents.notes)?;
@@ -691,7 +693,7 @@ fn build_run(request: &ReviewRequest, meta: &RunMeta, result: &Result<ReviewOutc
         repo_name: meta.repo_name.clone(),
         commit: meta.commit.clone(),
         base_commit: match &request.target {
-            DiffTarget::Range { base, .. } => Some(base.clone()),
+            DiffTarget::Range { base, .. } | DiffTarget::TicketRange { base, .. } => Some(base.clone()),
             _ => None,
         },
         branch: meta.branch.clone(),
@@ -712,11 +714,15 @@ async fn collect_meta(request: &ReviewRequest) -> RunMeta {
         return RunMeta { repo_name, commit: None, branch: None, commit_messages: Vec::new(), detected_ticket: None };
     };
     let commit = match &request.target {
-        DiffTarget::Commit(sha) | DiffTarget::Range { head: sha, .. } => Some(sha.clone()),
+        DiffTarget::Commit(sha) | DiffTarget::Range { head: sha, .. } | DiffTarget::TicketRange { head: sha, .. } => {
+            Some(sha.clone())
+        }
         _ => git.head_commit().await.ok().flatten(),
     };
     let commit_messages = match &request.target {
-        DiffTarget::Range { base, head } => commit_messages(&request.repo_root, Some(base), head).await,
+        DiffTarget::Range { base, head } | DiffTarget::TicketRange { base, head, .. } => {
+            commit_messages(&request.repo_root, Some(base), head).await
+        }
         DiffTarget::Base(base) => commit_messages(&request.repo_root, Some(base), "HEAD").await,
         DiffTarget::Commit(sha) => commit_messages(&request.repo_root, None, sha).await,
         DiffTarget::WorkingTree => commit_messages(&request.repo_root, None, "HEAD").await,
@@ -732,7 +738,7 @@ async fn collect_meta(request: &ReviewRequest) -> RunMeta {
 }
 
 fn ticket_in_progress_from_range(target: &DiffTarget, meta: &RunMeta) -> bool {
-    matches!(target, DiffTarget::Range { .. } | DiffTarget::Commit(_))
+    matches!(target, DiffTarget::Range { .. } | DiffTarget::TicketRange { .. } | DiffTarget::Commit(_))
         && meta.commit_messages.first().is_some_and(|m| subject_marks_in_progress(m))
 }
 
@@ -851,6 +857,7 @@ mod tests {
             explicit_ticket: Some("SHOP-7".into()),
             branch: None,
             ticket_in_progress: false,
+            included_commits: Vec::new(),
         }
     }
 

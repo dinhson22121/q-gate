@@ -145,6 +145,7 @@ pub fn failing_report() -> ReviewReport {
         notes: Vec::new(),
         unverifiable: Vec::new(),
         settings: None,
+        included_commits: Vec::new(),
     }
 }
 
@@ -271,5 +272,6 @@ pub fn passing_report() -> ReviewReport {
         notes: Vec::new(),
         unverifiable: Vec::new(),
         settings: None,
+        included_commits: Vec::new(),
     }
 }

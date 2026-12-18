@@ -62,6 +62,8 @@ impl crate::application::pick_ticket::ManualScanner for RecordingScanner {
                 base: "base1".into(),
                 head: "head1".into(),
                 base_ref: "origin/main".into(),
+                included_commits: Vec::new(),
+                excluded_commits: Vec::new(),
             })
         })
     }
