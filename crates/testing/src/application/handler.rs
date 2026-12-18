@@ -4,6 +4,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::domain::classify::classify;
 use crate::domain::language::TestLanguage;
@@ -58,6 +59,7 @@ struct State {
     source: Option<String>,
     runs: Vec<RunRecord>,
     running: bool,
+    last_reply: Option<String>,
     report: Option<Report>,
     rejected_reports: u32,
 }
@@ -68,6 +70,7 @@ pub struct ScenarioToolHandler<'a, W, R> {
     targets: &'a [TestTarget],
     limits: HandlerLimits,
     state: Mutex<State>,
+    run_finished: Notify,
 }
 
 #[derive(Deserialize)]
@@ -112,7 +115,7 @@ struct ReportInput {
 
 impl<'a, W: Workspace, R: TestRunner> ScenarioToolHandler<'a, W, R> {
     pub fn new(workspace: &'a W, runner: &'a R, targets: &'a [TestTarget], limits: HandlerLimits) -> Self {
-        Self { workspace, runner, targets, limits, state: Mutex::new(State::default()) }
+        Self { workspace, runner, targets, limits, state: Mutex::new(State::default()), run_finished: Notify::new() }
     }
 
     pub fn into_facts(self) -> HandlerFacts {
@@ -131,7 +134,7 @@ impl<'a, W: Workspace, R: TestRunner> ScenarioToolHandler<'a, W, R> {
             SEARCH => parse(input).and_then(|i| self.search(&i)),
             WRITE_TEST => parse(input).and_then(|i| self.write_test(&i)),
             RUN_TEST => match parse::<RunTestInput>(input) {
-                Ok(_) => self.run_test().await,
+                Ok(_) => self.start_or_join_run().await,
                 Err(e) => Err(e),
             },
             REPORT_RESULT => parse(input).and_then(|i| self.report_result(i)),
@@ -227,15 +230,22 @@ impl<'a, W: Workspace, R: TestRunner> ScenarioToolHandler<'a, W, R> {
         self.targets.iter().map(|t| t.test_file.as_str()).collect::<Vec<_>>().join(", ")
     }
 
+    async fn start_or_join_run(&self) -> Result<String, String> {
+        let in_progress = {
+            let state = self.lock();
+            state.running.then(|| self.run_finished.notified())
+        };
+        let Some(finished) = in_progress else { return self.run_test().await };
+        finished.await;
+        self.lock().last_reply.clone().ok_or_else(|| "the test run ended without a result".into())
+    }
+
     async fn run_test(&self) -> Result<String, String> {
         let (target, source) = {
             let mut state = self.lock();
             let (Some(index), Some(source)) = (state.chosen, state.source.clone()) else {
                 return Err("write the test with write_test first".into());
             };
-            if state.running {
-                return Err("a test run is already in progress".into());
-            }
             if state.runs.last().is_some_and(|r| r.class.is_terminal()) {
                 return Err("the test cannot run in this environment; call report_result".into());
             }
@@ -257,9 +267,12 @@ impl<'a, W: Workspace, R: TestRunner> ScenarioToolHandler<'a, W, R> {
             "classification": class.as_str(),
             "runs_left": runs_left,
             "output": raw.output,
-        });
+        })
+        .to_string();
         state.runs.push(RunRecord { class, raw, source });
-        Ok(reply.to_string())
+        state.last_reply = Some(reply.clone());
+        self.run_finished.notify_waiters();
+        Ok(reply)
     }
 
     fn report_result(&self, input: ReportInput) -> Result<String, String> {
@@ -267,6 +280,9 @@ impl<'a, W: Workspace, R: TestRunner> ScenarioToolHandler<'a, W, R> {
             let state = self.lock();
             if state.report.is_some() {
                 return Err("result already reported".into());
+            }
+            if state.running {
+                return Err("a test run is in progress; call run_test to wait for its result, then report".into());
             }
             state.chosen.map(|i| self.targets[i].test_file.clone())
         };

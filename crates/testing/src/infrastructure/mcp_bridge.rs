@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 use std::io;
 use std::sync::Arc;
+use std::time::Duration;
 
 use rmcp::ErrorData;
 use rmcp::RoleServer;
@@ -107,8 +108,11 @@ impl RunningServer {
         Ok(Self { url: format!("http://127.0.0.1:{port}{path}"), task })
     }
 
-    pub fn mcp_config(&self) -> Value {
-        serde_json::json!({ "mcpServers": { SERVER_NAME: { "type": "http", "url": self.url } } })
+    pub fn mcp_config(&self, call_timeout: Duration) -> Value {
+        let timeout_ms = u64::try_from(call_timeout.as_millis()).unwrap_or(u64::MAX);
+        serde_json::json!({
+            "mcpServers": { SERVER_NAME: { "type": "http", "url": self.url, "timeout": timeout_ms } }
+        })
     }
 }
 
