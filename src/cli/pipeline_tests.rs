@@ -466,6 +466,7 @@ async fn run_registers_active_before_resolving_cli_and_gates_when_not_ready() {
         explicit_ticket: None,
         branch: None,
         ticket_in_progress: false,
+        included_commits: Vec::new(),
     };
 
     let err = pipeline.run(&request, &NoProgress).await.err().expect("must fail when provider is not ready");
