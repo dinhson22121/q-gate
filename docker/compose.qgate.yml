@@ -11,7 +11,7 @@ services:
   qgate:
     build:
       context: .
-      # Default target: the runner image plus the pinned `claude` CLI (QGATE_CLAUDE_VERSION).
+      # Default target: the runner image plus dbus/gnome-keyring (AI CLIs download on demand into /data/clis).
       target: qgate
       args:
         QGATE_UID: ${QGATE_UID:-1000}

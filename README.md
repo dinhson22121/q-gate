@@ -144,12 +144,18 @@ Windows: run it inside WSL, not in PowerShell.
 Installed stack: `deploy/compose.yml` uses the project name `qgate`, the same as a dev clone. Run only one of them on
 a machine at a time. A `QGATE_VERSION` set in your shell overrides the value in `qgate.env`.
 
+- **AI provider CLIs (on-demand):** the `qgate` Docker image ships with no AI CLIs baked in. Open
+  <http://localhost:3690/settings>, go to **AI providers**, and select Claude Code and/or Antigravity (`agy`) to
+  download them into `/data/clis` (verified against vendor checksums, smoke-checked, and auto-updated daily).
+  Version policies are controlled by `QGATE_CLAUDE_VERSION` (`auto` or semver pin) and `QGATE_AGY_VERSION` (`auto` or
+  `frozen`). For offline / air-gapped environments, mount a binary and set `QGATE_CLAUDE_BIN` or `QGATE_AGY_BIN`.
 - **Claude token:** if `CLAUDE_CODE_OAUTH_TOKEN` is not set, the installer prints how to get one. Run
   `claude setup-token` on a machine logged in to your Claude subscription, put the value into `~/.qgate/qgate.env`,
   then run the installer again (or `docker compose -f ~/.qgate/compose.yml --env-file ~/.qgate/qgate.env up -d`).
 - **Gemini via Antigravity (`agy` CLI):** `qgate` also supports Google Antigravity subscriptions as a second model
-  provider (no `GEMINI_API_KEY` needed). On the Settings page, set **Provider** to `agy` and pick a pinned model id
-  (default `gemini-4-neon-medium`), then log in once inside the container:
+  provider (no `GEMINI_API_KEY` needed). On the Settings page, enable and download **Antigravity (agy)** under
+  **AI providers**, set **Provider** to `agy` and pick a pinned model id (default `gemini-4-neon-medium`), then log in
+  once inside the container:
   ```sh
   docker compose exec -it qgate qgate-agy-login
   ```
@@ -278,13 +284,13 @@ docker compose start qgate
 ```
 
 Environment variables win over the stored settings: `QGATE_BIND`, `QGATE_REPOS_ROOT`, `QGATE_WEBHOOK_URL`,
-`QGATE_CLAUDE_BIN`, `QGATE_CLI_TIMEOUT_SECS`, `JIRA_BASE_URL`, `JIRA_EMAIL`, `QGATE_JIRA_ENABLED`, `QGATE_OUTPUT_DIR`,
+`QGATE_CLAUDE_BIN`, `QGATE_AGY_BIN`, `QGATE_CLAUDE_VERSION`, `QGATE_AGY_VERSION`, `QGATE_CLI_TIMEOUT_SECS`, `JIRA_BASE_URL`, `JIRA_EMAIL`, `QGATE_JIRA_ENABLED`, `QGATE_OUTPUT_DIR`,
 `QGATE_JIRA_MCP_COMMAND` (space-separated), `QGATE_JIRA_MCP_ENV_PASSTHROUGH` (comma list), `QGATE_FIGMA_API_BASE_URL`,
 `QGATE_FIGMA_MCP_URL`, `QGATE_RUN_REPO_CHECKS`, `QGATE_WATCH_BASE_BRANCH`. The Settings page shows those fields
 locked ("set by QGATE_…"); env values are never written to the database.
 
 **Admin-only settings** are never editable over HTTP (Settings page or Policy assistant), because any process
-that can reach the dashboard could otherwise run another program with your Claude credentials or send secrets elsewhere: `llm.claude_bin`, `llm.timeout_secs`,
+that can reach the dashboard could otherwise run another program with your Claude credentials or send secrets elsewhere: `llm.claude_bin`, `llm.agy_bin`, `llm.claude_version`, `llm.agy_version`, `llm.timeout_secs`,
 `jira.base_url`, `jira.mcp.command`, `jira.mcp.env_passthrough`, `figma.api_base_url`, `figma.mcp_url`, setting
 `notify.webhook_url`, `watch.base_branch` and turning `watch.run_repo_checks` on. Set them with the environment variables above in
 `qgate.env` (or in `config/qgate.toml` before the first start) and restart qgate. Clearing the webhook and turning
@@ -695,9 +701,10 @@ logs `qgate eval: ... stored local case merged-run-<id>-...` in `docker compose 
 ## Claude authentication and usage limits
 
 qgate does not use the Anthropic API (no API key, no per-token bill). Every agent runs the Claude Code CLI
-(`claude -p`) installed in the `qgate` image (pinned release, SHA-256 verified; `QGATE_CLAUDE_VERSION` build arg) on
-your Claude subscription (Max/Pro). The `qgate-runner` image is built from a separate Docker target and contains
-neither `claude` nor any token. Authenticate the `qgate` container one of these ways:
+(`claude -p`) downloaded on demand from **Settings → AI providers** into `/data/clis/claude` (verified against the
+vendor release manifest's SHA-256, smoke-checked, and auto-updated daily) on your Claude subscription (Max/Pro). The
+`qgate-runner` image is built from a separate Docker target and contains neither AI CLIs nor any token, and mounts
+`/data` as an inaccessible tmpfs. Authenticate the `qgate` container one of these ways:
 
 1. **`CLAUDE_CODE_OAUTH_TOKEN` (preferred for automation).** Get a long-lived subscription token:
    1. On a machine with the `claude` CLI, logged in to your Claude Max/Pro account, run `claude setup-token`
@@ -713,8 +720,10 @@ neither `claude` nor any token. Authenticate the `qgate` container one of these 
    own Claude Code credentials, settings and history to the container, and on macOS the login lives in the
    Keychain (not in that folder), so prefer option 1 or 2.
 
-`qgate doctor` (inside the container) checks that the CLI is installed. `llm.claude_bin` / `QGATE_CLAUDE_BIN` and
-`llm.timeout_secs` / `QGATE_CLI_TIMEOUT_SECS` (admin-only) choose the binary and the time limit of one call.
+`qgate doctor` (inside the container) checks that the configured CLI is ready. `llm.claude_bin` / `QGATE_CLAUDE_BIN`
+and `llm.agy_bin` / `QGATE_AGY_BIN` (admin-only, default empty) are optional offline overrides that bypass managed
+downloads; `llm.claude_version` / `QGATE_CLAUDE_VERSION` (`auto` or semver) and `llm.agy_version` / `QGATE_AGY_VERSION`
+(`auto` or `frozen`) control update policy; `llm.timeout_secs` / `QGATE_CLI_TIMEOUT_SECS` sets the per-call time limit.
 
 **Usage limits.** Reviews draw on your subscription's usage. At the start of every review qgate sends one tiny
 probe; if the limit is reached the review is **not run at all** and ends as an *error* (never a pass or a fail):

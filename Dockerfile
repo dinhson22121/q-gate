@@ -6,9 +6,9 @@
 #   QGATE_UID / QGATE_GID   uid/gid of the runtime user (default 1000:1000); keep equal to compose `user:`
 #   QGATE_PREINSTALL        comma list of toolchains to bake in at build time (CI / offline), e.g. go,java
 #   QGATE_APT_PACKAGES      extra Debian packages, e.g. "build-essential" for C++/native-extension builds
-#   QGATE_CLAUDE_VERSION    pinned Claude Code CLI release baked into the `qgate` target (not the runner)
 #
-# Targets: `qgate` (default) = `runner` + the `claude` CLI. The runner image has no `claude` and no token.
+# Targets: `qgate` (default) = `runner` + dbus/gnome-keyring (AI CLIs are downloaded on demand into /data/clis).
+# The runner image has no AI CLIs, no keyring, and no tokens.
 
 ############################
 # Builder
@@ -127,49 +127,19 @@ ENTRYPOINT ["/usr/bin/tini", "--", "/opt/qgate/entrypoint.sh"]
 CMD ["qgate", "serve"]
 
 ############################
-# qgate: the runner image plus the Claude Code CLI (default target)
+# qgate: the runner image plus dbus/gnome-keyring for AI providers (default target)
+# AI CLIs (claude, agy) are downloaded on demand from Settings into /data/clis.
 ############################
 FROM runner AS qgate
 
 ARG QGATE_UID=1000
 ARG QGATE_GID=1000
-# Pinned release of the native Claude Code binary; the download is verified against the release manifest's
-# SHA-256. Bump it deliberately (and re-run the tests): the CLI's flags and output are an interface of qgate.
-ARG QGATE_CLAUDE_VERSION=2.1.330
-ARG QGATE_AGY_VERSION=1.6.0-6289397793030144
-ARG QGATE_AGY_SHA512_AMD64=213ec4765c6d34a570a65755ab67ffb3f64888be7481e2359873aaaa828a99bda23e8b982375a560d05026b52fa12a4750e791b129b78659a35a4fc0669ca843
-ARG QGATE_AGY_SHA512_ARM64=ca6f71b519e4d00c010dc15895c49eddf51cd7701cd2a8c2629b2fa29d5e5f383600988d18f240531cf4318561315e2f133e51cb92d6e7b28043a152de8a4564
 
 USER root
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends dbus gnome-keyring libsecret-1-0 \
     && rm -rf /var/lib/apt/lists/*
-# hadolint ignore=DL4006
-RUN set -eu; \
-    case "$(dpkg --print-architecture)" in \
-        amd64) platform=linux-x64 ;; \
-        arm64) platform=linux-arm64 ;; \
-        *) echo "unsupported architecture for the Claude CLI" >&2; exit 1 ;; \
-    esac; \
-    base="https://downloads.claude.ai/claude-code-releases/${QGATE_CLAUDE_VERSION}"; \
-    sum="$(curl -fsSL "${base}/manifest.json" | jq -r ".platforms[\"${platform}\"].checksum")"; \
-    curl -fsSL -o /usr/local/bin/claude "${base}/${platform}/claude"; \
-    echo "${sum}  /usr/local/bin/claude" | sha256sum -c -; \
-    chmod 0755 /usr/local/bin/claude; \
-    claude --version | grep -q "${QGATE_CLAUDE_VERSION}"
-# hadolint ignore=DL4006
-RUN set -eu; \
-    case "$(dpkg --print-architecture)" in \
-        amd64) url="https://storage.googleapis.com/antigravity-public/antigravity-cli/${QGATE_AGY_VERSION}/linux-x64/cli_linux_x64.tar.gz"; sum="${QGATE_AGY_SHA512_AMD64}" ;; \
-        arm64) url="https://storage.googleapis.com/antigravity-public/antigravity-cli/${QGATE_AGY_VERSION}/linux-arm/cli_linux_arm64.tar.gz"; sum="${QGATE_AGY_SHA512_ARM64}" ;; \
-        *) echo "unsupported architecture for the agy CLI" >&2; exit 1 ;; \
-    esac; \
-    curl -fsSL -o /tmp/agy.tar.gz "${url}"; \
-    echo "${sum}  /tmp/agy.tar.gz" | sha512sum -c -; \
-    tar -xzf /tmp/agy.tar.gz -C /tmp; \
-    install -m 0755 /tmp/antigravity /usr/local/bin/agy; \
-    rm -f /tmp/agy.tar.gz /tmp/antigravity
 COPY docker/qgate-agy-login.sh /usr/local/bin/qgate-agy-login
 RUN sed -i 's/\r$//' /usr/local/bin/qgate-agy-login && chmod 0755 /usr/local/bin/qgate-agy-login
 USER ${QGATE_UID}:${QGATE_GID}
