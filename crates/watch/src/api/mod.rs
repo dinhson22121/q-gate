@@ -69,7 +69,7 @@ where
     Router::new()
         .route("/repos", get(handlers::page::<R, B>))
         .route("/api/repos", get(handlers::list::<R, B>).delete(handlers::remove::<R, B>))
-        .route("/api/repos/browse", get(handlers::browse::<R, B>))
+        .route("/api/repos/discover", get(handlers::discover::<R, B>))
         .route("/api/repos/tickets", get(handlers::tickets::<R, B>))
         .route("/api/repos/import", post(handlers::import::<R, B>))
         .route("/api/repos/scan", post(handlers::scan::<R, B>))
