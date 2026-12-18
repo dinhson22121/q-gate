@@ -126,6 +126,7 @@ pub fn failing_report() -> ReviewReport {
         ],
         gate: GateDecision {
             passed: false,
+            reasons: Vec::new(),
             blocking: vec![0],
             unmet_criteria: vec!["AC-2".into()],
             failed_checks: vec!["unit".into()],

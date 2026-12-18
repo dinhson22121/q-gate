@@ -69,6 +69,7 @@ pub fn report_view(findings: Vec<FindingView>, criteria: &[CriterionStatus], fai
             .collect(),
         gate: GateView {
             passed: true,
+            reasons: Vec::new(),
             blocking: Vec::new(),
             unmet_criteria: Vec::new(),
             failed_checks: Vec::new(),

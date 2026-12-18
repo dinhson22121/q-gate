@@ -244,13 +244,10 @@ fn render_verdict(out: &mut String, report: &ReviewReport, color: bool) {
     if !gate.design_mismatches.is_empty() {
         reasons.push(format!("design mismatches: {}", gate.design_mismatches.join(", ")));
     }
-    if !gate.passed && reasons.is_empty() {
-        let fallback = if gate.advisory_tests.is_empty() {
-            "the gate failed (see the dashboard for details)".to_string()
-        } else {
-            format!("generated tests could not be verified: {}", gate.advisory_tests.join(", "))
-        };
-        reasons.push(fallback);
+    if !gate.passed && !gate.reasons.is_empty() {
+        reasons = gate.reasons.clone();
+    } else if !gate.passed && reasons.is_empty() {
+        reasons.push("reason not recorded (run from an older version)".to_string());
     }
     let verdict = if gate.passed {
         paint("PASSED", Tone::Good, color)
@@ -528,5 +525,33 @@ mod tests {
         assert_eq!(value["run_id"], 3);
         assert_eq!(value["ticket_note"], "n");
         assert_eq!(value["report"]["gate"]["passed"], false);
+    }
+
+    #[test]
+    fn terminal_output_renders_recorded_reasons_and_old_row_fallback() {
+        let mut r = report();
+        r.gate = GateDecision {
+            passed: false,
+            reasons: vec!["edge-case tests: 1/4 passed, below 80% (inconclusive: S2, S3, S4)".into()],
+            ..GateDecision::default()
+        };
+        let view = TerminalView {
+            report: &r,
+            filter: DisplayFilter { min_severity: Severity::Minor, min_confidence: Confidence::Medium },
+            ticket_note: None,
+            color: false,
+        };
+        let text = render_terminal(&view);
+        assert!(text.contains("edge-case tests: 1/4 passed, below 80% (inconclusive: S2, S3, S4)"));
+
+        r.gate = GateDecision { passed: false, ..GateDecision::default() };
+        let view_old = TerminalView {
+            report: &r,
+            filter: DisplayFilter { min_severity: Severity::Minor, min_confidence: Confidence::Medium },
+            ticket_note: None,
+            color: false,
+        };
+        let text_old = render_terminal(&view_old);
+        assert!(text_old.contains("reason not recorded (run from an older version)"));
     }
 }

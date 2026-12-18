@@ -201,6 +201,8 @@ impl CheckView {
 pub struct GateView {
     pub passed: bool,
     #[serde(default)]
+    pub reasons: Vec<String>,
+    #[serde(default)]
     pub blocking: Vec<usize>,
     #[serde(default)]
     pub unmet_criteria: Vec<String>,
