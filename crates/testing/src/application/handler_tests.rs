@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 
 use serde_json::json;
 
@@ -134,6 +135,42 @@ async fn run_test_uses_the_fixed_command_and_counts_repairs() {
     assert_eq!(facts.runs.len(), 2);
     assert_eq!(facts.runs[0].source, TEST, "the source as it was run is recorded");
     assert_eq!(facts.target.unwrap().test_file, "calc/qgate_s1_test.go");
+}
+
+struct SlowRunner {
+    release: Notify,
+    calls: Mutex<u32>,
+}
+
+impl TestRunner for SlowRunner {
+    async fn run(&self, _cwd: &Path, _command: &[String], _timeout: Duration) -> RawRun {
+        *self.calls.lock().unwrap() += 1;
+        self.release.notified().await;
+        RawRun { exit_code: Some(0), output: "ok".into(), ..RawRun::default() }
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_run_test_joins_the_run_in_progress() {
+    let f = fixture();
+    let runner = SlowRunner { release: Notify::new(), calls: Mutex::default() };
+    let h = ScenarioToolHandler::new(&f.workspace, &runner, &f.targets, limits(3));
+    h.call(WRITE_TEST, write("calc/qgate_s1_test.go")).await;
+    let refs = json!([{ "file": "calc/calc.go", "line": 4, "quote": "return a - b" }]);
+
+    let meanwhile = async {
+        let early = h.call(REPORT_RESULT, report("inconclusive", refs.clone())).await;
+        assert!(early.is_error && early.content.contains("call run_test to wait"), "{}", early.content);
+        assert!(!h.finished());
+        runner.release.notify_one();
+    };
+    let (first, joined, ()) = tokio::join!(h.call(RUN_TEST, json!({})), h.call(RUN_TEST, json!({})), meanwhile);
+
+    assert!(!first.is_error, "{}", first.content);
+    assert_eq!(first, joined);
+    assert_eq!(*runner.calls.lock().unwrap(), 1);
+    assert!(!h.call(REPORT_RESULT, report("passed", refs)).await.is_error);
+    assert_eq!(h.into_facts().runs.len(), 1, "joining does not use up a repair round");
 }
 
 #[tokio::test]

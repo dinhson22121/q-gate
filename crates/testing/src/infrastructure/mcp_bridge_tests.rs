@@ -79,7 +79,8 @@ async fn serves_the_tools_over_mcp_http() {
     let (tx, rx) = mpsc::channel(4);
     spawn_driver(rx);
     let server = RunningServer::start(ToolBridge::new(&specs(), tx)).await.unwrap();
-    let config = server.mcp_config();
+    let config = server.mcp_config(Duration::from_secs(1800));
+    assert_eq!(config["mcpServers"][SERVER_NAME]["timeout"], 1_800_000);
     let url = config["mcpServers"][SERVER_NAME]["url"].as_str().unwrap().to_string();
     assert!(url.starts_with("http://127.0.0.1:") && url.contains("/mcp/"));
     let http = reqwest::Client::new();
@@ -117,12 +118,12 @@ async fn serves_the_tools_over_mcp_http() {
 async fn a_wrong_path_is_not_served_and_the_server_stops_on_drop() {
     let (tx, _rx) = mpsc::channel(1);
     let server = RunningServer::start(ToolBridge::new(&specs(), tx)).await.unwrap();
-    let url = server.mcp_config()["mcpServers"][SERVER_NAME]["url"].as_str().unwrap().to_string();
+    let url = server.mcp_config(Duration::from_secs(1))["mcpServers"][SERVER_NAME]["url"].as_str().unwrap().to_string();
     let base = url.split("/mcp/").next().unwrap().to_string();
     let http = reqwest::Client::new();
     let guessed = http.post(format!("{base}/mcp/guess")).send().await.unwrap();
     assert_eq!(guessed.status(), 404);
     drop(server);
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(http.post(&url).send().await.is_err(), "server must be gone");
 }
