@@ -5,6 +5,7 @@ use futures::future::BoxFuture;
 
 pub use crate::domain::freshness::ReflogHead;
 use crate::domain::main_tickets::MainCommit;
+use crate::domain::open_tickets::OpenBranch;
 pub use crate::domain::repo::{CommitEvent, CommitVerdict, WatchedRepo};
 
 #[derive(Debug, thiserror::Error)]
@@ -67,6 +68,12 @@ pub trait MainHistory: Send + Sync + 'static {
         base_ref: &'a str,
         limit: usize,
     ) -> BoxFuture<'a, Result<Vec<MainCommit>, WatchError>>;
+
+    fn unmerged_branches<'a>(
+        &'a self,
+        repo: &'a Path,
+        base_ref: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<OpenBranch>, WatchError>>;
 
     fn merge_base<'a>(
         &'a self,

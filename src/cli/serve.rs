@@ -329,10 +329,19 @@ impl ManualScanner for PipelineScanner {
         })
     }
 
-    fn scan<'a>(&'a self, repo: &'a Path, key: &'a str) -> BoxFuture<'a, Result<TicketScan, PickError>> {
+    fn scan<'a>(
+        &'a self,
+        repo: &'a Path,
+        key: &'a str,
+        open_branch: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<TicketScan, PickError>> {
         Box::pin(async move {
             let (history, projects) = self.main_history();
-            let resolved = ResolveTicketScan::new(history, projects).execute(repo, key).await?;
+            let resolver = ResolveTicketScan::new(history, projects);
+            let resolved = match open_branch {
+                Some(branch) => resolver.execute_open(repo, key, branch).await?,
+                None => resolver.execute(repo, key).await?,
+            };
             let request = manual_scan_request(repo, &resolved);
             let context = self.context.clone();
             let history = self.history.clone();

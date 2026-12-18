@@ -8,6 +8,7 @@ use crate::domain::main_tickets::{
     InterveningCommit, LandedTicket, LandingStyle, MAIN_HISTORY_DEPTH, find_all_ticket_landings, landed_tickets,
     pr_number,
 };
+use crate::domain::open_tickets::{OpenTicket, find_open_ticket, open_tickets};
 use qgate_tickets::application::extract_ticket_key;
 
 #[derive(Debug, thiserror::Error)]
@@ -16,9 +17,11 @@ pub enum PickError {
     NoBaseBranch(String),
     #[error("{key} is not on {base_ref}")]
     NotOnMain { key: String, base_ref: String },
+    #[error("{key} has no open branch {branch}")]
+    NotOpen { key: String, branch: String },
     #[error("{key} brought no new changes into {base_ref}")]
     EmptyRange { key: String, base_ref: String },
-    #[error("no merge-base for merge commit {0}")]
+    #[error("no merge-base for commit {0}")]
     NoMergeBase(String),
     #[error("{0}")]
     Git(String),
@@ -33,12 +36,18 @@ impl From<WatchError> for PickError {
 pub trait ManualScanner: Send + Sync + 'static {
     fn tickets<'a>(&'a self, repo: &'a Path, query: &'a str) -> BoxFuture<'a, Result<MainTicketList, PickError>>;
 
-    fn scan<'a>(&'a self, repo: &'a Path, key: &'a str) -> BoxFuture<'a, Result<TicketScan, PickError>>;
+    fn scan<'a>(
+        &'a self,
+        repo: &'a Path,
+        key: &'a str,
+        open_branch: Option<&'a str>,
+    ) -> BoxFuture<'a, Result<TicketScan, PickError>>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MainTicketList {
     pub base_ref: String,
+    pub open: Vec<OpenTicket>,
     pub tickets: Vec<LandedTicket>,
 }
 
@@ -63,6 +72,10 @@ pub struct TicketScan {
 
 fn ticket_key_of(allowed_projects: &[String]) -> impl Fn(Option<&str>, &str) -> Option<String> + '_ {
     move |branch, message| extract_ticket_key(branch, Some(message), allowed_projects).map(|key| key.to_string())
+}
+
+fn branch_key_of(allowed_projects: &[String]) -> impl Fn(&str) -> Option<String> + '_ {
+    move |branch| extract_ticket_key(Some(branch), None, allowed_projects).map(|key| key.to_string())
 }
 
 async fn resolve_base(history: &dyn MainHistory, repo: &Path) -> Result<BaseCandidate, PickError> {
@@ -90,7 +103,9 @@ impl ListMainTickets {
         let base = resolve_base(self.history.as_ref(), repo).await?;
         let commits = self.history.first_parent_log(repo, &base.rev, MAIN_HISTORY_DEPTH).await?;
         let tickets = landed_tickets(&commits, ticket_key_of(&self.allowed_projects), &base.branch, query);
-        Ok(MainTicketList { base_ref: base.rev, tickets })
+        let branches = self.history.unmerged_branches(repo, &base.rev).await?;
+        let open = open_tickets(branches, branch_key_of(&self.allowed_projects), &base.branch, query);
+        Ok(MainTicketList { base_ref: base.rev, open, tickets })
     }
 }
 
@@ -139,6 +154,28 @@ impl ResolveTicketScan {
             base_ref: base.rev,
             included_commits,
             excluded_commits: found.intervening,
+        })
+    }
+
+    pub async fn execute_open(&self, repo: &Path, key: &str, branch: &str) -> Result<TicketScan, PickError> {
+        let base = resolve_base(self.history.as_ref(), repo).await?;
+        let branches = self.history.unmerged_branches(repo, &base.rev).await?;
+        let ticket = find_open_ticket(branches, branch_key_of(&self.allowed_projects), &base.branch, key, branch)
+            .ok_or_else(|| PickError::NotOpen { key: key.to_owned(), branch: branch.to_owned() })?;
+        let head = ticket.tip.sha;
+        let fork = self
+            .history
+            .merge_base(repo, &base.rev, &head)
+            .await?
+            .ok_or_else(|| PickError::NoMergeBase(head.clone()))?;
+        Ok(TicketScan {
+            key: ticket.key,
+            branch: Some(ticket.tip.branch),
+            base: fork,
+            head,
+            base_ref: base.rev,
+            included_commits: Vec::new(),
+            excluded_commits: Vec::new(),
         })
     }
 

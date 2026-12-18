@@ -7,10 +7,14 @@ use super::git::{failure, run_git};
 use super::git_inspector::GitRepoInspector;
 use crate::application::ports::{BaseCandidate, MainHistory, RepoInspector, WatchError};
 use crate::domain::main_tickets::MainCommit;
+use crate::domain::open_tickets::OpenBranch;
 
 const FIELD_SEP: char = '\0';
 const FIELDS_PER_COMMIT: usize = 6;
 const LOG_FORMAT: &str = "--format=%H%x00%P%x00%an%x00%ct%x00%s%x00%B%x00";
+const BRANCH_FIELDS: usize = 5;
+const BRANCH_FORMAT: &str =
+    "--format=%(refname)%00%(objectname)%00%(authorname)%00%(committerdate:unix)%00%(contents:subject)";
 
 pub struct GitMainHistory {
     remote: String,
@@ -50,6 +54,24 @@ impl MainHistory for GitMainHistory {
         })
     }
 
+    fn unmerged_branches<'a>(
+        &'a self,
+        repo: &'a Path,
+        base_ref: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<OpenBranch>, WatchError>> {
+        Box::pin(async move {
+            checked(base_ref)?;
+            let no_merged = format!("--no-merged={base_ref}");
+            let prefix = format!("refs/remotes/{}/", self.remote);
+            let args = ["for-each-ref", no_merged.as_str(), BRANCH_FORMAT, prefix.as_str()];
+            let output = run_git(repo, &args).await?;
+            if !output.status.success() {
+                return Err(failure(&args, &output));
+            }
+            Ok(parse_branches(&String::from_utf8_lossy(&output.stdout), &prefix))
+        })
+    }
+
     fn merge_base<'a>(
         &'a self,
         repo: &'a Path,
@@ -78,6 +100,23 @@ async fn resolves(repo: &Path, rev: &str) -> bool {
     }
     let commit = format!("{rev}^{{commit}}");
     run_git(repo, &["rev-parse", "--verify", "--quiet", &commit]).await.is_ok_and(|output| output.status.success())
+}
+
+fn parse_branches(stdout: &str, prefix: &str) -> Vec<OpenBranch> {
+    stdout.lines().filter_map(|line| parse_branch(line, prefix)).collect()
+}
+
+fn parse_branch(line: &str, prefix: &str) -> Option<OpenBranch> {
+    let fields: Vec<&str> = line.splitn(BRANCH_FIELDS, FIELD_SEP).collect();
+    let [refname, sha, author, committed_at, subject] = fields.as_slice() else { return None };
+    let branch = refname.strip_prefix(prefix).filter(|branch| !branch.is_empty() && *branch != "HEAD")?;
+    Some(OpenBranch {
+        branch: branch.to_owned(),
+        sha: (*sha).to_owned(),
+        subject: (*subject).to_owned(),
+        author: (*author).to_owned(),
+        committed_at: committed_at.parse().ok()?,
+    })
 }
 
 fn parse_log(stdout: &str) -> Vec<MainCommit> {
@@ -207,6 +246,37 @@ mod tests {
 
         assert_eq!(base, Some(root));
         assert_eq!(merge.parents[1], feature_tip);
+    }
+
+    #[tokio::test]
+    async fn unmerged_branches_lists_only_remote_branches_missing_from_the_base() {
+        let (_dir, clone) = clone_of_a_remote();
+        git(&clone, &["push", "-q", "origin", "main:KAN-1-merged"]);
+        git(&clone, &["checkout", "-q", "-b", "feature/KAN-2-open"]);
+        let tip = commit(&clone, "KAN-2 open work");
+        git(&clone, &["push", "-q", "origin", "feature/KAN-2-open"]);
+        git(&clone, &["checkout", "-q", "-b", "KAN-3-local-only"]);
+        commit(&clone, "never pushed");
+        let history = GitMainHistory::new("origin", "");
+
+        let branches = history.unmerged_branches(&clone, "origin/main").await.unwrap();
+
+        assert_eq!(branches.len(), 1, "{branches:?}");
+        assert_eq!(branches[0].branch, "feature/KAN-2-open");
+        assert_eq!(branches[0].sha, tip);
+        assert_eq!(branches[0].subject, "KAN-2 open work");
+        assert_eq!(branches[0].author, "Test");
+        assert!(branches[0].committed_at > 0);
+        assert!(history.unmerged_branches(&clone, "origin/absent").await.is_err());
+        assert!(history.unmerged_branches(&clone, "main x").await.is_err());
+    }
+
+    #[test]
+    fn parse_branches_skips_the_remote_head_and_malformed_lines() {
+        let prefix = "refs/remotes/origin/";
+        let stdout = "refs/remotes/origin/HEAD\0a\0Dev\x0042\0x\nrefs/remotes/origin/b\0a\0Dev\0never\0x\nnoise\n";
+
+        assert!(parse_branches(stdout, prefix).is_empty());
     }
 
     #[test]

@@ -25,10 +25,13 @@ usage limit is reached (see "Claude authentication and usage limits").
 **Which repositories are watched.** Only repositories you import on the `/repos` page of the dashboard (admin-only)
 are watched. Scanning `repos.roots` automatically (`repos.auto_scan`) is off by default.
 
-**Manual scan (ticket picker).** "Scan now" on the `/repos` page opens a picker built only from the history of the
-repository's base branch (`main`, or `watch.base_branch` from the Settings page). It lists the tickets that landed
-on that branch, newest first, from the 20 most recent first-parent commits. Search by ticket key, branch or subject
-to reach any of the 500 most recent commits. Picking a ticket reviews exactly the change it brought into the base
+**Manual scan (ticket picker).** "Scan now" on the `/repos` page opens a picker with two kinds of tickets.
+**Open** tickets come first: remote branches not merged into the base branch (`main`, or `watch.base_branch` from the
+Settings page) whose name carries a ticket key, one row per branch. Picking one reviews the whole branch from its
+merge-base, like a push does, and works again on a commit that was already reviewed. A branch that was squash-merged
+but not deleted still shows as open.
+**Merged** tickets are those that landed on the base branch, newest first, from the 20 most recent first-parent
+commits. Search by ticket key, branch or subject to reach any of the 500 most recent commits. Picking one reviews exactly the change it brought into the base
 branch: the merge-base to the merged branch tip for merge commits, or the parent to the commit for direct commits.
 The working tree (including untracked files) is never reviewed.
 Limitation: for an octopus merge (more than two parents) only the first two parents are used, so the review covers
