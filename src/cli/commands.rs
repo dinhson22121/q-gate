@@ -51,6 +51,7 @@ pub async fn review(context: Arc<AppContext>, args: ReviewArgs) -> Result<ExitCo
         explicit_ticket: args.ticket,
         branch: None,
         ticket_in_progress: false,
+        included_commits: Vec::new(),
     };
     let progress = StderrProgress { enabled: args.format == OutputFormat::Terminal };
     let outcome = ReviewPipeline::new(context, history).run(&request, &progress).await?;

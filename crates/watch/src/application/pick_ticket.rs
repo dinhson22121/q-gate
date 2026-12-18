@@ -4,7 +4,10 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 
 use crate::application::ports::{BaseCandidate, MainHistory, WatchError};
-use crate::domain::main_tickets::{LandedTicket, LandingStyle, MAIN_HISTORY_DEPTH, find_ticket, landed_tickets};
+use crate::domain::main_tickets::{
+    InterveningCommit, LandedTicket, LandingStyle, MAIN_HISTORY_DEPTH, find_all_ticket_landings, landed_tickets,
+    pr_number,
+};
 use qgate_tickets::application::extract_ticket_key;
 
 #[derive(Debug, thiserror::Error)]
@@ -40,12 +43,22 @@ pub struct MainTicketList {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScannedCommit {
+    pub sha: String,
+    pub subject: String,
+    pub pr_number: Option<u32>,
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TicketScan {
     pub key: String,
     pub branch: Option<String>,
     pub base: String,
     pub head: String,
     pub base_ref: String,
+    pub included_commits: Vec<ScannedCommit>,
+    pub excluded_commits: Vec<InterveningCommit>,
 }
 
 fn ticket_key_of(allowed_projects: &[String]) -> impl Fn(Option<&str>, &str) -> Option<String> + '_ {
@@ -94,13 +107,39 @@ impl ResolveTicketScan {
     pub async fn execute(&self, repo: &Path, key: &str) -> Result<TicketScan, PickError> {
         let base = resolve_base(self.history.as_ref(), repo).await?;
         let commits = self.history.first_parent_log(repo, &base.rev, MAIN_HISTORY_DEPTH).await?;
-        let ticket = find_ticket(&commits, ticket_key_of(&self.allowed_projects), &base.branch, key)
+        let found = find_all_ticket_landings(&commits, ticket_key_of(&self.allowed_projects), &base.branch, key)
             .ok_or_else(|| PickError::NotOnMain { key: key.to_owned(), base_ref: base.rev.clone() })?;
-        let (range_base, head) = self.range(repo, &ticket).await?;
+        let newest = found.landings.last().expect("landings is non-empty");
+        let (range_base, head) = if found.landings.len() == 1 {
+            self.range(repo, newest).await?
+        } else {
+            let earliest = &found.landings[0];
+            let first_parent =
+                earliest.parents.first().ok_or_else(|| PickError::NoMergeBase(earliest.sha.clone()))?.clone();
+            (first_parent, newest.sha.clone())
+        };
         if range_base == head {
-            return Err(PickError::EmptyRange { key: ticket.key, base_ref: base.rev });
+            return Err(PickError::EmptyRange { key: newest.key.clone(), base_ref: base.rev });
         }
-        Ok(TicketScan { key: ticket.key, branch: ticket.branch, base: range_base, head, base_ref: base.rev })
+        let included_commits = found
+            .landings
+            .iter()
+            .map(|t| ScannedCommit {
+                sha: t.sha.clone(),
+                subject: t.subject.clone(),
+                pr_number: pr_number(&t.subject),
+                branch: t.branch.clone(),
+            })
+            .collect();
+        Ok(TicketScan {
+            key: newest.key.clone(),
+            branch: newest.branch.clone(),
+            base: range_base,
+            head,
+            base_ref: base.rev,
+            included_commits,
+            excluded_commits: found.intervening,
+        })
     }
 
     async fn range(&self, repo: &Path, ticket: &LandedTicket) -> Result<(String, String), PickError> {

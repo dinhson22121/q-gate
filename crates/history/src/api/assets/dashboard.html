@@ -341,6 +341,17 @@ button.small { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 10
           [run.provenance.model, "cli " + run.provenance.claude_cli_version, "prompt " + String(run.provenance.prompt_hash).slice(0, 12)].filter(Boolean).join(" · ")) : null),
     ];
     if (run.error) nodes.push(el("div", { class: "card bad", role: "status" }, el("strong", {}, "Error: "), run.error));
+    if (report && report.included_commits && report.included_commits.length) {
+      nodes.push(el("div", { class: "card" },
+        el("strong", {}, "Included commits / PRs (" + report.included_commits.length + ")"),
+        el("ul", { class: "reasons" }, report.included_commits.map((c) =>
+          el("li", {},
+            c.pr_number ? chip("PR #" + c.pr_number, "info") : null,
+            c.pr_number ? " " : null,
+            el("span", { class: "mono" }, shortSha(c.sha)),
+            " ",
+            c.subject || "")))));
+    }
     state.run = run;
     state.nodes = {};
     if (!report) {

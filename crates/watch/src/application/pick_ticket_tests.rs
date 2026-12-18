@@ -164,19 +164,25 @@ async fn scanning_an_octopus_merge_reviews_the_first_two_parents_only() {
 }
 
 #[tokio::test]
-async fn scanning_a_ticket_merged_twice_uses_the_newest_merge() {
+async fn scanning_a_ticket_merged_twice_spans_both_merges_and_collects_intervening() {
     let commits = vec![
-        commit("m2", &["main2", "tip2"], "Merge branch 'KAN-7-rework'"),
-        commit("m1", &["main1", "tip1"], "Merge branch 'KAN-7-first'"),
+        commit("m2", &["u1", "tip2"], "Merge pull request #49 from org/feat/KAN-7-rework"),
+        commit("u1", &["m1", "ut1"], "Merge pull request #48 from org/feat/KAN-99-other"),
+        commit("m1", &["main0", "tip1"], "Merge pull request #47 from org/feat/KAN-7-first"),
     ];
-    let mut fake = history(Some("main"), commits);
-    fake.merge_bases.insert(("main2".into(), "tip2".into()), "fork2".into());
-    fake.merge_bases.insert(("main1".into(), "tip1".into()), "fork1".into());
+    let fake = history(Some("main"), commits);
 
     let scan = ResolveTicketScan::new(shared(fake), projects()).execute(&repo(), "KAN-7").await.unwrap();
 
-    assert_eq!(scan.branch.as_deref(), Some("KAN-7-rework"));
-    assert_eq!((scan.base.as_str(), scan.head.as_str()), ("fork2", "tip2"));
+    assert_eq!(scan.branch.as_deref(), Some("feat/KAN-7-rework"));
+    assert_eq!((scan.base.as_str(), scan.head.as_str()), ("main0", "m2"));
+    assert_eq!(scan.included_commits.len(), 2);
+    assert_eq!(scan.included_commits[0].sha, "m1");
+    assert_eq!(scan.included_commits[0].pr_number, Some(47));
+    assert_eq!(scan.included_commits[1].sha, "m2");
+    assert_eq!(scan.included_commits[1].pr_number, Some(49));
+    assert_eq!(scan.excluded_commits.len(), 1);
+    assert_eq!((scan.excluded_commits[0].parent.as_str(), scan.excluded_commits[0].sha.as_str()), ("m1", "u1"));
 }
 
 #[tokio::test]

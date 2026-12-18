@@ -21,7 +21,7 @@ pub use crate::domain::checks::{CheckOutcome, CheckResult, CheckSpec};
 pub use crate::domain::feedback::{FeedbackMark, FindingFeedback};
 pub use crate::domain::finding::{Category, Confidence, Finding, PreventionRule, Severity};
 pub use crate::domain::gate::{GateDecision, GatePolicy, GateStamp, UnverifiablePolicy};
-pub use crate::domain::report::{ReviewReport, SettingsStamp, SkipReason, SkippedFile, TokenUsage};
+pub use crate::domain::report::{IncludedCommit, ReviewReport, SettingsStamp, SkipReason, SkippedFile, TokenUsage};
 pub use crate::domain::reproduce::{Demotion, Reproduce};
 pub use crate::domain::requirements::{
     AcceptanceCriterion, CriterionAssessment, CriterionStatus, EvidenceRef, HumanInput, HumanMark, Requirements,

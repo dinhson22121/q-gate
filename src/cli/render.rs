@@ -388,6 +388,7 @@ mod tests {
             notes: Vec::new(),
             unverifiable: Vec::new(),
             settings: None,
+            included_commits: Vec::new(),
         }
     }
 

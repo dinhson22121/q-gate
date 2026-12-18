@@ -30,7 +30,9 @@ impl CommitChanges for GitCommitChanges {
     fn load(&self) -> BoxFuture<'_, Result<CommitChange, SourceError>> {
         Box::pin(async move {
             let (head_sha, base_sha) = match &self.target {
-                DiffTarget::Range { base, head } => (head.clone(), Some(base.clone())),
+                DiffTarget::Range { base, head } | DiffTarget::TicketRange { base, head, .. } => {
+                    (head.clone(), Some(base.clone()))
+                }
                 DiffTarget::Commit(sha) => (sha.clone(), self.git.parent_of(sha).await?),
                 DiffTarget::Base(base) => {
                     let head = self.head().await?;

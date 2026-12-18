@@ -349,6 +349,7 @@ where
             notes,
             unverifiable,
             settings: None,
+            included_commits: Vec::new(),
         })
     }
 
@@ -384,6 +385,7 @@ where
             notes: Vec::new(),
             unverifiable,
             settings: None,
+            included_commits: Vec::new(),
         }
     }
 

@@ -86,6 +86,7 @@ pub fn report_view(findings: Vec<FindingView>, criteria: &[CriterionStatus], fai
         audited: false,
         unverifiable: Vec::new(),
         notes: Vec::new(),
+        included_commits: Vec::new(),
     }
 }
 
@@ -211,6 +212,7 @@ pub fn review_report() -> ReviewReport {
         notes: Vec::new(),
         unverifiable: Vec::new(),
         settings: None,
+        included_commits: Vec::new(),
     }
 }
 

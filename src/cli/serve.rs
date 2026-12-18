@@ -36,8 +36,8 @@ use qgate_history::api::{DashboardState, serve_on_with};
 use qgate_history::application::{RunRepository, Trigger};
 use qgate_policy::{PolicyApiState, router as policy_router};
 use qgate_redteam::api::{RedteamApiState, redteam_router};
-use qgate_review::application::NoProgress;
-use qgate_review::infrastructure::local_git::DiffTarget;
+use qgate_review::application::{IncludedCommit, NoProgress};
+use qgate_review::infrastructure::local_git::{DiffTarget, ExcludedCommit};
 use qgate_review::infrastructure::snapshot::sweep_stale_snapshots;
 use qgate_settings::api::{SettingsApiState, router as settings_router};
 use qgate_settings::application::transfer::KeyRing;
@@ -253,6 +253,7 @@ impl CommitReviewer for PipelineReviewer {
             explicit_ticket: None,
             branch: event.branch.clone(),
             ticket_in_progress: false,
+            included_commits: Vec::new(),
         };
         let outcome =
             self.pipeline.run(&request, &NoProgress).await.map_err(|e| WatchError::Review(format!("{e:#}")))?;
@@ -281,13 +282,37 @@ impl PipelineScanner {
 }
 
 fn manual_scan_request(repo: &Path, resolved: &TicketScan) -> ReviewRequest {
+    let target = if resolved.excluded_commits.is_empty() {
+        DiffTarget::Range { base: resolved.base.clone(), head: resolved.head.clone() }
+    } else {
+        DiffTarget::TicketRange {
+            base: resolved.base.clone(),
+            head: resolved.head.clone(),
+            exclude: resolved
+                .excluded_commits
+                .iter()
+                .map(|c| ExcludedCommit { parent: c.parent.clone(), sha: c.sha.clone(), subject: c.subject.clone() })
+                .collect(),
+        }
+    };
+    let included_commits = resolved
+        .included_commits
+        .iter()
+        .map(|c| IncludedCommit {
+            sha: c.sha.clone(),
+            subject: c.subject.clone(),
+            pr_number: c.pr_number,
+            branch: c.branch.clone(),
+        })
+        .collect();
     ReviewRequest {
         repo_root: repo.to_path_buf(),
-        target: DiffTarget::Range { base: resolved.base.clone(), head: resolved.head.clone() },
+        target,
         trigger: Trigger::Manual,
         explicit_ticket: Some(resolved.key.clone()),
         branch: resolved.branch.clone(),
         ticket_in_progress: false,
+        included_commits,
     }
 }
 
@@ -444,6 +469,8 @@ mod tests {
             base: "fork".into(),
             head: "tip".into(),
             base_ref: "origin/main".into(),
+            included_commits: Vec::new(),
+            excluded_commits: Vec::new(),
         };
 
         let request = manual_scan_request(Path::new("/repos/shop"), &resolved);

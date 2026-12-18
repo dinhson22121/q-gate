@@ -159,6 +159,7 @@ mod tests {
                 remedy: String::new(),
             }],
             settings: None,
+            included_commits: Vec::new(),
         };
         report.findings.push(crate::domain::finding::fixtures::finding(
             "a.go",

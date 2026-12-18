@@ -6,7 +6,8 @@ use futures::{StreamExt, TryStreamExt, stream};
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-use super::effective_base::{TempObjectStore, resolve_effective_base};
+pub use super::effective_base::ExcludedCommit;
+use super::effective_base::{TempObjectStore, resolve_effective_base, resolve_excluded_base};
 use super::unified_diff::parse_unified_diff;
 use crate::application::ports::{ChangeSource, SourceError};
 use crate::domain::change_set::{ChangeSet, ChangeStatus, DiffLine, FileChange, Hunk};
@@ -47,6 +48,7 @@ pub enum DiffTarget {
     Base(String),
     Commit(String),
     Range { base: String, head: String },
+    TicketRange { base: String, head: String, exclude: Vec<ExcludedCommit> },
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +81,14 @@ impl LocalGit {
             DiffTarget::Range { base, head } => {
                 validate_rev(base)?;
                 validate_rev(head)?;
+            }
+            DiffTarget::TicketRange { base, head, exclude } => {
+                validate_rev(base)?;
+                validate_rev(head)?;
+                for ex in exclude {
+                    validate_rev(&ex.parent)?;
+                    validate_rev(&ex.sha)?;
+                }
             }
         }
         Ok(Self { root, target })
@@ -262,6 +272,20 @@ impl LocalGit {
         Ok(ChangeSet { files, notes: effective.notes })
     }
 
+    async fn load_ticket_range(
+        &self,
+        base: &str,
+        head: &str,
+        exclude: &[ExcludedCommit],
+    ) -> Result<ChangeSet, SourceError> {
+        let base = self.resolve_commit(base).await?;
+        let head = self.resolve_commit(head).await?;
+        let effective = resolve_excluded_base(&self.root, &base, exclude).await?;
+        let files = self.diff_with_objects(&[&effective.rev, &head], effective.objects.as_ref()).await?;
+        let files = self.with_contents(files, ContentOrigin::Commit(&head)).await?;
+        Ok(ChangeSet { files, notes: effective.notes })
+    }
+
     async fn untracked_files(&self, root: &Path) -> Result<Vec<FileChange>, SourceError> {
         let stdout = self.git(&["ls-files", "--others", "--exclude-standard", "-z"]).await?;
         let paths: Vec<&str> = stdout.split('\0').filter(|p| !p.is_empty()).collect();
@@ -357,6 +381,7 @@ impl ChangeSource for LocalGit {
             DiffTarget::WorkingTree | DiffTarget::Base(_) => self.load_working_tree().await,
             DiffTarget::Commit(rev) => self.load_commit(rev).await,
             DiffTarget::Range { base, head } => self.load_range(base, head).await,
+            DiffTarget::TicketRange { base, head, exclude } => self.load_ticket_range(base, head, exclude).await,
         }
     }
 }
@@ -946,5 +971,95 @@ mod tests {
         assert_eq!(git.tree_id_at(&first, "missing").await.unwrap(), None);
         assert!(git.tree_id_at(&first, "").await.unwrap().is_some(), "root tree");
         assert!(matches!(git.object_id_at(&first, "../x").await, Err(SourceError::InvalidInput(_))));
+    }
+
+    #[tokio::test]
+    async fn ticket_range_reviews_both_ticket_merges_and_excludes_intervening_unrelated_merge() {
+        let dir = init_repo();
+        write(&dir, "base.txt", b"base\n");
+        let base = commit_all(&dir, "initial");
+
+        sh_git(dir.path(), &["checkout", "-q", "-b", "feat/QES-69-part1"]);
+        write(&dir, "qes69_part1.rs", b"pub fn one() {}\n");
+        commit_all(&dir, "QES-69 part 1");
+        sh_git(dir.path(), &["checkout", "-q", "main"]);
+        sh_git(
+            dir.path(),
+            &["merge", "--no-ff", "-q", "-m", "Merge pull request #47 from org/feat/QES-69-part1", "feat/QES-69-part1"],
+        );
+        let m1 = sh_git(dir.path(), &["rev-parse", "HEAD"]);
+
+        sh_git(dir.path(), &["checkout", "-q", "-b", "feat/QES-70-other"]);
+        write(&dir, "unrelated.rs", b"pub fn other() {}\n");
+        commit_all(&dir, "QES-70 unrelated");
+        sh_git(dir.path(), &["checkout", "-q", "main"]);
+        sh_git(
+            dir.path(),
+            &["merge", "--no-ff", "-q", "-m", "Merge pull request #48 from org/feat/QES-70-other", "feat/QES-70-other"],
+        );
+        let u1 = sh_git(dir.path(), &["rev-parse", "HEAD"]);
+
+        sh_git(dir.path(), &["checkout", "-q", "-b", "feat/QES-69-part2"]);
+        write(&dir, "qes69_part2.rs", b"pub fn two() {}\n");
+        commit_all(&dir, "QES-69 part 2");
+        sh_git(dir.path(), &["checkout", "-q", "main"]);
+        sh_git(
+            dir.path(),
+            &["merge", "--no-ff", "-q", "-m", "Merge pull request #49 from org/feat/QES-69-part2", "feat/QES-69-part2"],
+        );
+        let m2 = sh_git(dir.path(), &["rev-parse", "HEAD"]);
+
+        let set = load(
+            &dir,
+            DiffTarget::TicketRange {
+                base: base.clone(),
+                head: m2.clone(),
+                exclude: vec![ExcludedCommit {
+                    parent: m1.clone(),
+                    sha: u1.clone(),
+                    subject: "Merge pull request #48 from org/feat/QES-70-other".into(),
+                }],
+            },
+        )
+        .await;
+        let paths: Vec<&str> = set.files.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"qes69_part1.rs"), "{paths:?}");
+        assert!(paths.contains(&"qes69_part2.rs"), "{paths:?}");
+        assert!(!paths.contains(&"unrelated.rs"), "unrelated merge must be excluded: {paths:?}");
+        assert!(set.notes.iter().any(|n| n.contains("excluded 1 unrelated commit")));
+    }
+
+    #[tokio::test]
+    async fn ticket_range_falls_back_cleanly_on_conflict_or_cap_exceeded() {
+        let dir = init_repo();
+        write(&dir, "shared.txt", b"v0\n");
+        let base = commit_all(&dir, "initial");
+        write(&dir, "shared.txt", b"v1-ticket\n");
+        let m1 = commit_all(&dir, "QES-69 part 1");
+        write(&dir, "shared.txt", b"v2-unrelated\n");
+        let u1 = commit_all(&dir, "QES-70 conflict");
+        write(&dir, "shared.txt", b"v3-ticket\n");
+        let m2 = commit_all(&dir, "QES-69 part 2");
+
+        let conflict = load(
+            &dir,
+            DiffTarget::TicketRange {
+                base: base.clone(),
+                head: m2.clone(),
+                exclude: vec![ExcludedCommit {
+                    parent: m1.clone(),
+                    sha: u1.clone(),
+                    subject: "QES-70 conflict".into(),
+                }],
+            },
+        )
+        .await;
+        assert!(conflict.files.iter().any(|f| f.path == "shared.txt"));
+        assert!(conflict.notes.iter().any(|n| n.contains("merge conflict")), "{:?}", conflict.notes);
+
+        let too_many: Vec<ExcludedCommit> =
+            (0..51).map(|i| ExcludedCommit { parent: m1.clone(), sha: u1.clone(), subject: format!("u{i}") }).collect();
+        let capped = load(&dir, DiffTarget::TicketRange { base, head: m2, exclude: too_many }).await;
+        assert!(capped.notes.iter().any(|n| n.contains("above cap of 50")), "{:?}", capped.notes);
     }
 }

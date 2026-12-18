@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use super::agent_view::{AgentReportView, TicketContextView};
 use qgate_review::application::{
-    Category, Confidence, CriterionStatus, HumanMark, Severity, Unverifiable, UnverifiableReason,
+    Category, Confidence, CriterionStatus, HumanMark, IncludedCommit, Severity, Unverifiable, UnverifiableReason,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -34,6 +34,8 @@ pub struct ReportView {
     pub unverifiable: Vec<Unverifiable>,
     #[serde(default)]
     pub notes: Vec<String>,
+    #[serde(default)]
+    pub included_commits: Vec<IncludedCommit>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

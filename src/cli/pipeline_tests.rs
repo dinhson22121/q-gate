@@ -133,6 +133,7 @@ async fn commit_review_runs_checks_verifies_findings_and_records_history() {
         explicit_ticket: None,
         branch: None,
         ticket_in_progress: false,
+        included_commits: Vec::new(),
     };
     let outcome = pipeline.run(&request, &NoProgress).await.unwrap();
     let report = &outcome.report;
@@ -201,6 +202,7 @@ async fn review_error_is_recorded_and_returned() {
         explicit_ticket: Some("not a key".into()),
         branch: None,
         ticket_in_progress: false,
+        included_commits: Vec::new(),
     };
     let error = pipeline.run(&request, &NoProgress).await.err().expect("invalid ignore pattern fails");
     assert!(format!("{error:#}").contains("a["));
@@ -233,6 +235,7 @@ async fn a_repository_qgate_toml_is_ignored_and_the_report_records_the_settings_
         explicit_ticket: None,
         branch: None,
         ticket_in_progress: false,
+        included_commits: Vec::new(),
     };
 
     let outcome = ReviewPipeline::new(context, None).run(&request, &NoProgress).await.unwrap();
@@ -260,6 +263,7 @@ async fn a_review_snapshots_the_settings_once_so_later_saves_do_not_change_a_run
         explicit_ticket: None,
         branch: None,
         ticket_in_progress: false,
+        included_commits: Vec::new(),
     };
 
     let outcome = ReviewPipeline::new(context.clone(), None)
@@ -294,6 +298,7 @@ async fn quality_and_regression_flags_from_the_server_settings_skip_their_checks
                 explicit_ticket: None,
                 branch: None,
                 ticket_in_progress: false,
+                included_commits: Vec::new(),
             };
             let server = pipeline.context.server();
             let cache = ReviewCache::open(&data.join("qgate.db"), true);
@@ -378,6 +383,7 @@ async fn a_rate_limited_preflight_aborts_the_review_before_any_agent_and_records
         explicit_ticket: None,
         branch: None,
         ticket_in_progress: false,
+        included_commits: Vec::new(),
     };
 
     let error = pipeline.run(&request, &NoProgress).await.err().expect("a rate-limited review must not pass");
