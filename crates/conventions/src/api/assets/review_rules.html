@@ -255,17 +255,23 @@ th { color: var(--muted); font-weight: 600; white-space: nowrap; }
 
   const button = (label, onclick, cls) => el("button", { type: "button", class: cls || "ghost", onclick }, label);
 
-  function globalRow(rule) {
+  function confirmButton(label, question, cls, run) {
     let armed = false;
-    const remove = button("Remove", (event) => {
-      if (!armed) {
-        armed = true;
-        event.currentTarget.textContent = "Remove for all repositories?";
-        event.currentTarget.className = "danger";
+    const confirmed = attempt(run);
+    return button(label, (event) => {
+      if (armed) {
+        confirmed();
         return;
       }
-      attempt(async () => showGlobal(await call("DELETE", "/api/rules/global/" + encodeURIComponent(rule.id))))();
+      armed = true;
+      event.currentTarget.textContent = question;
+      event.currentTarget.className = cls;
     });
+  }
+
+  function globalRow(rule) {
+    const remove = confirmButton("Remove", "Remove for all repositories?", "danger",
+      async () => showGlobal(await call("DELETE", "/api/rules/global/" + encodeURIComponent(rule.id))));
     return ruleRow(rule, "global", [button("Edit", () => edit(rule.id)), remove], false);
   }
 
@@ -280,9 +286,12 @@ th { color: var(--muted); font-weight: 600; white-space: nowrap; }
       await call("POST", rulebookPath() + "/rules/" + encodeURIComponent(rule.id) + "/decision", { status });
       await load();
     });
+    const makeGlobal = async () => showRepository(await call("POST",
+      "/api/rules/repo/" + encodeURIComponent(state.repo) + "/rules/" + encodeURIComponent(rule.id) + "/make-global", { title: rule.title }));
     return ruleRow(rule, rule.kind === "team" ? "team" : "learned", [
       rule.status !== "approved" && button("Approve", decide("approved"), "primary"),
       button("Edit", () => edit(rule.id)),
+      rule.status !== "rejected" && confirmButton("Make global", "Apply to all repositories?", "primary", makeGlobal),
       rule.status !== "rejected" && button("Reject", decide("rejected")),
     ], false);
   }

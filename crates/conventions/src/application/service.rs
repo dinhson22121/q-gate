@@ -29,7 +29,7 @@ fn with_registry<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
     f(&mut registry)
 }
 
-fn build_lock(repo: &str) -> Arc<AsyncMutex<()>> {
+pub(super) fn build_lock(repo: &str) -> Arc<AsyncMutex<()>> {
     with_registry(|r| r.locks.entry(repo.to_string()).or_default().clone())
 }
 
