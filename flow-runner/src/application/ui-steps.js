@@ -1,6 +1,6 @@
 import { assertRequestAllowed } from '../domain/allowlist.js';
 import { BlockedError } from '../domain/errors.js';
-import { containsSecretPlaceholder, resolveSecretString } from '../domain/secrets.js';
+import { containsPasswordPlaceholder, resolveSecretString } from '../domain/secrets.js';
 import { joinUrl } from '../domain/url.js';
 
 export function runUiAction(action, ctx) {
@@ -11,9 +11,8 @@ export function runUiAction(action, ctx) {
     case 'open_page':
       return openPage(action, ctx);
     case 'fill': {
-      const sensitive = containsSecretPlaceholder(action.value);
-      const resolved = sensitive ? resolveSecretString(action.value, ctx.secrets) : action.value;
-      return ctx.ui.fill(action.target, resolved, { sensitive });
+      const masked = containsPasswordPlaceholder(action.value);
+      return ctx.ui.fill(action.target, resolveSecretString(action.value, ctx.secrets), { masked });
     }
     case 'click':
       return ctx.ui.click(action.target);

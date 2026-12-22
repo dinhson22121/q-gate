@@ -20,12 +20,13 @@ export function environment(overrides = {}) {
   };
 }
 
-export function runDocument({ steps, environment: env = environment(), outputDir = '/tmp/flow-runner-test', stepTimeoutMs } = {}) {
+export function runDocument({ steps, environment: env = environment(), outputDir = '/tmp/flow-runner-test', stepTimeoutMs, secrets } = {}) {
   return {
     flow: { title: 'Test flow', steps },
     environment: env,
     output_dir: outputDir,
     ...(stepTimeoutMs === undefined ? {} : { step_timeout_ms: stepTimeoutMs }),
+    ...(secrets === undefined ? {} : { secrets }),
   };
 }
 

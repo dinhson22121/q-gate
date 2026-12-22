@@ -10,6 +10,7 @@ import {
   scrubString,
   scrubValue,
   secretValues,
+  typesSecret,
 } from '../../src/domain/secrets.js';
 import { createUiDriver } from '../../src/infrastructure/ui-driver.js';
 
@@ -90,32 +91,30 @@ describe('secrets resolution and scrubbing', () => {
     assert.equal(dumped.includes('***'), true);
   });
 
-  it('pauses tracing only around sensitive fill steps', async () => {
-    const calls = [];
-    const locator = {
-      first: () => ({ waitFor: async () => {} }),
-      count: async () => 1,
-      fill: async (val) => {
-        calls.push(`fill:${val}`);
-      },
-    };
-    const page = { getByLabel: () => locator };
-    const guard = { assertContained: () => {}, refusedNote: () => '' };
-    const ui = createUiDriver(page, guard, {
-      outputDir: '/tmp',
-      timeoutMs: 1000,
-      withoutTracing: async (work) => {
-        calls.push('pause');
-        try {
-          return await work();
-        } finally {
-          calls.push('resume');
-        }
-      },
+  it('types a password only into a password field', async () => {
+    const filled = [];
+    const page = (type) => ({
+      getByLabel: () => ({
+        first: () => ({ waitFor: async () => {} }),
+        count: async () => 1,
+        getAttribute: async () => type,
+        fill: async (value) => filled.push(value),
+      }),
     });
+    const guard = { assertContained: () => {}, refusedNote: () => '' };
+    const uiFor = (type) => createUiDriver(page(type), guard, { outputDir: '/tmp', timeoutMs: 1000 });
+    const target = { kind: 'label', text: 'Password' };
 
-    await ui.fill({ kind: 'label', text: 'Note' }, 'normal', { sensitive: false });
-    await ui.fill({ kind: 'label', text: 'Password' }, 'pw123', { sensitive: true });
-    assert.deepEqual(calls, ['fill:normal', 'pause', 'fill:pw123', 'resume']);
+    await uiFor('text').fill(target, 'note');
+    await uiFor('password').fill(target, 'pw123', { masked: true });
+    await assert.rejects(uiFor('text').fill(target, 'pw123', { masked: true }), /not a password field/);
+    await assert.rejects(uiFor(null).fill(target, 'pw123', { masked: true }), /not a password field/);
+    assert.deepEqual(filled, ['note', 'pw123']);
+  });
+
+  it('knows which flows type a secret into the page', () => {
+    const fill = (value) => ({ action: { kind: 'fill', value } });
+    assert.equal(typesSecret([fill('2'), { action: { kind: 'click' } }]), false);
+    assert.equal(typesSecret([fill('2'), fill('{{secret.username}}')]), true);
   });
 });

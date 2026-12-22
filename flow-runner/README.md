@@ -27,7 +27,7 @@ One JSON event per line on stdout, nothing else. Diagnostics go to stderr.
 
 Outcomes: `passed`, `failed` (the app answered and did not behave as expected), `blocked` (it could not be checked: network, timeout connecting, refused host, invalid input, missing browser). Exit code: 0 passed, 1 failed, 2 blocked.
 
-Evidence in `output_dir`: `NN-<step id>.png` for page steps, `NN-<step id>.json` for API steps, one `video.webm` and one `trace.zip` when the flow has a page step.
+Evidence in `output_dir`: `NN-<step id>.png` for page steps, `NN-<step id>.json` for API steps, one `video.webm` and one `trace.zip` when the flow has a page step. A flow that types a secret has no `trace.zip`.
 
 ## Limits
 

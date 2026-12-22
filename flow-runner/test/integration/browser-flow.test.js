@@ -1,6 +1,6 @@
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runFlowFromText } from '../../src/application/run-flow.js';
@@ -77,6 +77,28 @@ describe('flow runner against a real app and Chromium', () => {
     const files = await readdir(dir);
     assert.ok(files.includes('03-open-shop.png'));
     assert.ok(files.includes('01-stock-before.json'));
+  });
+
+  test('a login flow leaves no trace and no secret in its text evidence', { timeout: TIMEOUT_MS }, async () => {
+    const dir = await mkdtemp(join(outputDir, 'login-'));
+    const secrets = { username: 'flow-user', password: 'Flow-Pw-7391' };
+    const steps = [
+      step('open-login', { kind: 'open_page', path: '/login' }),
+      step('user', { kind: 'fill', target: { label: { text: 'User' } }, value: '{{secret.username}}' }),
+      step('password', { kind: 'fill', target: { label: { text: 'Password' } }, value: '{{secret.password}}' }),
+      step('sign-in', { kind: 'click', target: { role: { role: 'button', name: 'Sign in' } } }, 'writes'),
+      step('welcome', { kind: 'check', check: { type: 'text_visible', text: 'Welcome' } }),
+    ];
+    const { result, events } = await runWith(runText({ steps, environment: env(app.url), outputDir: dir, secrets }));
+    assert.equal(result.outcome, 'passed');
+    assert.equal(result.trace, null);
+    assert.equal(result.video, 'video.webm');
+    const files = await readdir(dir);
+    assert.ok(!files.includes('trace.zip'));
+    assert.ok(files.includes('01-open-login.png'));
+    const contents = await Promise.all(files.map((name) => readFile(join(dir, name))));
+    assert.ok(contents.every((content) => !content.includes(secrets.password)));
+    assert.ok(!JSON.stringify(events).includes(secrets.password));
   });
 
   test('the same flow against a stock bug fails at the wait step', { timeout: TIMEOUT_MS }, async () => {

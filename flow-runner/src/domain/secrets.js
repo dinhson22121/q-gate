@@ -49,6 +49,14 @@ export function containsSecretPlaceholder(text) {
   return typeof text === 'string' && text.includes('{{');
 }
 
+export function containsPasswordPlaceholder(text) {
+  return typeof text === 'string' && text.includes('{{secret.password}}');
+}
+
+export function typesSecret(steps) {
+  return steps.some(({ action }) => action.kind === 'fill' && containsSecretPlaceholder(action.value));
+}
+
 export function resolveSecretString(text, secrets) {
   if (!containsSecretPlaceholder(text)) {
     return text;
