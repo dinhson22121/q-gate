@@ -11,7 +11,7 @@
 @media (max-width: 480px) { main { padding-left: 0; padding-right: 0; } }
 .hint { color: var(--muted); font-size: 14px; margin: -2px 0 14px; }
 .search-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 12px; }
-.search-field { flex: 1 1 320px; display: flex; align-items: center; gap: 10px; margin: 0; padding: 0 14px; border: 1.5px solid var(--border); border-radius: 12px; background: var(--input-bg); color: var(--muted); }
+.search-field { flex: 0 1 33%; min-width: 240px; display: flex; align-items: center; gap: 10px; margin: 0; padding: 0 14px; border: 1.5px solid var(--border); border-radius: 12px; background: var(--input-bg); color: var(--muted); }
 .search-field:focus-within { border-color: var(--primary); }
 .search-field input { flex: 1; min-width: 0; height: 44px; padding: 0; border: 0; background: none; font-size: 16px; outline: none; color: var(--text); }
 .search-bar button { display: inline-flex; align-items: center; gap: 8px; height: 46px; padding: 0 16px; font-size: 15px; }
@@ -45,7 +45,7 @@
 .scan-link { font-size: 13px; font-weight: 600; margin-left: auto; }
 .picker { flex: 1 1 100%; display: flex; flex-direction: column; gap: 10px; background: var(--sub); border: 1px solid var(--line); border-radius: 14px; padding: 12px; box-shadow: var(--shadow-sm); margin: 0 0 2px; }
 .picker-head { display: flex; gap: 8px; align-items: center; }
-.picker-head input { flex: 1 1 auto; min-width: 0; }
+.picker-head input { flex: 0 1 33%; min-width: 240px; }
 .picker-status { margin: 0; font-size: 13px; color: var(--muted); }
 .picker-status.bad { color: var(--bad-fg); font-weight: 500; }
 .ticket-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
