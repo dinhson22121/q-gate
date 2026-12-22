@@ -9,6 +9,7 @@ use serde_json::json;
 use super::EvidenceApiState;
 use crate::application::EvidenceError;
 use crate::domain::environment::EnvironmentDraft;
+use qgate_tickets::application::TicketError;
 
 pub(super) type ApiResult = Result<Response<Body>, ApiError>;
 
@@ -25,6 +26,10 @@ impl ApiError {
 
     pub(super) fn bad_request(message: &str) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
+    }
+
+    pub(super) fn unavailable(message: &str) -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, message)
     }
 
     pub(super) fn internal() -> Self {
@@ -51,9 +56,16 @@ impl From<EvidenceError> for ApiError {
             EvidenceError::PartNotFound => Self::new(StatusCode::NOT_FOUND, "the run has no such part"),
             EvidenceError::FileNotFound => Self::new(StatusCode::NOT_FOUND, "evidence file not found"),
             EvidenceError::InvalidFile(_) => Self::bad_request("evidence file name or type is not served"),
+            EvidenceError::FlowNotFound => {
+                Self::new(StatusCode::NOT_FOUND, "no flow for this part: generate the flows first")
+            }
+            EvidenceError::FlowPlan(error) => Self::new(StatusCode::CONFLICT, &error.to_string()),
+            EvidenceError::Tickets(error) => ticket_failure(&error),
             EvidenceError::StorageUnavailable(status) => Self::new(StatusCode::CONFLICT, status.describe()),
             EvidenceError::ComponentUnavailable(detail) => Self::new(StatusCode::SERVICE_UNAVAILABLE, &detail),
-            EvidenceError::ComponentInstall(detail) | EvidenceError::Execution(detail) => {
+            EvidenceError::ComponentInstall(detail)
+            | EvidenceError::Execution(detail)
+            | EvidenceError::Generation(detail) => {
                 eprintln!("qgate evidence: {detail}");
                 Self::new(StatusCode::BAD_GATEWAY, &detail)
             }
@@ -63,6 +75,17 @@ impl From<EvidenceError> for ApiError {
             }
         }
     }
+}
+
+fn ticket_failure(error: &TicketError) -> ApiError {
+    let status = match error {
+        TicketError::NotFound(_) => StatusCode::NOT_FOUND,
+        TicketError::NotTestable(_) => StatusCode::BAD_REQUEST,
+        TicketError::Unauthorized(_) => StatusCode::CONFLICT,
+        TicketError::Unavailable(_) | TicketError::Config(_) => StatusCode::SERVICE_UNAVAILABLE,
+        TicketError::Invalid(_) => StatusCode::BAD_GATEWAY,
+    };
+    ApiError::new(status, &error.to_string())
 }
 
 pub(super) async fn blocking<T, F>(work: F) -> Result<T, ApiError>
@@ -77,7 +100,7 @@ where
     result.map_err(ApiError::from)
 }
 
-fn parse_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
+pub(super) fn parse_body<T: DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
     serde_json::from_slice(body).map_err(|err| ApiError::bad_request(&format!("invalid request body: {err}")))
 }
 

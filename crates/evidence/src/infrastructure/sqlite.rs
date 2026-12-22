@@ -35,6 +35,18 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX evidence_runs_ticket ON evidence_runs (ticket);
 ",
+    "
+    CREATE TABLE evidence_flow_plans (
+        ticket       TEXT NOT NULL,
+        part         TEXT NOT NULL,
+        flow         TEXT NOT NULL,
+        ac_hash      TEXT NOT NULL,
+        status       TEXT NOT NULL,
+        generated_at TEXT NOT NULL,
+        approved_at  TEXT,
+        UNIQUE (ticket, part)
+    );
+",
 ];
 
 const COLUMNS: &str = "id, name, kind, ui_url, api_url, extra_hosts, production_enabled";

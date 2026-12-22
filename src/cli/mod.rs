@@ -6,6 +6,7 @@ mod commands;
 mod dashboard_url;
 mod doctor;
 mod eval;
+mod evidence_flows;
 mod fingerprint;
 mod merge_watch;
 mod pipeline;

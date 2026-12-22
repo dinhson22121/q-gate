@@ -7,6 +7,7 @@ mod flow_actions;
 pub mod flow_event;
 #[cfg(test)]
 pub mod flow_fixtures;
+pub mod flow_plan;
 pub mod flow_validation;
 pub mod layout;
 pub mod run;
