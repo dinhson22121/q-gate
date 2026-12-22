@@ -121,6 +121,8 @@ pub enum TeamRuleError {
     StaleReference(String),
     #[error("the rulebook already has the maximum of {MAX_RULES} rules")]
     Full,
+    #[error("a different global rule is already named \"{0}\"; edit that one or rename this rule first")]
+    AlreadyGlobal(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +173,16 @@ impl Rulebook {
         self.rule(id)?;
         let rules = self.rules.iter().map(|r| if r.id == id { Rule { status, ..r.clone() } } else { r.clone() });
         Some(Self { rules: rules.collect(), ..self.clone() })
+    }
+
+    pub fn without_rule(&self, target: &RuleRef) -> Result<(Rule, Self), TeamRuleError> {
+        let mut rules = self.rules.clone();
+        let index = rules
+            .iter()
+            .position(|r| r.id == target.id && normalize_title(&r.title) == normalize_title(&target.title))
+            .ok_or_else(|| TeamRuleError::StaleReference(target.id.clone()))?;
+        let taken = rules.remove(index);
+        Ok((taken, Self { rules, ..self.clone() }))
     }
 
     pub fn empty(repo: String, created_at: DateTime<Utc>) -> Self {

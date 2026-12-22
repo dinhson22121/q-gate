@@ -7,7 +7,7 @@ use chrono::Utc;
 
 use super::fakes::{FakeModel, MemoryRepo, MemoryStore};
 use super::*;
-use crate::domain::rulebook::{FileLine, RuleDraft, RuleKind, RuleStatus, Rulebook};
+use crate::domain::rulebook::{FileLine, RuleDraft, RuleKind, RuleRef, RuleStatus, Rulebook};
 use qgate_review::application::agent_ports::{AgentInput, ArchitectureReviewer};
 use qgate_review::application::{RuleComplianceStatus, UncheckedFile};
 use qgate_review::domain::change_set::FileChange;
@@ -475,4 +475,46 @@ async fn unknown_global_rules_are_reported() {
     assert!(matches!(h.service.remove_global_rule("G1").await, Err(ConventionsError::NotFound(_))));
     let switched = h.service.set_global_rule_enabled("/repos/a", "G1", false).await;
     assert!(matches!(switched, Err(ConventionsError::NotFound(_))));
+}
+
+#[tokio::test]
+async fn a_repository_rule_made_global_leaves_the_repository_for_good() {
+    let h = standard("make-global");
+    let key = repo_key(&h.root);
+    let book = h.service.current(&h.root, 7).await.unwrap();
+    let rule = book.rules[0].clone();
+    let target = RuleRef { id: rule.id.clone(), title: rule.title.clone() };
+
+    let rules = h.service.make_rule_global(&key, target.clone()).await.unwrap();
+
+    assert_eq!(rules.global.rules[0].title, rule.title);
+    assert!(rules.turned_off.is_empty());
+    assert!(rules.rulebook.unwrap().rules.iter().all(|r| r.title != rule.title));
+    let other = effective_rulebook(h.store.as_ref(), "/repos/other").unwrap().unwrap();
+    assert_eq!(other.rules[0].title, rule.title, "every repository gets the rule");
+
+    h.service.learn(&h.root).await.unwrap();
+    let relearned = h.service.load(&key).await.unwrap().unwrap();
+    let copy = relearned.rules.iter().find(|r| r.title == rule.title).unwrap();
+    assert_eq!(copy.status, RuleStatus::Rejected, "learning again does not bring the rule back");
+}
+
+#[tokio::test]
+async fn a_rule_that_cannot_be_made_global_changes_nothing() {
+    let h = standard("make-global-conflict");
+    let key = repo_key(&h.root);
+    let book = h.service.current(&h.root, 7).await.unwrap();
+    let target = RuleRef { id: book.rules[0].id.clone(), title: book.rules[0].title.clone() };
+    let different = TeamRule { description: "Something else".into(), ..global_rule(&target.title) };
+    let global = h.service.save_global_rules(vec![different]).await.unwrap();
+
+    let clash = h.service.make_rule_global(&key, target).await;
+    assert!(matches!(clash, Err(ConventionsError::Conflict(_))));
+    let stale = RuleRef { id: "R1".into(), title: "Renamed".into() };
+    assert!(matches!(h.service.make_rule_global(&key, stale.clone()).await, Err(ConventionsError::Conflict(_))));
+    let unknown = h.service.make_rule_global("/repos/none", stale).await;
+    assert!(matches!(unknown, Err(ConventionsError::NotFound(_))));
+
+    assert_eq!(h.service.global_rules().await.unwrap(), global);
+    assert_eq!(h.service.load(&key).await.unwrap().unwrap(), book);
 }

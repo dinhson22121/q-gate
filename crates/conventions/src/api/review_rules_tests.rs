@@ -117,3 +117,23 @@ async fn repository_requests_are_validated() {
     let garbage = server.post(&path).body("{}").send().await.unwrap();
     assert_eq!(garbage.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn a_repository_rule_is_made_global() {
+    let server = TestServer::start().await;
+    let (_, before) = server.get_json(&repo_view(&server.repo)).await;
+    let rule = &before["rulebook"]["rules"][0];
+    let path = format!("/api/rules/repo/{}/rules/{}/make-global", encoded(&server.repo), rule["id"].as_str().unwrap());
+
+    let garbage = server.post(&path).body("{}").send().await.unwrap();
+    assert_eq!(garbage.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let body = json!({ "title": rule["title"] });
+    let response = server.post(&path).json(&body).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let view: Value = response.json().await.unwrap();
+    assert_eq!(view["global"][0]["rule"]["title"], rule["title"]);
+    assert_eq!(view["global"][0]["enabled"], true);
+    assert_eq!(view["rulebook"]["rules"].as_array().unwrap().len(), 1);
+    assert_eq!(server.post(&path).json(&body).send().await.unwrap().status(), StatusCode::CONFLICT);
+}

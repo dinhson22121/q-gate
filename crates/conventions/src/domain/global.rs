@@ -21,6 +21,21 @@ impl GlobalRules {
         Ok(Self { rules })
     }
 
+    pub fn with_shared(&self, rule: &Rule) -> Result<Self, TeamRuleError> {
+        let title = normalize_title(&rule.title);
+        let same_title = self.rules.iter().find(|r| normalize_title(&r.title) == title);
+        if same_title.is_some_and(|r| r.description != rule.description || r.scope_globs != rule.scope_globs) {
+            return Err(TeamRuleError::AlreadyGlobal(rule.title.clone()));
+        }
+        self.with_rules(&[TeamRule {
+            replaces: None,
+            title: rule.title.clone(),
+            description: rule.description.clone(),
+            scope_globs: rule.scope_globs.clone(),
+            status: RuleStatus::Approved,
+        }])
+    }
+
     pub fn replaced_by(&self, writes: &[TeamRule]) -> Result<Self, TeamRuleError> {
         let titles: HashSet<String> = writes.iter().map(|w| normalize_title(&w.title)).collect();
         let kept = self.rules.iter().filter(|r| titles.contains(&normalize_title(&r.title))).cloned().collect();
@@ -72,6 +87,10 @@ mod tests {
         Rulebook::empty("/repos/a".into(), Utc::now()).with_team_rules(&writes).unwrap().0
     }
 
+    fn reference(id: &str, title: &str) -> RuleRef {
+        RuleRef { id: id.into(), title: title.into() }
+    }
+
     fn ids(book: &Rulebook) -> Vec<&str> {
         book.rules.iter().map(|r| r.id.as_str()).collect()
     }
@@ -96,6 +115,36 @@ mod tests {
         let found: Vec<(&str, &str)> = replaced.rules.iter().map(|r| (r.id.as_str(), r.title.as_str())).collect();
         assert_eq!(found, [("G2", "no COMMENTS"), ("G3", "Money is decimal")]);
         assert!(rules.replaced_by(&[]).unwrap().rules.is_empty());
+    }
+
+    #[test]
+    fn a_shared_repository_rule_becomes_an_approved_global_rule() {
+        let (rule, _) = book(&["No comments"]).without_rule(&reference("R1", "no comments")).unwrap();
+        let shared = global(&["Domain is pure"]).with_shared(&Rule { status: RuleStatus::Proposed, ..rule }).unwrap();
+        let added = shared.rule("G2").unwrap();
+        assert_eq!(
+            (added.title.as_str(), added.status, added.kind),
+            ("No comments", RuleStatus::Approved, RuleKind::Team)
+        );
+    }
+
+    #[test]
+    fn sharing_reuses_an_identical_global_rule_and_never_overwrites_a_different_one() {
+        let rules = global(&["No comments"]);
+        let same = rules.rules[0].clone();
+        assert_eq!(rules.with_shared(&same).unwrap(), rules);
+        let other = Rule { description: "Only in tests.".into(), ..same };
+        assert_eq!(rules.with_shared(&other), Err(TeamRuleError::AlreadyGlobal("No comments".into())));
+    }
+
+    #[test]
+    fn taking_a_rule_out_of_a_repository_needs_the_current_id_and_title() {
+        let rules = book(&["No comments", "Money is decimal"]);
+        let (taken, rest) = rules.without_rule(&reference("R1", "No comments")).unwrap();
+        assert_eq!(taken.title, "No comments");
+        assert_eq!(ids(&rest), ["R2"]);
+        let stale = rules.without_rule(&reference("R1", "Money is decimal"));
+        assert_eq!(stale.unwrap_err(), TeamRuleError::StaleReference("R1".into()));
     }
 
     #[test]

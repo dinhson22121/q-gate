@@ -6,10 +6,10 @@ use chrono::Utc;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::build::blocking;
-use super::ports::{ConventionsError, RulebookStore};
-use super::service::RulebookService;
+use super::ports::{ConventionsError, RuleDecision, RulebookStore};
+use super::service::{RulebookService, build_lock};
 use crate::domain::global::GlobalRules;
-use crate::domain::rulebook::{Rule, Rulebook, TeamRule, TeamRuleError, normalize_title};
+use crate::domain::rulebook::{Rule, RuleRef, RuleStatus, Rulebook, TeamRule, TeamRuleError, normalize_title};
 
 static GLOBAL_WRITES: LazyLock<AsyncMutex<()>> = LazyLock::new(AsyncMutex::default);
 
@@ -83,6 +83,31 @@ impl RulebookService {
             let updated = change(store.global_rules()?).map_err(|e| ConventionsError::Conflict(e.to_string()))?;
             store.save_global_rules(&updated)?;
             Ok(updated)
+        })
+        .await
+    }
+
+    pub async fn make_rule_global(&self, repo: &str, target: RuleRef) -> Result<RepositoryRules, ConventionsError> {
+        let lock = build_lock(repo);
+        let _building = lock.lock().await;
+        let _guard = GLOBAL_WRITES.lock().await;
+        let store = self.store.clone();
+        let repo = repo.to_string();
+        blocking(move || {
+            let conflict = |e: TeamRuleError| ConventionsError::Conflict(e.to_string());
+            let book = store
+                .load(&repo)?
+                .ok_or_else(|| ConventionsError::NotFound(format!("no rulebook for repository {repo}")))?;
+            let (rule, remaining) = book.without_rule(&target).map_err(conflict)?;
+            let normalized_title = normalize_title(&rule.title);
+            let global = store.global_rules()?.with_shared(&rule).map_err(conflict)?;
+            store.save_global_rules(&global)?;
+            if let Some(shared) = global.rules.iter().find(|r| normalize_title(&r.title) == normalized_title) {
+                store.set_turned_off(&repo, &shared.id, false)?;
+            }
+            let replaced = RuleDecision { normalized_title, status: RuleStatus::Rejected, decided_at: Utc::now() };
+            store.save_with_decision(&remaining, &replaced)?;
+            Ok(RepositoryRules { rulebook: Some(remaining), global, turned_off: store.turned_off(&repo)? })
         })
         .await
     }

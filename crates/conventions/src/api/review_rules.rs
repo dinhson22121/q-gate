@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::RulebookApiState;
 use super::handlers::{ApiError, ApiResult, RepoQuery, parse_team_rule, to_json};
 use crate::application::RepositoryRules;
+use crate::domain::rulebook::RuleRef;
 use qgate_web::ui::{self, Nav};
 
 const SCRIPTS_SLOT: &str = "/*qgate:scripts*/";
@@ -23,6 +24,7 @@ static REVIEW_RULES_HTML: LazyLock<String> = LazyLock::new(|| {
     include_str!("assets/review_rules.html").replacen(SCRIPTS_SLOT, scripts, 1)
 });
 const ENABLED_HINT: &str = "body must be {\"enabled\": boolean}";
+const MAKE_GLOBAL_HINT: &str = "body must be {\"title\": string}";
 
 pub(super) async fn page(State(state): State<RulebookApiState>) -> Html<String> {
     Html(state.guard.token().inject(&ui::render(&REVIEW_RULES_HTML, Nav::ReviewRules)))
@@ -96,5 +98,22 @@ pub(super) async fn set_enabled(
         serde_json::from_slice(&body).map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, ENABLED_HINT))?;
     state.service.set_global_rule_enabled(&repo, &id, parsed.enabled).await?;
     let rules = state.service.repository_rules(&repo).await?;
+    Ok(Json(repository_view(&state, &repo, &rules)?).into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MakeGlobalBody {
+    title: String,
+}
+
+pub(super) async fn make_global(
+    State(state): State<RulebookApiState>,
+    Path((repo, id)): Path<(String, String)>,
+    body: Bytes,
+) -> ApiResult {
+    let MakeGlobalBody { title } =
+        serde_json::from_slice(&body).map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, MAKE_GLOBAL_HINT))?;
+    let rules = state.service.make_rule_global(&repo, RuleRef { id, title }).await?;
     Ok(Json(repository_view(&state, &repo, &rules)?).into_response())
 }
