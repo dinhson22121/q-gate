@@ -2,7 +2,9 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 
+use crate::application::ports::OpenedFile;
 use crate::application::{EvidenceError, EvidenceFolder, StorageStatus};
+use crate::domain::artifact::{EvidenceFile, FileName};
 use crate::domain::layout::{numbered, safe_segment};
 
 pub const EVIDENCE_DIR_ENV: &str = "QGATE_EVIDENCE_DIR";
@@ -34,6 +36,25 @@ impl FsEvidenceFolder {
         let plain = !relative.is_empty() && path.components().all(|part| matches!(part, Component::Normal(_)));
         if plain { Ok(self.root.join(path)) } else { Err(storage(format!("refusing evidence path '{relative}'"))) }
     }
+
+    fn part_dir(&self, run_dir: &str, part: &str) -> Result<PathBuf, EvidenceError> {
+        Ok(self.resolve(run_dir)?.join(safe_segment(part)))
+    }
+}
+
+fn is_real_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}
+
+#[cfg(unix)]
+fn same_file(checked: &fs::Metadata, opened: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    checked.dev() == opened.dev() && checked.ino() == opened.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(_checked: &fs::Metadata, _opened: &fs::Metadata) -> bool {
+    true
 }
 
 fn storage(message: impl std::fmt::Display) -> EvidenceError {
@@ -106,6 +127,45 @@ impl EvidenceFolder for FsEvidenceFolder {
         let mut file = fs::File::create(&temp).map_err(storage)?;
         file.write_all(summary).and_then(|()| file.sync_all()).map_err(storage)?;
         fs::rename(&temp, dir.join(SUMMARY_FILE)).map_err(storage)
+    }
+
+    fn list_part_files(&self, run_dir: &str, part: &str) -> Result<Vec<EvidenceFile>, EvidenceError> {
+        let dir = self.part_dir(run_dir, part)?;
+        if !is_real_dir(&dir) {
+            return Ok(Vec::new());
+        }
+        let entries = fs::read_dir(&dir).map_err(|err| storage(format!("cannot read {}: {err}", dir.display())))?;
+        let mut files = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(storage)?;
+            let Some(name) = entry.file_name().to_str().and_then(FileName::parse) else {
+                continue;
+            };
+            let metadata = entry.metadata().map_err(storage)?;
+            if metadata.is_file() {
+                files.push(EvidenceFile { name: name.as_str().to_string(), kind: name.kind(), size: metadata.len() });
+            }
+        }
+        files.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(files)
+    }
+
+    fn open_file(&self, run_dir: &str, part: &str, name: &FileName) -> Result<OpenedFile, EvidenceError> {
+        let path = self.part_dir(run_dir, part)?.join(name.as_str());
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Err(EvidenceError::FileNotFound),
+            Err(err) => return Err(storage(format!("cannot inspect {}: {err}", path.display()))),
+        };
+        if !metadata.is_file() {
+            return Err(EvidenceError::InvalidFile("not a regular file".into()));
+        }
+        let file = fs::File::open(&path).map_err(storage)?;
+        let opened = file.metadata().map_err(storage)?;
+        if !opened.is_file() || !same_file(&metadata, &opened) {
+            return Err(EvidenceError::InvalidFile("not a regular file".into()));
+        }
+        Ok(OpenedFile { file, kind: name.kind(), size: opened.len() })
     }
 }
 

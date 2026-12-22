@@ -18,6 +18,12 @@ pub enum EvidenceError {
     InvalidRun(#[from] RunError),
     #[error("evidence run not found")]
     RunNotFound,
+    #[error("the run has no such part")]
+    PartNotFound,
+    #[error("evidence file not found")]
+    FileNotFound,
+    #[error("evidence file is not served: {0}")]
+    InvalidFile(String),
     #[error("{}", .0.describe())]
     StorageUnavailable(StorageStatus),
     #[error("evidence component is not installed: {0}")]

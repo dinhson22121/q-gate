@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>qgate evidence run</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; background: #f7f5f0; color: #1f1d1a; }
+h1 { font-size: 22px; margin: 0 0 4px; }
+h2 { font-size: 17px; margin: 0 0 8px; }
+a { color: #2f5d8a; }
+.sub { color: #6b665e; font-size: 13px; margin: 0 0 16px; }
+.meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px 16px; background: #fff; border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; }
+.meta div { font-size: 13px; }
+.meta .name { color: #6b665e; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 700; }
+.part { background: #fff; border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+.part-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.badge { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #e4e1da; }
+.badge.passed { background: #d6efdc; color: #1d5d33; }
+.badge.failed { background: #f6d6d3; color: #7a1f17; }
+.badge.blocked, .badge.not_run { background: #f6e9c4; color: #6b4d05; }
+.shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-bottom: 10px; }
+.shots figure { margin: 0; font-size: 12px; color: #6b665e; }
+.shots img { width: 100%; border-radius: 8px; border: 1px solid #e4e1da; display: block; }
+video { width: 100%; max-width: 720px; border-radius: 8px; display: block; margin-bottom: 10px; }
+pre { background: #1f1d1a; color: #f7f5f0; border-radius: 8px; padding: 10px; overflow: auto; max-height: 360px; font-size: 12px; }
+details { margin-top: 8px; }
+summary { cursor: pointer; font-size: 13px; }
+.empty { color: #6b665e; font-size: 13px; }
+#error { background: #f6d6d3; color: #7a1f17; border-radius: 8px; padding: 10px 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Evidence run</h1>
+  <p class="sub"><a href="/evidence">Back to evidence</a></p>
+</header>
+<p id="error" role="alert" hidden></p>
+<section class="meta" id="meta" aria-label="Run"></section>
+<main id="parts"><p class="empty">Loading…</p></main>
+<script>
+const runId = decodeURIComponent(location.pathname.split("/").pop());
+const fileBase = "/api/evidence/runs/" + encodeURIComponent(runId) + "/files/";
+
+function el(tag, attrs, children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (key === "className") node.className = value;
+    else node.setAttribute(key, value);
+  }
+  for (const child of children || []) {
+    node.append(typeof child === "string" ? document.createTextNode(child) : child);
+  }
+  return node;
+}
+
+function showError(message) {
+  const box = document.getElementById("error");
+  box.textContent = message;
+  box.hidden = false;
+}
+
+function fileUrl(part, name) {
+  return fileBase + encodeURIComponent(part) + "/" + encodeURIComponent(name);
+}
+
+function metaCell(label, value) {
+  return el("div", {}, [el("div", { className: "name" }, [label]), el("div", {}, [value || "—"])]);
+}
+
+function renderHeader(run) {
+  document.getElementById("title").textContent = run.ticket + " · " + run.environment;
+  const meta = document.getElementById("meta");
+  meta.replaceChildren(
+    metaCell("Ticket", run.ticket),
+    metaCell("Environment", run.environment),
+    metaCell("Status", run.status),
+    metaCell("Started", run.started_at),
+    metaCell("Finished", run.finished_at || "running")
+  );
+}
+
+function outcomeBadge(outcome) {
+  const label = outcome || "pending";
+  return el("span", { className: "badge " + label }, [label.replace("_", " ")]);
+}
+
+function screenshot(part, file) {
+  const img = el("img", { alt: file.name, loading: "lazy" });
+  img.src = fileUrl(part, file.name);
+  return el("figure", {}, [img, file.name]);
+}
+
+function video(part, file) {
+  const player = el("video", { controls: "", preload: "metadata" });
+  player.src = fileUrl(part, file.name);
+  return player;
+}
+
+function downloadLink(part, file) {
+  return el("p", {}, [el("a", { href: fileUrl(part, file.name), download: file.name }, ["Download " + file.name])]);
+}
+
+async function jsonViewer(part, file) {
+  const block = el("pre", {}, ["Loading…"]);
+  const details = el("details", {}, [el("summary", {}, [file.name]), block]);
+  details.addEventListener("toggle", async () => {
+    if (!details.open || block.dataset.loaded) return;
+    block.dataset.loaded = "1";
+    try {
+      const response = await fetch(fileUrl(part, file.name));
+      if (!response.ok) throw new Error(response.status + "");
+      block.textContent = JSON.stringify(await response.json(), null, 2);
+    } catch (err) {
+      block.textContent = "Cannot load " + file.name;
+    }
+  });
+  return details;
+}
+
+function renderFiles(part, files) {
+  const shots = files.filter((file) => file.kind === "png");
+  const videos = files.filter((file) => file.kind === "webm");
+  const zips = files.filter((file) => file.kind === "zip");
+  const children = [];
+  if (shots.length) children.push(el("div", { className: "shots" }, shots.map((file) => screenshot(part.label, file))));
+  for (const file of videos) children.push(video(part.label, file));
+  for (const file of zips) children.push(downloadLink(part.label, file));
+  return children;
+}
+
+async function renderPart(part, container) {
+  const head = el("div", { className: "part-head" }, [el("h2", {}, [part.label]), outcomeBadge(part.outcome)]);
+  const body = el("div", {}, []);
+  container.append(el("section", { className: "part" }, [head, body]));
+  if (!part.files.length) {
+    body.append(el("p", { className: "empty" }, ["No evidence recorded for this part."]));
+    return;
+  }
+  body.append(...renderFiles(part, part.files));
+  for (const file of part.files.filter((item) => item.kind === "json")) {
+    body.append(await jsonViewer(part.label, file));
+  }
+}
+
+async function load() {
+  try {
+    const [runResponse, filesResponse] = await Promise.all([
+      fetch("/api/evidence/runs/" + encodeURIComponent(runId)),
+      fetch("/api/evidence/runs/" + encodeURIComponent(runId) + "/files"),
+    ]);
+    if (!runResponse.ok || !filesResponse.ok) throw new Error("run not found");
+    const run = await runResponse.json();
+    const parts = await filesResponse.json();
+    renderHeader(run);
+    const container = document.getElementById("parts");
+    container.replaceChildren();
+    if (!parts.length) container.append(el("p", { className: "empty" }, ["This run has no parts."]));
+    for (const part of parts) await renderPart(part, container);
+  } catch (err) {
+    showError("Cannot load this evidence run.");
+  }
+}
+
+load();
+</script>
+</body>
+</html>

@@ -5,7 +5,8 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use super::error::EvidenceError;
-use super::ports::{EvidenceFolder, RunStore, StorageStatus};
+use super::ports::{EvidenceFolder, OpenedFile, RunStore, StorageStatus};
+use crate::domain::artifact::{EvidenceFile, FileName};
 use crate::domain::layout::run_folder;
 use crate::domain::run::{EvidenceRun, PartLabel, PartOutcome, TicketKey};
 
@@ -25,6 +26,13 @@ pub struct StorageReport {
     pub ready: bool,
     pub message: &'static str,
     pub host_path: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PartFiles {
+    pub label: PartLabel,
+    pub outcome: Option<PartOutcome>,
+    pub files: Vec<EvidenceFile>,
 }
 
 pub struct RecordRuns {
@@ -92,6 +100,26 @@ impl RecordRuns {
 
     pub fn list(&self, limit: Option<usize>) -> Result<Vec<EvidenceRun>, EvidenceError> {
         self.store.list(limit.unwrap_or(DEFAULT_LIST_LIMIT).clamp(1, MAX_LIST_LIMIT))
+    }
+
+    pub fn files(&self, run_id: i64) -> Result<Vec<PartFiles>, EvidenceError> {
+        let run = self.load(run_id)?;
+        run.parts()
+            .iter()
+            .map(|part| {
+                let files = self.folder.list_part_files(run.folder(), part.label.dir_name())?;
+                Ok(PartFiles { label: part.label.clone(), outcome: part.outcome, files })
+            })
+            .collect()
+    }
+
+    pub fn open_file(&self, run_id: i64, part: &str, name: &str) -> Result<OpenedFile, EvidenceError> {
+        let run = self.load(run_id)?;
+        let file = FileName::parse(name).ok_or_else(|| EvidenceError::InvalidFile(name.to_string()))?;
+        if !run.parts().iter().any(|candidate| candidate.label.dir_name() == part) {
+            return Err(EvidenceError::PartNotFound);
+        }
+        self.folder.open_file(run.folder(), part, &file)
     }
 
     fn load(&self, run_id: i64) -> Result<EvidenceRun, EvidenceError> {

@@ -27,7 +27,7 @@ impl ApiError {
         Self::new(StatusCode::BAD_REQUEST, message)
     }
 
-    fn internal() -> Self {
+    pub(super) fn internal() -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
     }
 }
@@ -48,6 +48,9 @@ impl From<EvidenceError> for ApiError {
             EvidenceError::NameTaken => Self::new(StatusCode::CONFLICT, "an environment with this name already exists"),
             EvidenceError::InvalidRun(error) => Self::bad_request(&error.to_string()),
             EvidenceError::RunNotFound => Self::new(StatusCode::NOT_FOUND, "evidence run not found"),
+            EvidenceError::PartNotFound => Self::new(StatusCode::NOT_FOUND, "the run has no such part"),
+            EvidenceError::FileNotFound => Self::new(StatusCode::NOT_FOUND, "evidence file not found"),
+            EvidenceError::InvalidFile(_) => Self::bad_request("evidence file name or type is not served"),
             EvidenceError::StorageUnavailable(status) => Self::new(StatusCode::CONFLICT, status.describe()),
             EvidenceError::ComponentUnavailable(detail) => Self::new(StatusCode::SERVICE_UNAVAILABLE, &detail),
             EvidenceError::ComponentInstall(detail) | EvidenceError::Execution(detail) => {

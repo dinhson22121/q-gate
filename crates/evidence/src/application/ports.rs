@@ -1,6 +1,8 @@
+use std::fs::File;
 use std::path::Path;
 
 use super::error::EvidenceError;
+use crate::domain::artifact::{EvidenceFile, FileKind, FileName};
 use crate::domain::environment::Environment;
 use crate::domain::run::EvidenceRun;
 
@@ -50,10 +52,18 @@ impl StorageStatus {
     }
 }
 
+pub struct OpenedFile {
+    pub file: File,
+    pub kind: FileKind,
+    pub size: u64,
+}
+
 pub trait EvidenceFolder: Send + Sync {
     fn status(&self) -> StorageStatus;
     fn host_path(&self) -> Option<String>;
     fn create_run_dir(&self, folder: &str) -> Result<String, EvidenceError>;
     fn store_part(&self, run_dir: &str, part: &str, output: &Path) -> Result<(), EvidenceError>;
     fn write_summary(&self, run_dir: &str, summary: &[u8]) -> Result<(), EvidenceError>;
+    fn list_part_files(&self, run_dir: &str, part: &str) -> Result<Vec<EvidenceFile>, EvidenceError>;
+    fn open_file(&self, run_dir: &str, part: &str, name: &FileName) -> Result<OpenedFile, EvidenceError>;
 }

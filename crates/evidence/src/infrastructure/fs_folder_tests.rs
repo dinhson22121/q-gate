@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::artifact::FileKind;
 
 fn folder() -> (tempfile::TempDir, FsEvidenceFolder) {
     let dir = tempfile::tempdir().unwrap();
@@ -83,4 +84,106 @@ fn the_summary_is_replaced_whole() {
     let written = fs::read_to_string(dir.path().join("SHOP-12/run/summary.json")).unwrap();
     assert_eq!(written, r#"{"status":"passed"}"#);
     assert!(!dir.path().join("SHOP-12/run").join(SUMMARY_TEMP).exists());
+}
+
+fn stored_run(folder: &FsEvidenceFolder, dir: &Path) -> String {
+    let run = folder.create_run_dir("SHOP-12/files").unwrap();
+    let output = tempfile::tempdir().unwrap();
+    fs::write(output.path().join("01-open.png"), b"png").unwrap();
+    fs::write(output.path().join("02-api.json"), b"{}").unwrap();
+    fs::write(output.path().join("video.webm"), b"video").unwrap();
+    fs::write(output.path().join("trace.zip"), b"zip").unwrap();
+    fs::write(output.path().join("notes.txt"), b"skipped").unwrap();
+    folder.store_part(&run, "SHOP-13", output.path()).unwrap();
+    assert!(dir.join(&run).is_dir());
+    run
+}
+
+fn name(raw: &str) -> FileName {
+    FileName::parse(raw).unwrap()
+}
+
+#[test]
+fn a_part_lists_only_allowlisted_regular_files_in_name_order() {
+    let (dir, folder) = folder();
+    let run = stored_run(&folder, dir.path());
+    fs::write(dir.path().join(&run).join("SHOP-13").join(".hidden.png"), b"skipped").unwrap();
+
+    let files = folder.list_part_files(&run, "SHOP-13").unwrap();
+
+    let names: Vec<_> = files.iter().map(|file| (file.name.as_str(), file.kind, file.size)).collect();
+    assert_eq!(
+        names,
+        [
+            ("01-open.png", FileKind::Png, 3),
+            ("02-api.json", FileKind::Json, 2),
+            ("trace.zip", FileKind::Zip, 3),
+            ("video.webm", FileKind::Webm, 5),
+        ]
+    );
+}
+
+#[test]
+fn a_part_without_files_lists_nothing() {
+    let (dir, folder) = folder();
+    let run = stored_run(&folder, dir.path());
+    assert!(folder.list_part_files(&run, "E2E").unwrap().is_empty());
+    assert!(folder.list_part_files("SHOP-12/absent", "SHOP-13").unwrap().is_empty());
+    assert!(folder.list_part_files("../escape", "SHOP-13").is_err());
+}
+
+#[test]
+fn an_allowed_file_opens_with_its_kind_and_size() {
+    let (dir, folder) = folder();
+    let run = stored_run(&folder, dir.path());
+
+    let opened = folder.open_file(&run, "SHOP-13", &name("video.webm")).unwrap();
+
+    assert_eq!((opened.kind, opened.size), (FileKind::Webm, 5));
+    let mut content = String::new();
+    std::io::Read::read_to_string(&mut opened.file.try_clone().unwrap(), &mut content).unwrap();
+    assert_eq!(content, "video");
+}
+
+#[test]
+fn a_missing_file_or_part_is_not_found() {
+    let (dir, folder) = folder();
+    let run = stored_run(&folder, dir.path());
+    assert!(matches!(folder.open_file(&run, "SHOP-13", &name("absent.png")), Err(EvidenceError::FileNotFound)));
+    assert!(matches!(folder.open_file(&run, "E2E", &name("01-open.png")), Err(EvidenceError::FileNotFound)));
+}
+
+#[test]
+fn paths_that_leave_the_run_are_refused_when_opening() {
+    let (dir, folder) = folder();
+    let run = stored_run(&folder, dir.path());
+    fs::write(dir.path().join("secret.png"), b"outside").unwrap();
+    for part in ["..", "../SHOP-13", "/etc"] {
+        assert!(folder.open_file(&run, part, &name("01-open.png")).is_err(), "{part}");
+    }
+    assert!(FileName::parse("../../secret.png").is_none(), "a traversal name never becomes a FileName");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_files_and_parts_are_not_served() {
+    let (dir, folder) = folder();
+    let run = stored_run(&folder, dir.path());
+    let part = dir.path().join(&run).join("SHOP-13");
+    fs::write(dir.path().join("outside.png"), b"outside").unwrap();
+    std::os::unix::fs::symlink(dir.path().join("outside.png"), part.join("linked.png")).unwrap();
+    std::os::unix::fs::symlink(dir.path(), dir.path().join(&run).join("LINKED")).unwrap();
+
+    assert!(matches!(folder.open_file(&run, "SHOP-13", &name("linked.png")), Err(EvidenceError::InvalidFile(_))));
+    assert!(folder.list_part_files(&run, "SHOP-13").unwrap().iter().all(|file| file.name != "linked.png"));
+    assert!(folder.list_part_files(&run, "LINKED").unwrap().is_empty());
+}
+
+#[test]
+fn a_directory_named_like_a_file_is_not_served() {
+    let (dir, folder) = folder();
+    let run = stored_run(&folder, dir.path());
+    fs::create_dir(dir.path().join(&run).join("SHOP-13").join("dir.png")).unwrap();
+    assert!(matches!(folder.open_file(&run, "SHOP-13", &name("dir.png")), Err(EvidenceError::InvalidFile(_))));
+    assert!(folder.list_part_files(&run, "SHOP-13").unwrap().iter().all(|file| file.name != "dir.png"));
 }
