@@ -7,15 +7,32 @@ use anyhow::{Context, Result, ensure};
 use super::args::RunnerArgs;
 use super::serve::wait_for_termination;
 use super::{EXIT_ERROR, EXIT_OK};
-use qgate_sandbox::application::RunConfined;
-use qgate_sandbox::infrastructure::{
-    ENV_WORK_DIR, LocalBackend, RemoteBackend, RunnerServer, bind_socket, has_default_route,
-};
+use qgate_sandbox::application::{ExecBackend, RunConfined};
+use qgate_sandbox::infrastructure::{ENV_WORK_DIR, RemoteBackend, RunnerServer, bind_socket, has_default_route};
 
 const DEFAULT_WORK_ROOT: &str = "/work";
 const OPEN_NETWORK: &str = "refusing to start: this container has a route to other networks, so untrusted code could \
      reach the dashboard, which has no login. Attach qgate-runner only to an internal Docker network, as in \
      docker/compose.qgate.yml, or set QGATE_RUNNER_NETWORK=none";
+
+#[cfg(target_os = "linux")]
+pub fn supervise_if_asked() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|name| name == qgate_sandbox::infrastructure::SUPERVISE_COMMAND) {
+        std::process::exit(qgate_sandbox::infrastructure::supervise(&args.collect::<Vec<_>>()));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn job_backend() -> Result<Arc<dyn ExecBackend>> {
+    let qgate = std::env::current_exe().context("cannot find the qgate program")?;
+    Ok(Arc::new(qgate_sandbox::infrastructure::SupervisedBackend::new(qgate)))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn job_backend() -> Result<Arc<dyn ExecBackend>> {
+    Ok(Arc::new(qgate_sandbox::infrastructure::LocalBackend))
+}
 
 pub async fn runner(args: &RunnerArgs) -> Result<ExitCode> {
     if args.check {
@@ -28,7 +45,7 @@ pub async fn runner(args: &RunnerArgs) -> Result<ExitCode> {
         });
     }
     let root = work_root(args.work_root.as_deref(), |name| std::env::var(name).ok());
-    let use_case = RunConfined::new(Arc::new(LocalBackend), &root)
+    let use_case = RunConfined::new(job_backend()?, &root)
         .with_context(|| format!("work root {} does not exist", root.display()))?;
     ensure!(!has_default_route(), OPEN_NETWORK);
     let listener = bind_socket(&args.socket)?;

@@ -26,6 +26,8 @@ use std::sync::Arc;
 pub use args::Cli;
 use args::Command;
 use pipeline::AppContext;
+#[cfg(target_os = "linux")]
+pub use runner::supervise_if_asked;
 
 pub const EXIT_OK: u8 = 0;
 pub const EXIT_GATE_FAILED: u8 = 1;

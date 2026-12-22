@@ -13,6 +13,8 @@ use crate::domain::{ExecRequest, ExecResult, FailureKind, INHERITED_ENV_VARS, Ou
 const READ_CHUNK_BYTES: usize = 4096;
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const HOMES_DROPPED_WHEN_MISSING: &[&str] = &["JAVA_HOME", "MAVEN_HOME"];
+pub const SUPERVISE_COMMAND: &str = "supervise-job";
+const SUPERVISOR_STOP_GRACE: Duration = Duration::from_secs(10);
 const SCRATCH_HOME_PREFIX: &str = "qgate-exec-home-";
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -20,18 +22,38 @@ pub struct LocalBackend;
 
 impl ExecBackend for LocalBackend {
     fn execute(&self, request: ExecRequest) -> BoxFuture<'_, ExecResult> {
-        Box::pin(run(request))
+        Box::pin(run(request, None))
     }
 }
 
-async fn run(request: ExecRequest) -> ExecResult {
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone)]
+pub struct SupervisedBackend {
+    supervisor: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl SupervisedBackend {
+    pub fn new(supervisor: PathBuf) -> Self {
+        Self { supervisor }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl ExecBackend for SupervisedBackend {
+    fn execute(&self, request: ExecRequest) -> BoxFuture<'_, ExecResult> {
+        Box::pin(run(request, Some(&self.supervisor)))
+    }
+}
+
+async fn run(request: ExecRequest, supervisor: Option<&Path>) -> ExecResult {
     let started = Instant::now();
-    let mut result = run_unmeasured(&request).await;
+    let mut result = run_unmeasured(&request, supervisor).await;
     result.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     result
 }
 
-async fn run_unmeasured(request: &ExecRequest) -> ExecResult {
+async fn run_unmeasured(request: &ExecRequest, supervisor: Option<&Path>) -> ExecResult {
     if let Err(reason) = validate(request) {
         return ExecResult::failed(FailureKind::Rejected, reason);
     }
@@ -41,7 +63,13 @@ async fn run_unmeasured(request: &ExecRequest) -> ExecResult {
         Ok(home) => home,
         Err(e) => return ExecResult::failed(FailureKind::SpawnFailed, format!("cannot create a HOME directory: {e}")),
     };
-    let mut command = Command::new(program_path(&request.cwd, program));
+    let path = program_path(&request.cwd, program);
+    if supervisor.is_some()
+        && let Err(kind) = find_program(&path, env.get("PATH"))
+    {
+        return ExecResult::failed(kind, format!("failed to start '{program}': not found or not executable"));
+    }
+    let mut command = job_command(&path, supervisor);
     command
         .args(args)
         .env_clear()
@@ -50,7 +78,7 @@ async fn run_unmeasured(request: &ExecRequest) -> ExecResult {
         .stdin(if request.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        .kill_on_drop(supervisor.is_none());
     if let Some(home) = &scratch_home {
         command.env("HOME", home.path());
     }
@@ -70,15 +98,15 @@ async fn run_unmeasured(request: &ExecRequest) -> ExecResult {
             let _ = stdin.shutdown().await;
         });
     }
-    let mut group = ProcessGroup::of(&child);
+    let mut job = RunningJob::of(&child, supervisor.is_some());
     let mut tail = OutputTail::new(request.max_output_bytes);
     let mut stdout_tail = request.capture_stdout.then(|| OutputTail::new(request.max_output_bytes));
     let timeout = Duration::from_millis(request.timeout_ms);
     let waited = tokio::time::timeout(timeout, collect(&mut child, &mut tail, stdout_tail.as_mut())).await;
-    group.kill();
     let stdout = stdout_tail.map(|t| t.render()).unwrap_or_default();
     match waited {
         Ok(Ok(status)) => {
+            job.ended();
             ExecResult { exit_code: status.code(), output_tail: tail.render(), stdout, ..ExecResult::default() }
         }
         Ok(Err(e)) => ExecResult {
@@ -87,10 +115,46 @@ async fn run_unmeasured(request: &ExecRequest) -> ExecResult {
             ..ExecResult::failed(FailureKind::SpawnFailed, format!("failed to wait for '{program}': {e}"))
         },
         Err(_) => {
-            let _ = child.kill().await;
+            job.stop();
+            if supervisor.is_none() || tokio::time::timeout(SUPERVISOR_STOP_GRACE, child.wait()).await.is_err() {
+                let _ = child.kill().await;
+            }
             ExecResult { timed_out: true, output_tail: tail.render(), stdout, ..ExecResult::default() }
         }
     }
+}
+
+fn job_command(path: &Path, supervisor: Option<&Path>) -> Command {
+    let Some(supervisor) = supervisor else { return Command::new(path) };
+    let mut command = Command::new(supervisor);
+    command.arg(SUPERVISE_COMMAND).arg(path);
+    command
+}
+
+fn find_program(program: &Path, search_path: Option<&String>) -> Result<(), FailureKind> {
+    if program.is_absolute() || program.components().count() > 1 {
+        return match program {
+            missing if !missing.is_file() => Err(FailureKind::NotFound),
+            file if !is_executable(file) => Err(FailureKind::SpawnFailed),
+            _ => Ok(()),
+        };
+    }
+    let found = search_path.is_some_and(|dirs| {
+        std::env::split_paths(dirs).map(|dir| dir.join(program)).any(|file| file.is_file() && is_executable(&file))
+    });
+    if found { Ok(()) } else { Err(FailureKind::NotFound) }
+}
+
+#[cfg(unix)]
+fn is_executable(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    const ANY_EXECUTE_BIT: u32 = 0o111;
+    file.metadata().is_ok_and(|m| m.permissions().mode() & ANY_EXECUTE_BIT != 0)
+}
+
+#[cfg(not(unix))]
+fn is_executable(_file: &Path) -> bool {
+    true
 }
 
 fn program_path(cwd: &Path, program: &str) -> PathBuf {
@@ -120,34 +184,50 @@ fn scratch_home_if_missing(env: &BTreeMap<String, String>) -> std::io::Result<Op
     tempfile::Builder::new().prefix(SCRATCH_HOME_PREFIX).tempdir().map(Some)
 }
 
-struct ProcessGroup {
+struct RunningJob {
     #[cfg(unix)]
-    pgid: Option<libc::pid_t>,
+    pid: Option<libc::pid_t>,
+    supervised: bool,
 }
 
-impl ProcessGroup {
+impl RunningJob {
     #[cfg(unix)]
-    fn of(child: &Child) -> Self {
-        Self { pgid: child.id().and_then(|id| libc::pid_t::try_from(id).ok()) }
+    fn of(child: &Child, supervised: bool) -> Self {
+        Self { pid: child.id().and_then(|id| libc::pid_t::try_from(id).ok()), supervised }
     }
 
     #[cfg(not(unix))]
-    fn of(_child: &Child) -> Self {
-        Self {}
+    fn of(_child: &Child, supervised: bool) -> Self {
+        Self { supervised }
     }
 
-    fn kill(&mut self) {
+    fn ended(&mut self) {
+        if self.supervised {
+            #[cfg(unix)]
+            self.pid.take();
+        } else {
+            self.stop();
+        }
+    }
+
+    fn stop(&mut self) {
         #[cfg(unix)]
-        if let Some(pgid) = self.pgid.take() {
-            // SAFETY: plain syscall without memory arguments; `pgid` is the group created at spawn.
-            unsafe { libc::killpg(pgid, libc::SIGKILL) };
+        if let Some(pid) = self.pid.take() {
+            // SAFETY: plain syscalls without memory arguments; `pid` is the child and group created at spawn.
+            unsafe {
+                if self.supervised {
+                    libc::kill(pid, libc::SIGTERM);
+                } else {
+                    libc::killpg(pid, libc::SIGKILL);
+                }
+            }
         }
     }
 }
 
-impl Drop for ProcessGroup {
+impl Drop for RunningJob {
     fn drop(&mut self) {
-        self.kill();
+        self.stop();
     }
 }
 
@@ -373,5 +453,23 @@ mod tests {
         assert_eq!(env["PATH"], "/override");
         assert!(scratch_home_if_missing(&BTreeMap::from([("HOME".into(), "/h".into())])).unwrap().is_none());
         assert!(scratch_home_if_missing(&BTreeMap::new()).unwrap().unwrap().path().is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn programs_are_found_like_the_system_does() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let tool = dir.path().join("tool");
+        std::fs::write(&tool, "").unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let search_path = dir.path().to_string_lossy().into_owned();
+        assert_eq!(find_program(&tool, None), Err(FailureKind::SpawnFailed));
+        assert_eq!(find_program(Path::new("tool"), Some(&search_path)), Err(FailureKind::NotFound));
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(find_program(&tool, None), Ok(()));
+        assert_eq!(find_program(Path::new("tool"), Some(&search_path)), Ok(()));
+        assert_eq!(find_program(Path::new("tool"), None), Err(FailureKind::NotFound));
+        assert_eq!(find_program(&dir.path().join("missing"), None), Err(FailureKind::NotFound));
     }
 }
