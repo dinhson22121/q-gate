@@ -201,13 +201,15 @@
     const active = data.state === "downloading" || data.state === "verifying";
     const ready = data.state === "ready";
     const box = $("component-box");
+    const enableBtn = !ready && !active ? el("button", { type: "button", class: "primary" }, "Enable") : null;
+    if (enableBtn) enableBtn.addEventListener("click", withLock(enableBtn, guarded(async () => { await call("POST", "/api/evidence/component/enable", {}); await loadComponent(); })));
+    const disableBtn = (ready || data.state === "error") ? el("button", { type: "button" }, "Disable") : null;
+    if (disableBtn) disableBtn.addEventListener("click", withLock(disableBtn, guarded(async () => { await call("POST", "/api/evidence/component/disable", {}); showNotice("Evidence runtime removed."); await loadComponent(); })));
     const nodes = [
       el("div", { class: "row-between" },
         el("div", { class: "row" }, statusChip(data.state),
           data.playwright_version && el("span", { class: "mono item-meta" }, "playwright " + data.playwright_version + " · node " + (data.node_version || ""))),
-        el("div", { class: "row" },
-          !ready && !active && el("button", { type: "button", class: "primary", onclick: guarded(async () => { await call("POST", "/api/evidence/component/enable", {}); await loadComponent(); }) }, "Enable"),
-          (ready || data.state === "error") && el("button", { type: "button", onclick: guarded(async () => { await call("POST", "/api/evidence/component/disable", {}); showNotice("Evidence runtime removed."); await loadComponent(); }) }, "Disable"))),
+        el("div", { class: "row" }, enableBtn, disableBtn)),
     ];
     if (active) {
       nodes.push(el("div", { class: "progress-track" }, el("div", { class: "progress-fill" })));
@@ -269,7 +271,11 @@
           el("div", { class: "item-meta mono" }, [env.ui_url, env.api_url].filter(Boolean).join(" · "))),
         el("div", { class: "row" },
           el("button", { type: "button", onclick: () => { state.openLoginId = open ? null : env.id; renderEnvironments(); } }, open ? "Close login" : "Login"),
-          el("button", { type: "button", onclick: guarded(async () => { await call("DELETE", "/api/evidence/environments/" + env.id); await loadEnvironments(); }) }, "Delete")),
+          (() => {
+            const del = el("button", { type: "button" }, "Delete");
+            del.addEventListener("click", withLock(del, guarded(async () => { await call("DELETE", "/api/evidence/environments/" + env.id); await loadEnvironments(); })));
+            return del;
+          })()),
         loginBox);
     })));
   }
@@ -277,23 +283,27 @@
   function buildLoginPanel(env, login) {
     const userInput = el("input", { type: "text", placeholder: "Username (optional for token-only)", value: login.username || "", autocomplete: "off" });
     const passInput = el("input", { type: "password", placeholder: login.configured ? "Enter new password/token to replace" : "Password or token", autocomplete: "new-password" });
+    const saveLoginBtn = el("button", { type: "button", class: "primary" }, "Save login");
+    saveLoginBtn.addEventListener("click", withLock(saveLoginBtn, guarded(async () => {
+      await call("PUT", "/api/evidence/environments/" + env.id + "/login", { username: userInput.value, password: passInput.value });
+      passInput.value = "";
+      showNotice("Login saved for " + env.name + ".");
+      await loadEnvironments();
+    })));
+    const clearLoginBtn = login.configured ? el("button", { type: "button" }, "Clear login") : null;
+    if (clearLoginBtn) {
+      clearLoginBtn.addEventListener("click", withLock(clearLoginBtn, guarded(async () => {
+        await call("DELETE", "/api/evidence/environments/" + env.id + "/login");
+        showNotice("Login cleared for " + env.name + ".");
+        await loadEnvironments();
+      })));
+    }
     return el("div", { class: "login-panel" },
       el("div", { class: "item-meta" }, "Use {{secret.username}} and {{secret.password}} in fill steps or headers. Secrets are write-only."),
       el("div", { class: "grid-2" },
         el("div", { class: "field" }, el("label", {}, "Username"), userInput),
         el("div", { class: "field" }, el("label", {}, "Password / Token"), passInput)),
-      el("div", { class: "row" },
-        el("button", { type: "button", class: "primary", onclick: guarded(async () => {
-          await call("PUT", "/api/evidence/environments/" + env.id + "/login", { username: userInput.value, password: passInput.value });
-          passInput.value = "";
-          showNotice("Login saved for " + env.name + ".");
-          await loadEnvironments();
-        }) }, "Save login"),
-        login.configured && el("button", { type: "button", onclick: guarded(async () => {
-          await call("DELETE", "/api/evidence/environments/" + env.id + "/login");
-          showNotice("Login cleared for " + env.name + ".");
-          await loadEnvironments();
-        }) }, "Clear login")));
+      el("div", { class: "row" }, saveLoginBtn, clearLoginBtn));
   }
 
   async function searchTickets() {
@@ -348,12 +358,24 @@
     }
   }
 
+  function withLock(btn, fn) {
+    return async (...args) => {
+      if (btn && btn.disabled) return;
+      if (btn) btn.disabled = true;
+      try {
+        await fn(...args);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+  }
+
   $("ticket-search").addEventListener("input", () => {
     clearTimeout(state.ticketTimer);
     state.ticketTimer = setTimeout(searchTickets, 250);
   });
 
-  $("run-start").addEventListener("click", guarded(async () => {
+  $("run-start").addEventListener("click", withLock($("run-start"), guarded(async () => {
     const ticket = state.selectedTicket || $("ticket-search").value.trim();
     const envId = Number($("run-env").value);
     if (!ticket) throw new Error("Select or enter a Jira ticket key first.");
@@ -361,23 +383,23 @@
     const run = await call("POST", "/api/evidence/runs", { ticket, environment_id: envId });
     showNotice("Started evidence run #" + run.id + " for " + run.ticket + ".");
     await loadRuns();
-  }));
+  })));
 
-  $("runs-refresh").addEventListener("click", guarded(loadRuns));
+  $("runs-refresh").addEventListener("click", withLock($("runs-refresh"), guarded(loadRuns)));
 
-  $("retention-save").addEventListener("click", guarded(async () => {
+  $("retention-save").addEventListener("click", withLock($("retention-save"), guarded(async () => {
     const days = Number($("retention-days").value);
     const res = await call("PUT", "/api/evidence/retention", { retention_days: days });
     showNotice(res.retention_days === 0 ? "Evidence kept forever." : ("Evidence kept for " + res.retention_days + " days."));
-  }));
+  })));
 
-  $("retention-sweep").addEventListener("click", guarded(async () => {
+  $("retention-sweep").addEventListener("click", withLock($("retention-sweep"), guarded(async () => {
     const res = await call("POST", "/api/evidence/retention/sweep", {});
     showNotice("Retention sweep removed " + res.deleted + " old run(s).");
     await loadRuns();
-  }));
+  })));
 
-  $("env-add").addEventListener("click", guarded(async () => {
+  $("env-add").addEventListener("click", withLock($("env-add"), guarded(async () => {
     const extra = $("env-extra").value.split(",").map((s) => s.trim()).filter(Boolean);
     await call("POST", "/api/evidence/environments", {
       name: $("env-name").value.trim(),
@@ -394,10 +416,23 @@
     $("env-prod-ok").checked = false;
     showNotice("Environment added.");
     await loadEnvironments();
-  }));
+  })));
 
-  guarded(async () => {
-    await Promise.all([loadComponent(), loadStorageAndRetention(), loadEnvironments(), loadRuns()]);
+  async function loadPanel(boxId, label, fn) {
+    try {
+      await fn();
+    } catch (err) {
+      replace($(boxId), el("p", { class: "banner bad" }, "Cannot load " + label + ": " + err.message));
+    }
+  }
+
+  (async () => {
+    await Promise.all([
+      loadPanel("component-box", "evidence runtime", loadComponent),
+      loadPanel("storage-box", "storage and retention", loadStorageAndRetention),
+      loadPanel("env-list", "environments", loadEnvironments),
+      loadPanel("runs-list", "evidence runs", loadRuns),
+    ]);
     await searchTickets();
   })();
 })();

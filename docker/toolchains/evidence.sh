@@ -77,7 +77,7 @@ dpkg-query -W -f='${Package}\n' | sort -u > "$installed_file"
 candidates_file="$apt_work/candidates.txt"
 apt-cache "${apt_opts[@]}" depends --recurse --no-recommends --no-suggests \
   --no-conflicts --no-breaks --no-replaces --no-enhances "${seed_pkgs[@]}" \
-  | awk '/^[[:alnum:]][[:alnum:].+-]*$/ { print $1 }' \
+  | awk '/^[[:alnum:]][[:alnum:].+:-]*$/ { sub(/:.*/, "", $1); print $1 }' \
   | sort -u \
   | comm -23 - "$installed_file" > "$candidates_file"
 

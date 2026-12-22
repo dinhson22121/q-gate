@@ -505,16 +505,19 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     const badge = status.configured
       ? chip("Configured · " + SOURCE_LABEL[status.source], "ok")
       : chip("Missing", status.error ? "bad" : "warn");
-    const save = () => secretRequest(name, "PUT", { value: input.value }, input);
+    const saveBtn = el("button", { type: "button", disabled: fromEnv }, status.configured ? "Replace" : "Save");
+    saveBtn.addEventListener("click", withLock(saveBtn, () => secretRequest(name, "PUT", { value: input.value }, input)));
+    const removeBtn = el("button", { type: "button", disabled: fromEnv || !status.configured }, "Remove");
+    removeBtn.addEventListener("click", withLock(removeBtn, async () => {
+      if (await askConfirm("Remove the stored " + label + "?", [], "Remove", true)) {
+        await secretRequest(name, "DELETE", null, input);
+      }
+    }));
     return el("div", { class: "secret", "data-field": "secrets." + name },
       el("div", { class: "secret-head" }, el("label", { for: id }, el("strong", {}, label)), badge),
       status.error ? el("p", { class: "note muted" }, "Credential store: " + status.error) : null,
       fromEnv ? el("p", { class: "note muted" }, "Set by " + status.env_var + " in qgate.env; change or remove it there and restart qgate.") : null,
-      el("div", { class: "row" }, input,
-        el("button", { type: "button", disabled: fromEnv, onclick: save }, status.configured ? "Replace" : "Save"),
-        el("button", { type: "button", disabled: fromEnv || !status.configured, onclick: async () => {
-          if (await askConfirm("Remove the stored " + label + "?", [], "Remove", true)) secretRequest(name, "DELETE", null, input);
-        } }, "Remove")),
+      el("div", { class: "row" }, input, saveBtn, removeBtn),
       el("p", { class: "hint" }, "Write-only: the value is never shown again. Stored in qgate's credential store, not in the settings database."),
       el("p", { class: "field-error", id: id + "-err", hidden: true }));
   }
@@ -525,7 +528,8 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     const input = el("input", { type: "text", id: "jira-oauth-site", autocomplete: "off", spellcheck: "false", placeholder: "yourcompany.atlassian.net" });
     const badge = el("span", { class: "chip neutral" }, "Checking…");
     const error = el("p", { class: "field-error", id: "jira-oauth-err", hidden: true });
-    const connect = el("button", { type: "button", onclick: () => startJiraOauth(input, error) }, "Connect");
+    const connect = el("button", { type: "button" }, "Connect");
+    connect.addEventListener("click", withLock(connect, () => startJiraOauth(input, error)));
     const returned = new URLSearchParams(window.location.search).get("jira");
     loadJiraOauthStatus(badge, returned === "connected");
     return el("div", { class: "secret", "data-field": "jira.oauth" },
@@ -824,6 +828,18 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     return parseResponse(response);
   }
 
+  function withLock(btn, fn) {
+    return async (...args) => {
+      if (btn && btn.disabled) return;
+      if (btn) btn.disabled = true;
+      try {
+        await fn(...args);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+  }
+
   async function load() {
     try {
       const [view, history, changes] = await Promise.all([request("GET", "/api/settings"), request("GET", "/api/settings/history"),
@@ -836,6 +852,9 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
       setStatus("");
     } catch (err) {
       showError("Could not load settings: " + err.message);
+      if (!state.view) {
+        replace($("sections"), el("p", { class: "banner bad" }, "Could not load settings: " + err.message));
+      }
     }
   }
 
@@ -1384,14 +1403,21 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     }
     const actions = [];
     if (c.state === "downloading" || c.state === "updating") {
-      actions.push(el("button", { type: "button", onclick: () => cliAction("POST", "/api/clis/" + encodeURIComponent(c.id) + "/cancel") }, "Cancel"));
+      const cancelBtn = el("button", { type: "button" }, "Cancel");
+      cancelBtn.addEventListener("click", withLock(cancelBtn, () => cliAction("POST", "/api/clis/" + encodeURIComponent(c.id) + "/cancel")));
+      actions.push(cancelBtn);
     }
     if (c.state === "ready") {
-      actions.push(el("button", { type: "button", onclick: () => cliAction("POST", "/api/clis/" + encodeURIComponent(c.id) + "/check-update") }, "Check for updates"));
-      actions.push(el("button", { type: "button", onclick: () => confirmRemoveCli(c.id, info.name) }, "Turn off and remove"));
+      const checkBtn = el("button", { type: "button" }, "Check for updates");
+      checkBtn.addEventListener("click", withLock(checkBtn, () => cliAction("POST", "/api/clis/" + encodeURIComponent(c.id) + "/check-update")));
+      const rmBtn = el("button", { type: "button" }, "Turn off and remove");
+      rmBtn.addEventListener("click", withLock(rmBtn, () => confirmRemoveCli(c.id, info.name)));
+      actions.push(checkBtn, rmBtn);
     }
     if (c.state === "error") {
-      actions.push(el("button", { type: "button", class: "primary", onclick: () => cliAction("POST", "/api/clis/install", { clis: [c.id] }) }, "Retry"));
+      const retryBtn = el("button", { type: "button", class: "primary" }, "Retry");
+      retryBtn.addEventListener("click", withLock(retryBtn, () => cliAction("POST", "/api/clis/install", { clis: [c.id] })));
+      actions.push(retryBtn);
     }
     if (actions.length) nodes.push(el("div", { class: "cli-actions" }, actions));
     return el("article", { class: "cli-card" }, nodes);
@@ -1406,8 +1432,8 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
       type: "button",
       class: "primary",
       disabled: toDownload.length === 0,
-      onclick: () => cliAction("POST", "/api/clis/install", { clis: toDownload }),
     }, toDownload.length > 1 ? "Download " + toDownload.length + " providers" : "Download selected");
+    dlBtn.addEventListener("click", withLock(dlBtn, () => cliAction("POST", "/api/clis/install", { clis: toDownload })));
     const section = el("section", { class: "panel", id: "s-providers", "aria-labelledby": "h-providers", style: "margin-bottom: 16px" },
       el("h2", { id: "h-providers" }, "AI providers"),
       el("p", { class: "muted", style: "margin: 0 0 16px" }, "Pick one or more. Selected providers download at the same time and keep themselves up to date."),
@@ -1467,9 +1493,9 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     }
   }
 
-  $("save").addEventListener("click", save);
-  $("save-restart").addEventListener("click", saveAndRestart);
-  $("reload").addEventListener("click", () => { clearFieldErrors(); load(); });
+  $("save").addEventListener("click", withLock($("save"), save));
+  $("save-restart").addEventListener("click", withLock($("save-restart"), saveAndRestart));
+  $("reload").addEventListener("click", withLock($("reload"), () => { clearFieldErrors(); return load(); }));
   replace($("extra"), renderChangesPanel(), renderKeysPanel(), renderTransfer());
   load();
   refreshClis();

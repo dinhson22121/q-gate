@@ -126,9 +126,11 @@ load_claude_token() {
 run_with_agy_keyring() {
   local pass_file="$DATA_DIR/.keyring-pass"
   if [[ ! -f "$pass_file" ]]; then
-    umask 077
-    od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"$pass_file"
-    chmod 600 "$pass_file"
+    (
+      umask 077
+      od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"$pass_file"
+      chmod 600 "$pass_file"
+    )
   fi
   mkdir -p "$HOME/.local/share/keyrings"
   chmod 700 "$HOME/.local/share/keyrings"
@@ -136,10 +138,12 @@ run_with_agy_keyring() {
   export DBUS_SESSION_BUS_ADDRESS
   eval "$(gnome-keyring-daemon --unlock --components=secrets <"$pass_file" 2>/dev/null || true)"
   export GNOME_KEYRING_CONTROL
-  umask 077
-  printf 'DBUS_SESSION_BUS_ADDRESS=%q\nGNOME_KEYRING_CONTROL=%q\n' \
-    "${DBUS_SESSION_BUS_ADDRESS:-}" "${GNOME_KEYRING_CONTROL:-}" >/tmp/qgate-dbus.env
-  chmod 600 /tmp/qgate-dbus.env
+  (
+    umask 077
+    printf 'DBUS_SESSION_BUS_ADDRESS=%q\nGNOME_KEYRING_CONTROL=%q\n' \
+      "${DBUS_SESSION_BUS_ADDRESS:-}" "${GNOME_KEYRING_CONTROL:-}" >/tmp/qgate-dbus.env
+    chmod 600 /tmp/qgate-dbus.env
+  )
   exec "$@"
 }
 
