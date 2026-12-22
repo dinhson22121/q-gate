@@ -5,6 +5,7 @@ use std::sync::Arc;
 use chrono::Utc;
 
 use super::ports::{ConventionsError, DraftRequest, RepoReader, RuleModel, RulebookStore};
+use super::service::rulebook_writes;
 use crate::domain::evidence::validate_drafts;
 use crate::domain::rulebook::Rulebook;
 use crate::domain::sampling::{
@@ -122,6 +123,7 @@ impl BuildRulebook {
         let repo = repo_key(root);
         let store = self.store.clone();
         let rulebook = blocking(move || {
+            let _writing = rulebook_writes();
             let decisions = store.decisions(&repo)?;
             let mut drafts = store.load(&repo)?.map(|existing| existing.team_drafts()).unwrap_or_default();
             drafts.extend(validated);

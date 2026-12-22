@@ -7,7 +7,7 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use super::build::blocking;
 use super::ports::{ConventionsError, RuleDecision, RulebookStore};
-use super::service::{RulebookService, build_lock};
+use super::service::{RulebookService, build_lock, rulebook_writes};
 use crate::domain::global::GlobalRules;
 use crate::domain::rulebook::{Rule, RuleRef, RuleStatus, Rulebook, TeamRule, TeamRuleError, normalize_title};
 
@@ -94,6 +94,7 @@ impl RulebookService {
         let store = self.store.clone();
         let repo = repo.to_string();
         blocking(move || {
+            let _writing = rulebook_writes();
             let conflict = |e: TeamRuleError| ConventionsError::Conflict(e.to_string());
             let book = store
                 .load(&repo)?
@@ -101,12 +102,14 @@ impl RulebookService {
             let (rule, remaining) = book.without_rule(&target).map_err(conflict)?;
             let normalized_title = normalize_title(&rule.title);
             let global = store.global_rules()?.with_shared(&rule).map_err(conflict)?;
-            store.save_global_rules(&global)?;
-            if let Some(shared) = global.rules.iter().find(|r| normalize_title(&r.title) == normalized_title) {
-                store.set_turned_off(&repo, &shared.id, false)?;
-            }
+            let shared_id = global.rules.iter().find(|r| normalize_title(&r.title) == normalized_title).map(|r| &r.id);
             let replaced = RuleDecision { normalized_title, status: RuleStatus::Rejected, decided_at: Utc::now() };
-            store.save_with_decision(&remaining, &replaced)?;
+            store.save_shared_rule(SharedRule {
+                global: &global,
+                shared_id: shared_id.map(String::as_str),
+                remaining: &remaining,
+                replaced: &replaced,
+            })?;
             Ok(RepositoryRules { rulebook: Some(remaining), global, turned_off: store.turned_off(&repo)? })
         })
         .await

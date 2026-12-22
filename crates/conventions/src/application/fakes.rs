@@ -7,7 +7,8 @@ use std::time::Duration;
 use futures::future::BoxFuture;
 
 use super::ports::{
-    CheckRequest, ConventionsError, DraftRequest, RepoReader, RuleDecision, RuleModel, RulebookStore, ViolationDraft,
+    CheckRequest, ConventionsError, DraftRequest, RepoReader, RuleDecision, RuleModel, RulebookStore, SharedRule,
+    ViolationDraft,
 };
 use crate::domain::global::GlobalRules;
 use crate::domain::rulebook::{RuleDraft, RuleStatus, Rulebook};
@@ -45,11 +46,17 @@ pub struct MemoryStore {
     pub decisions: Mutex<HashMap<(String, String), RuleStatus>>,
     pub global: Mutex<GlobalRules>,
     pub off: Mutex<HashSet<(String, String)>>,
+    pub pause_after_load: Mutex<Option<Duration>>,
 }
 
 impl RulebookStore for MemoryStore {
     fn load(&self, repo: &str) -> Result<Option<Rulebook>, ConventionsError> {
-        Ok(self.books.lock().unwrap().get(repo).cloned())
+        let book = self.books.lock().unwrap().get(repo).cloned();
+        let pause = *self.pause_after_load.lock().unwrap();
+        if let Some(pause) = pause {
+            std::thread::sleep(pause);
+        }
+        Ok(book)
     }
 
     fn save(&self, rulebook: &Rulebook) -> Result<(), ConventionsError> {
@@ -101,6 +108,14 @@ impl RulebookStore for MemoryStore {
             all.remove(&key);
         }
         Ok(())
+    }
+
+    fn save_shared_rule(&self, change: SharedRule<'_>) -> Result<(), ConventionsError> {
+        self.save_global_rules(change.global)?;
+        if let Some(rule_id) = change.shared_id {
+            self.set_turned_off(&change.remaining.repo, rule_id, false)?;
+        }
+        self.save_with_decision(change.remaining, change.replaced)
     }
 }
 

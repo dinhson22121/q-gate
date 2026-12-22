@@ -182,6 +182,26 @@ async fn team_rules_create_a_rulebook_and_survive_rebuilds_with_their_status() {
     assert!(matches!(refused, Err(ConventionsError::Conflict(_))));
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_decisions_on_one_repository_are_all_kept() {
+    let h = standard("parallel-decide");
+    let key = repo_key(&h.root);
+    let book = h.service.current(&h.root, 7).await.unwrap();
+    let ids: Vec<String> = book.rules.iter().map(|r| r.id.clone()).collect();
+    assert_eq!(ids.len(), 2);
+    *h.store.pause_after_load.lock().unwrap() = Some(Duration::from_millis(50));
+
+    let (first, second) = tokio::join!(
+        h.service.decide(&key, &ids[0], RuleStatus::Rejected),
+        h.service.decide(&key, &ids[1], RuleStatus::Rejected)
+    );
+    first.unwrap();
+    second.unwrap();
+
+    let stored = h.service.load(&key).await.unwrap().unwrap();
+    assert!(stored.rules.iter().all(|r| r.status == RuleStatus::Rejected), "{stored:?}");
+}
+
 #[tokio::test]
 async fn decide_rejects_unknown_rules_and_repos() {
     let h = standard("decide");

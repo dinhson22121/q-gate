@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::application::{ConventionsError, RuleDecision, RulebookStore};
+use crate::application::{ConventionsError, RuleDecision, RulebookStore, SharedRule};
 use crate::domain::global::GlobalRules;
 use crate::domain::rulebook::{RuleStatus, Rulebook};
 
@@ -104,6 +104,40 @@ fn upsert_rulebook(conn: &Connection, rulebook: &Rulebook) -> Result<(), Convent
     Ok(())
 }
 
+fn upsert_decision(conn: &Connection, repo: &str, decision: &RuleDecision) -> Result<(), ConventionsError> {
+    conn.execute(
+        "INSERT INTO rule_decisions (repo, normalized_title, status, decided_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(repo, normalized_title) DO UPDATE SET status = excluded.status, decided_at = excluded.decided_at",
+        params![repo, decision.normalized_title, decision.status.as_str(), decision.decided_at.to_rfc3339()],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+fn write_global_rules(conn: &Connection, rules: &GlobalRules) -> Result<(), ConventionsError> {
+    let json = serde_json::to_string(rules).map_err(storage)?;
+    for removed in read_global_rules(conn)?.rules.iter().filter(|r| rules.rule(&r.id).is_none()) {
+        conn.execute("DELETE FROM global_rules_turned_off WHERE rule_id = ?1", [&removed.id]).map_err(storage)?;
+    }
+    conn.execute(
+        "INSERT INTO global_rules (id, rules_json) VALUES (1, ?1)
+         ON CONFLICT(id) DO UPDATE SET rules_json = excluded.rules_json",
+        [json],
+    )
+    .map_err(storage)?;
+    Ok(())
+}
+
+fn write_turned_off(conn: &Connection, repo: &str, rule_id: &str, off: bool) -> Result<(), ConventionsError> {
+    let sql = if off {
+        "INSERT OR IGNORE INTO global_rules_turned_off (repo, rule_id) VALUES (?1, ?2)"
+    } else {
+        "DELETE FROM global_rules_turned_off WHERE repo = ?1 AND rule_id = ?2"
+    };
+    conn.execute(sql, params![repo, rule_id]).map_err(storage)?;
+    Ok(())
+}
+
 fn read_global_rules(conn: &Connection) -> Result<GlobalRules, ConventionsError> {
     let json: Option<String> = conn
         .query_row("SELECT rules_json FROM global_rules WHERE id = 1", [], |r| r.get(0))
@@ -135,12 +169,7 @@ impl RulebookStore for SqliteRulebookStore {
         let tx = conn.transaction().map_err(storage)?;
         upsert_rulebook(&tx, rulebook)?;
         for decision in decisions {
-            tx.execute(
-                "INSERT INTO rule_decisions (repo, normalized_title, status, decided_at) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(repo, normalized_title) DO UPDATE SET status = excluded.status, decided_at = excluded.decided_at",
-                params![rulebook.repo, decision.normalized_title, decision.status.as_str(), decision.decided_at.to_rfc3339()],
-            )
-            .map_err(storage)?;
+            upsert_decision(&tx, &rulebook.repo, decision)?;
         }
         tx.commit().map_err(storage)
     }
@@ -173,18 +202,9 @@ impl RulebookStore for SqliteRulebookStore {
     }
 
     fn save_global_rules(&self, rules: &GlobalRules) -> Result<(), ConventionsError> {
-        let json = serde_json::to_string(rules).map_err(storage)?;
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(storage)?;
-        for removed in read_global_rules(&tx)?.rules.iter().filter(|r| rules.rule(&r.id).is_none()) {
-            tx.execute("DELETE FROM global_rules_turned_off WHERE rule_id = ?1", [&removed.id]).map_err(storage)?;
-        }
-        tx.execute(
-            "INSERT INTO global_rules (id, rules_json) VALUES (1, ?1)
-             ON CONFLICT(id) DO UPDATE SET rules_json = excluded.rules_json",
-            [json],
-        )
-        .map_err(storage)?;
+        write_global_rules(&tx, rules)?;
         tx.commit().map_err(storage)
     }
 
@@ -197,13 +217,19 @@ impl RulebookStore for SqliteRulebookStore {
     }
 
     fn set_turned_off(&self, repo: &str, rule_id: &str, off: bool) -> Result<(), ConventionsError> {
-        let sql = if off {
-            "INSERT OR IGNORE INTO global_rules_turned_off (repo, rule_id) VALUES (?1, ?2)"
-        } else {
-            "DELETE FROM global_rules_turned_off WHERE repo = ?1 AND rule_id = ?2"
-        };
-        self.lock()?.execute(sql, params![repo, rule_id]).map_err(storage)?;
-        Ok(())
+        write_turned_off(&*self.lock()?, repo, rule_id, off)
+    }
+
+    fn save_shared_rule(&self, change: SharedRule<'_>) -> Result<(), ConventionsError> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(storage)?;
+        write_global_rules(&tx, change.global)?;
+        if let Some(rule_id) = change.shared_id {
+            write_turned_off(&tx, &change.remaining.repo, rule_id, false)?;
+        }
+        upsert_rulebook(&tx, change.remaining)?;
+        upsert_decision(&tx, &change.remaining.repo, change.replaced)?;
+        tx.commit().map_err(storage)
     }
 }
 
@@ -260,6 +286,60 @@ mod tests {
         );
         assert!(reopened.decisions("/repos/b").unwrap().is_empty());
         assert_eq!(current_version(&reopened.lock().unwrap()).unwrap(), MIGRATIONS.len());
+    }
+
+    fn shared_rule_change(store: &SqliteRulebookStore) -> Result<(), ConventionsError> {
+        let mut remaining = rulebook("/repos/a");
+        let rule = remaining.rules.remove(0);
+        let global = GlobalRules { rules: vec![Rule { id: "G1".into(), ..rule }], ..GlobalRules::default() };
+        let replaced = RuleDecision {
+            normalized_title: "domain is pure".into(),
+            status: RuleStatus::Rejected,
+            decided_at: Utc::now(),
+        };
+        store.save_shared_rule(SharedRule {
+            global: &global,
+            shared_id: Some("G1"),
+            remaining: &remaining,
+            replaced: &replaced,
+        })
+    }
+
+    #[test]
+    fn a_shared_rule_is_saved_with_its_rulebook_and_decision() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteRulebookStore::open(&dir.path().join("qgate.db")).unwrap();
+        store.save(&rulebook("/repos/a")).unwrap();
+        store.set_turned_off("/repos/a", "G1", true).unwrap();
+
+        shared_rule_change(&store).unwrap();
+
+        assert_eq!(store.global_rules().unwrap().rules.len(), 1);
+        assert!(store.load("/repos/a").unwrap().unwrap().rules.is_empty());
+        assert_eq!(store.decisions("/repos/a").unwrap()["domain is pure"], RuleStatus::Rejected);
+        assert!(store.turned_off("/repos/a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_shared_rule_that_cannot_be_saved_completely_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteRulebookStore::open(&dir.path().join("qgate.db")).unwrap();
+        let before = rulebook("/repos/a");
+        store.save(&before).unwrap();
+        store.set_turned_off("/repos/a", "G1", true).unwrap();
+        store
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse BEFORE INSERT ON rule_decisions BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .unwrap();
+
+        assert!(shared_rule_change(&store).is_err());
+
+        assert_eq!(store.global_rules().unwrap(), GlobalRules::default());
+        assert_eq!(store.load("/repos/a").unwrap().unwrap(), before);
+        assert_eq!(store.turned_off("/repos/a").unwrap().len(), 1);
     }
 
     #[test]
