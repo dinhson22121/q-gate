@@ -25,10 +25,24 @@ resolve_agy_bin() {
 
 ensure_keyring_pass() {
   if [[ ! -f "$PASS_FILE" ]]; then
-    umask 077
-    od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"$PASS_FILE"
-    chmod 600 "$PASS_FILE"
+    (
+      umask 077
+      od -An -tx1 -N32 /dev/urandom | tr -d ' \n' >"$PASS_FILE"
+      chmod 600 "$PASS_FILE"
+    )
   fi
+}
+
+dbus_session_alive() {
+  [[ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]] || return 1
+  if command -v dbus-send >/dev/null 2>&1; then
+    dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+      /org/freedesktop/DBus org.freedesktop.DBus.GetId >/dev/null 2>&1
+    return $?
+  fi
+  local sock="${DBUS_SESSION_BUS_ADDRESS#unix:path=}"
+  sock="${sock%%,*}"
+  [[ "$sock" != "$DBUS_SESSION_BUS_ADDRESS" && -S "$sock" ]]
 }
 
 AGY_BIN="$(resolve_agy_bin)"
@@ -38,7 +52,10 @@ if [[ -f "$DBUS_ENV_FILE" ]]; then
   # shellcheck disable=SC1090
   . "$DBUS_ENV_FILE"
   export DBUS_SESSION_BUS_ADDRESS GNOME_KEYRING_CONTROL
-  exec "$AGY_BIN" login --no-browser "$@"
+  if dbus_session_alive; then
+    exec "$AGY_BIN" login --no-browser "$@"
+  fi
+  unset DBUS_SESSION_BUS_ADDRESS GNOME_KEYRING_CONTROL
 fi
 
 ensure_keyring_pass

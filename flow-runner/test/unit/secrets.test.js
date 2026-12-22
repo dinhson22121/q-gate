@@ -117,4 +117,26 @@ describe('secrets resolution and scrubbing', () => {
     assert.equal(typesSecret([fill('2'), { action: { kind: 'click' } }]), false);
     assert.equal(typesSecret([fill('2'), fill('{{secret.username}}')]), true);
   });
+
+  it('scrubs base64 and base64url forms (padded and unpadded) of secrets and username:password', () => {
+    const rawPw = 's?p/w+1>';
+    const secrets = { username: 'alice', password: rawPw };
+    const values = secretValues(secrets);
+    const pwB64 = Buffer.from(rawPw, 'utf8').toString('base64');
+    const pwB64NoPad = pwB64.replace(/=+$/, '');
+    const pwB64Url = pwB64.replace(/\+/g, '-').replace(/\//g, '_');
+    const pwB64UrlNoPad = pwB64NoPad.replace(/\+/g, '-').replace(/\//g, '_');
+    const pairB64 = Buffer.from(`alice:${rawPw}`, 'utf8').toString('base64');
+    const pairB64UrlNoPad = pairB64.replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+
+    assert.equal(scrubString(`a=${pwB64} b=${pwB64NoPad} c=${pwB64Url} d=${pwB64UrlNoPad}`, values), 'a=*** b=*** c=*** d=***');
+    assert.equal(scrubString(`Basic ${pairB64} url=${pairB64UrlNoPad}`, values), 'Basic *** url=***');
+
+  });
+
+  it('masks a short secret itself but not its shortest encoded form', () => {
+    const values = secretValues({ username: 'qa', password: 'x1' });
+    assert.equal(scrubString('user=qa pass=x1', values), 'user=*** pass=***');
+    assert.equal(scrubString('cWE', values), 'cWE');
+  });
 });

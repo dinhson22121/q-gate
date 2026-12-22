@@ -11,7 +11,7 @@ use tokio::task::JoinSet;
 
 use super::ExchangeDir;
 use crate::application::{
-    AuthorizeTunnel, BlockReason, BlockedLog, HostResolver, INVALID_HOST, Refusal, normalize_host,
+    AuthorizeTunnel, BlockReason, BlockedLog, GrantSource, HostResolver, INVALID_HOST, Refusal, normalize_host,
 };
 
 const MAX_CONNECTIONS: usize = 256;
@@ -19,6 +19,7 @@ const MAX_HEAD_BYTES: usize = 8 * 1024;
 const HEAD_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const TUNNEL_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+const GRANT_WATCH_INTERVAL: Duration = Duration::from_millis(250);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(200);
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 const HEAD_END: &[u8] = b"\r\n\r\n";
@@ -92,9 +93,12 @@ impl ProxyServer {
             Err(_) => return Ok(()),
         };
         if head.method != "CONNECT" {
+            if head.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("upgrade")) {
+                return respond(&mut client, "400 Bad Request", "upgrade is not supported").await;
+            }
             let (host, port, origin_path) = plain_http_target(&head.target);
-            let addresses = match self.authorize.authorize_plain_http(&host, port).await {
-                Ok(addresses) => addresses,
+            let authorized = match self.authorize.authorize_plain_http(&host, port).await {
+                Ok(authorized) => authorized,
                 Err(Refusal::Blocked { host, port, reason }) => {
                     return self.refuse(&mut client, &host, port, reason).await;
                 }
@@ -102,20 +106,22 @@ impl ProxyServer {
                     return respond(&mut client, "502 Bad Gateway", &format!("cannot resolve {host}")).await;
                 }
             };
-            return match connect(&addresses).await {
-                Some(upstream) => forward_plain_http(client, upstream, &head, &origin_path).await,
+            let grant = authorized.grant_run_id.as_deref().map(|id| (&self.exchange, id));
+            return match connect(&authorized.addresses).await {
+                Some(upstream) => forward_plain_http(client, upstream, &head, &host, port, &origin_path, grant).await,
                 None => respond(&mut client, "502 Bad Gateway", &format!("cannot connect to {host}:{port}")).await,
             };
         }
-        let addresses = match self.authorize.execute(&head.target).await {
-            Ok(addresses) => addresses,
+        let authorized = match self.authorize.authorize_connect(&head.target).await {
+            Ok(authorized) => authorized,
             Err(Refusal::Blocked { host, port, reason }) => return self.refuse(&mut client, &host, port, reason).await,
             Err(Refusal::Unresolvable { host }) => {
                 return respond(&mut client, "502 Bad Gateway", &format!("cannot resolve {host}")).await;
             }
         };
-        match connect(&addresses).await {
-            Some(upstream) => tunnel(client, upstream, &head.rest).await,
+        let grant = authorized.grant_run_id.as_deref().map(|id| (&self.exchange, id));
+        match connect(&authorized.addresses).await {
+            Some(upstream) => tunnel(client, upstream, &head.rest, grant).await,
             None => respond(&mut client, "502 Bad Gateway", &format!("cannot connect to {}", head.target)).await,
         }
     }
@@ -191,6 +197,9 @@ fn plain_http_target(target: &str) -> (String, u16, String) {
     let Ok(parsed) = url::Url::parse(target) else {
         return (INVALID_HOST.into(), 0, "/".into());
     };
+    if parsed.scheme() != "http" {
+        return (INVALID_HOST.into(), 0, "/".into());
+    }
     let raw_host = parsed.host_str().unwrap_or("");
     let host = crate::application::normalize_grant_host(raw_host)
         .or_else(|| normalize_host(raw_host))
@@ -207,17 +216,31 @@ fn plain_http_target(target: &str) -> (String, u16, String) {
     (host, port, origin_path)
 }
 
-async fn forward_plain_http(
-    mut client: TcpStream,
-    mut upstream: TcpStream,
-    head: &Head,
-    origin_path: &str,
-) -> std::io::Result<()> {
-    let mut out = format!("{} {} HTTP/1.1\r\n", head.method, origin_path);
+fn format_host_header(host: &str, port: u16) -> String {
+    let formatted = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
+    if port == 80 { formatted } else { format!("{formatted}:{port}") }
+}
+
+fn connection_hop_headers(headers: &[(String, String)]) -> Vec<String> {
+    headers
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("connection"))
+        .flat_map(|(_, value)| value.split(','))
+        .map(|token| token.trim().to_ascii_lowercase())
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
+fn build_plain_http_request(head: &Head, host: &str, port: u16, origin_path: &str) -> String {
+    let hop_headers = connection_hop_headers(&head.headers);
+    let mut out = format!("{} {} HTTP/1.1\r\nHost: {}\r\n", head.method, origin_path, format_host_header(host, port));
     for (name, value) in &head.headers {
-        if name.eq_ignore_ascii_case("proxy-connection")
+        if name.eq_ignore_ascii_case("host")
+            || name.eq_ignore_ascii_case("proxy-connection")
             || name.eq_ignore_ascii_case("proxy-authorization")
             || name.eq_ignore_ascii_case("connection")
+            || name.eq_ignore_ascii_case("upgrade")
+            || hop_headers.iter().any(|h| name.eq_ignore_ascii_case(h))
         {
             continue;
         }
@@ -227,9 +250,22 @@ async fn forward_plain_http(
         out.push_str("\r\n");
     }
     out.push_str("Connection: close\r\n\r\n");
+    out
+}
+
+async fn forward_plain_http(
+    client: TcpStream,
+    mut upstream: TcpStream,
+    head: &Head,
+    host: &str,
+    port: u16,
+    origin_path: &str,
+    grant: Option<(&ExchangeDir, &str)>,
+) -> std::io::Result<()> {
+    let out = build_plain_http_request(head, host, port, origin_path);
     upstream.write_all(out.as_bytes()).await?;
     upstream.write_all(&head.rest).await?;
-    let _ = tokio::time::timeout(TUNNEL_TIMEOUT, copy_bidirectional(&mut client, &mut upstream)).await;
+    relay(client, upstream, grant).await;
     Ok(())
 }
 
@@ -237,11 +273,43 @@ async fn connect(addresses: &[SocketAddr]) -> Option<TcpStream> {
     tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addresses)).await.ok()?.ok()
 }
 
-async fn tunnel(mut client: TcpStream, mut upstream: TcpStream, rest: &[u8]) -> std::io::Result<()> {
+async fn tunnel(
+    mut client: TcpStream,
+    mut upstream: TcpStream,
+    rest: &[u8],
+    grant: Option<(&ExchangeDir, &str)>,
+) -> std::io::Result<()> {
     client.write_all(ESTABLISHED).await?;
     upstream.write_all(rest).await?;
-    let _ = tokio::time::timeout(TUNNEL_TIMEOUT, copy_bidirectional(&mut client, &mut upstream)).await;
+    relay(client, upstream, grant).await;
     Ok(())
+}
+
+async fn relay(mut client: TcpStream, mut upstream: TcpStream, grant: Option<(&ExchangeDir, &str)>) {
+    match grant {
+        Some((exchange, run_id)) => {
+            tokio::select! {
+                _ = tokio::time::timeout(TUNNEL_TIMEOUT, copy_bidirectional(&mut client, &mut upstream)) => {}
+                () = wait_grant_revoked(exchange, run_id) => {}
+            }
+        }
+        None => {
+            let _ = tokio::time::timeout(TUNNEL_TIMEOUT, copy_bidirectional(&mut client, &mut upstream)).await;
+        }
+    }
+}
+
+async fn wait_grant_revoked(exchange: &ExchangeDir, run_id: &str) {
+    let mut interval = tokio::time::interval(GRANT_WATCH_INTERVAL);
+    interval.tick().await;
+    loop {
+        interval.tick().await;
+        let now = chrono::Utc::now().timestamp();
+        let active = exchange.current_grant().is_some_and(|g| g.run_id == run_id && g.is_active(now));
+        if !active {
+            return;
+        }
+    }
 }
 
 async fn respond(client: &mut TcpStream, status: &str, message: &str) -> std::io::Result<()> {
@@ -359,7 +427,7 @@ mod tests {
         let (accepted, _) = front.accept().await.unwrap();
         let outgoing = connect(&[upstream.local_addr().unwrap()]).await.unwrap();
         let (mut server, _) = upstream.accept().await.unwrap();
-        let running = tokio::spawn(async move { tunnel(accepted, outgoing, b"early").await });
+        let running = tokio::spawn(async move { tunnel(accepted, outgoing, b"early", None).await });
 
         let mut confirmation = vec![0u8; ESTABLISHED.len()];
         client.read_exact(&mut confirmation).await.unwrap();
@@ -438,5 +506,164 @@ mod tests {
             let resp = proxy.send("CONNECT host.docker.internal:80 HTTP/1.1\r\n\r\n").await;
             assert!(resp.starts_with("HTTP/1.1 403"), "{metadata_ip}: {resp}");
         }
+    }
+
+    #[tokio::test]
+    async fn plain_http_replaces_host_drops_connection_named_headers_and_refuses_upgrade() {
+        use crate::application::{GrantRule, GrantSink, ProxyGrant};
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = upstream.local_addr().unwrap().port();
+        let up_task = tokio::spawn(async move {
+            let (mut conn, _) = upstream.accept().await.unwrap();
+            let mut buf = [0u8; 1024];
+            let n = conn.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await.unwrap();
+            req
+        });
+
+        let proxy = start(&[], "127.0.0.1").await;
+        let grant = ProxyGrant {
+            run_id: "ev-http".into(),
+            expires_at: chrono::Utc::now().timestamp() + 60,
+            rules: vec![GrantRule {
+                host: "host.docker.internal".into(),
+                port: up_port,
+                allow_plain_http: true,
+                allow_internal: true,
+            }],
+        };
+        proxy.exchange.set_grant(&grant).unwrap();
+
+        let upgrade_req = format!(
+            "GET http://host.docker.internal:{up_port}/ws HTTP/1.1\r\nHost: host.docker.internal:{up_port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n"
+        );
+        assert!(proxy.send(&upgrade_req).await.starts_with("HTTP/1.1 400"));
+
+        let req = format!(
+            "GET http://host.docker.internal:{up_port}/check HTTP/1.1\r\nHost: evil.internal\r\nHost: other.internal\r\nConnection: keep-alive, X-Secret-Hop\r\nX-Secret-Hop: dropme\r\nX-Keep: yes\r\n\r\n"
+        );
+        let resp = proxy.send(&req).await;
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+
+        let forwarded = up_task.await.unwrap();
+        let host_lines: Vec<&str> = forwarded.lines().filter(|l| l.to_ascii_lowercase().starts_with("host:")).collect();
+        assert_eq!(host_lines, vec![format!("Host: host.docker.internal:{up_port}")]);
+        assert!(!forwarded.to_ascii_lowercase().contains("x-secret-hop"), "{forwarded}");
+        assert!(forwarded.contains("X-Keep: yes\r\n"), "{forwarded}");
+
+        let head80 = parse_head(b"GET http://example.com/a HTTP/1.1\r\nHost: spoof\r\n", Vec::new()).unwrap();
+        let req80 = build_plain_http_request(&head80, "example.com", 80, "/a");
+        assert!(req80.contains("Host: example.com\r\n"), "{req80}");
+        assert!(!req80.contains("example.com:80"), "{req80}");
+    }
+
+    #[tokio::test]
+    async fn grant_only_connect_and_plain_http_close_when_grant_cleared_or_replaced() {
+        use crate::application::{GrantRule, GrantSink, ProxyGrant};
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = upstream.local_addr().unwrap().port();
+        let up_task = tokio::spawn(async move {
+            let (mut c1, _) = upstream.accept().await.unwrap();
+            let (mut c2, _) = upstream.accept().await.unwrap();
+            let mut b1 = [0u8; 64];
+            let mut b2 = [0u8; 256];
+            let _ = tokio::join!(c1.read(&mut b1), c2.read(&mut b2));
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        });
+
+        let proxy = start(&[], "127.0.0.1").await;
+        let grant1 = ProxyGrant {
+            run_id: "ev-close-1".into(),
+            expires_at: chrono::Utc::now().timestamp() + 60,
+            rules: vec![GrantRule {
+                host: "host.docker.internal".into(),
+                port: up_port,
+                allow_plain_http: true,
+                allow_internal: true,
+            }],
+        };
+        proxy.exchange.set_grant(&grant1).unwrap();
+
+        let mut connect_client = TcpStream::connect(proxy.address).await.unwrap();
+        connect_client
+            .write_all(format!("CONNECT host.docker.internal:{up_port} HTTP/1.1\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut confirmed = vec![0u8; ESTABLISHED.len()];
+        connect_client.read_exact(&mut confirmed).await.unwrap();
+        assert_eq!(confirmed, ESTABLISHED);
+
+        let mut http_client = TcpStream::connect(proxy.address).await.unwrap();
+        http_client
+            .write_all(
+                format!("GET http://host.docker.internal:{up_port}/hold HTTP/1.1\r\nHost: host.docker.internal:{up_port}\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await
+            .unwrap();
+
+        let grant2 = ProxyGrant { run_id: "ev-close-2".into(), ..grant1.clone() };
+        proxy.exchange.set_grant(&grant2).unwrap();
+
+        let mut sink1 = Vec::new();
+        let mut sink2 = Vec::new();
+        let closed = tokio::time::timeout(Duration::from_secs(2), async {
+            let _ = connect_client.read_to_end(&mut sink1).await;
+            let _ = http_client.read_to_end(&mut sink2).await;
+        })
+        .await;
+        assert!(closed.is_ok(), "grant-only connections must close within 2 seconds when grant is replaced");
+        up_task.abort();
+    }
+
+    #[tokio::test]
+    async fn allowlisted_tunnel_is_not_cut_when_grant_is_cleared() {
+        use crate::application::{GrantRule, GrantSink, ProxyGrant};
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = upstream.local_addr().unwrap();
+        let up_task = tokio::spawn(async move {
+            let (mut conn, _) = upstream.accept().await.unwrap();
+            let mut buf = [0u8; 4];
+            conn.read_exact(&mut buf).await.unwrap();
+            conn.write_all(&buf).await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let exchange = ExchangeDir::new(dir.path().to_path_buf());
+        exchange.publish(&["github.com".into()]).unwrap();
+        let grant = ProxyGrant {
+            run_id: "ev-allow".into(),
+            expires_at: chrono::Utc::now().timestamp() + 60,
+            rules: vec![GrantRule {
+                host: "host.docker.internal".into(),
+                port: 3000,
+                allow_plain_http: true,
+                allow_internal: true,
+            }],
+        };
+        exchange.set_grant(&grant).unwrap();
+
+        let front = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(front.local_addr().unwrap()).await.unwrap();
+        let (accepted, _) = front.accept().await.unwrap();
+        let outgoing = connect(&[up_addr]).await.unwrap();
+        let running = tokio::spawn(async move { tunnel(accepted, outgoing, b"", None).await });
+
+        let mut confirmed = vec![0u8; ESTABLISHED.len()];
+        client.read_exact(&mut confirmed).await.unwrap();
+        exchange.clear_grant().unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+
+        client.write_all(b"ping").await.unwrap();
+        let mut echo = [0u8; 4];
+        client.read_exact(&mut echo).await.unwrap();
+        assert_eq!(&echo, b"ping");
+        drop(client);
+        up_task.await.unwrap();
+        running.await.unwrap().unwrap();
     }
 }

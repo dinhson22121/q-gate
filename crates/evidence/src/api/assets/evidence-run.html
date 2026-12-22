@@ -5,42 +5,55 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <title>qgate evidence run</title>
+<!--qgate:head-->
 <style>
-body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; background: #f7f5f0; color: #1f1d1a; }
-h1 { font-size: 22px; margin: 0 0 4px; }
-h2 { font-size: 17px; margin: 0 0 8px; }
-a { color: #2f5d8a; }
-.sub { color: #6b665e; font-size: 13px; margin: 0 0 16px; }
-.meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px 16px; background: #fff; border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; }
-.meta div { font-size: 13px; }
-.meta .name { color: #6b665e; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 700; }
-.part { background: #fff; border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
+.run-header { margin-bottom: 16px; }
+.run-header h1 { font-size: 22px; margin: 0 0 4px; }
+.run-sub { color: var(--muted); font-size: 13px; margin: 0; }
+.run-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px 16px; background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; }
+.run-meta div { font-size: 13px; }
+.run-meta .name { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 700; }
+.part { background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
 .part-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
-.badge { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: #e4e1da; }
-.badge.passed { background: #d6efdc; color: #1d5d33; }
-.badge.failed { background: #f6d6d3; color: #7a1f17; }
-.badge.blocked, .badge.not_run { background: #f6e9c4; color: #6b4d05; }
+.part-head h2 { font-size: 17px; margin: 0; }
+.badge { font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--chip-bg, var(--line)); color: var(--ink); }
+.badge.passed { background: var(--ok-bg); color: var(--ok-fg); }
+.badge.failed { background: var(--bad-bg); color: var(--bad-fg); }
+.badge.blocked, .badge.not_run { background: var(--warn-bg); color: var(--warn-fg); }
 .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-bottom: 10px; }
-.shots figure { margin: 0; font-size: 12px; color: #6b665e; }
-.shots img { width: 100%; border-radius: 8px; border: 1px solid #e4e1da; display: block; }
+.shots figure { margin: 0; font-size: 12px; color: var(--muted); }
+.shots img { width: 100%; border-radius: 8px; border: 1px solid var(--line); display: block; }
 video { width: 100%; max-width: 720px; border-radius: 8px; display: block; margin-bottom: 10px; }
-pre { background: #1f1d1a; color: #f7f5f0; border-radius: 8px; padding: 10px; overflow: auto; max-height: 360px; font-size: 12px; }
+pre { background: var(--card, var(--bg)); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 10px; overflow: auto; max-height: 360px; font-size: 12px; }
 details { margin-top: 8px; }
 summary { cursor: pointer; font-size: 13px; }
-.empty { color: #6b665e; font-size: 13px; }
-#error { background: #f6d6d3; color: #7a1f17; border-radius: 8px; padding: 10px 12px; }
+.empty { color: var(--muted); font-size: 13px; }
+#error { background: var(--bad-bg); color: var(--bad-fg); border-radius: 8px; padding: 10px 12px; }
 </style>
 </head>
 <body>
-<header>
+<div class="app">
+<!--qgate:sidebar-->
+<div class="content">
+<header class="run-header">
   <h1 id="title">Evidence run</h1>
-  <p class="sub"><a href="/evidence">Back to evidence</a></p>
+  <p class="run-sub"><a href="/evidence">Back to evidence</a></p>
 </header>
 <p id="error" role="alert" hidden></p>
-<section class="meta" id="meta" aria-label="Run"></section>
+<section class="run-meta" id="meta" aria-label="Run"></section>
 <main id="parts"><p class="empty">Loading…</p></main>
+</div>
+</div>
 <script>
-const runId = decodeURIComponent(location.pathname.split("/").pop());
+function parseRunId(pathname) {
+  const segment = pathname.replace(/\/+$/, "").split("/").pop() || "";
+  try {
+    return decodeURIComponent(segment);
+  } catch (_) {
+    return segment;
+  }
+}
+const runId = parseRunId(location.pathname);
 const fileBase = "/api/evidence/runs/" + encodeURIComponent(runId) + "/files/";
 
 function el(tag, attrs, children) {
@@ -106,14 +119,18 @@ async function jsonViewer(part, file) {
   const block = el("pre", {}, ["Loading…"]);
   const details = el("details", {}, [el("summary", {}, [file.name]), block]);
   details.addEventListener("toggle", async () => {
-    if (!details.open || block.dataset.loaded) return;
-    block.dataset.loaded = "1";
+    if (!details.open || block.dataset.loaded || block.dataset.loading) return;
+    block.dataset.loading = "1";
+    block.textContent = "Loading…";
     try {
       const response = await fetch(fileUrl(part, file.name));
       if (!response.ok) throw new Error(response.status + "");
       block.textContent = JSON.stringify(await response.json(), null, 2);
+      block.dataset.loaded = "1";
     } catch (err) {
       block.textContent = "Cannot load " + file.name;
+    } finally {
+      delete block.dataset.loading;
     }
   });
   return details;
@@ -160,6 +177,7 @@ async function load() {
     for (const part of parts) await renderPart(part, container);
   } catch (err) {
     showError("Cannot load this evidence run.");
+    document.getElementById("parts").replaceChildren(el("p", { className: "empty" }, ["Cannot load this evidence run."]));
   }
 }
 

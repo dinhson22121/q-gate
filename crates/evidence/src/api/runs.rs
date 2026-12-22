@@ -10,6 +10,7 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse};
 use axum::routing::get;
 use futures::stream::{self, Stream};
+use qgate_web::ui::{self, Nav};
 use qgate_web::{ApiToken, MutationGuard};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
@@ -72,6 +73,7 @@ pub fn runs_router(state: RunsApiState) -> Router {
         .route("/api/evidence/runs/{id}/files", get(files))
         .route("/api/evidence/runs/{id}/files/{part}/{name}", get(download))
         .route("/evidence/runs/{id}", get(run_page))
+        .route("/evidence/runs/{id}/", get(run_page))
         .route_layer(middleware::from_fn_with_state(state.clone(), protect_mutations))
         .with_state(state)
 }
@@ -136,8 +138,8 @@ fn file_chunks(file: tokio::fs::File) -> impl Stream<Item = std::io::Result<Byte
     })
 }
 
-async fn run_page() -> Html<&'static str> {
-    Html(RUN_PAGE)
+async fn run_page() -> Html<String> {
+    Html(ui::render(RUN_PAGE, Nav::Evidence))
 }
 
 async fn start(State(state): State<RunsApiState>, body: Bytes) -> ApiResult {

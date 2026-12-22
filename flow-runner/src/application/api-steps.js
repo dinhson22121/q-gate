@@ -7,7 +7,7 @@ import { parseJsonText } from '../domain/json.js';
 import { firstLine } from '../domain/messages.js';
 import { resolvePointer } from '../domain/pointer.js';
 import { nextRedirect } from '../domain/redirect.js';
-import { resolveSecretHeaders } from '../domain/secrets.js';
+import { resolveSecretHeaders, secretHeaderNames, secretValues } from '../domain/secrets.js';
 import { joinUrl } from '../domain/url.js';
 import { pollUntil } from './poll-until.js';
 
@@ -16,9 +16,10 @@ const POLL_INTERVAL_MS = 1000;
 
 export async function runApiCall(action, at, ctx) {
   const request = requestFor(action.request, ctx.env, ctx.secrets);
+  const redirectOpts = redirectOptionsFor(action.request, ctx.secrets);
   let response;
   try {
-    response = await sendWithRedirects(request, ctx);
+    response = await sendWithRedirects(request, ctx, redirectOpts);
   } catch (error) {
     await recordExchange(ctx, at, request, { error: firstLine(error.message) });
     throw error;
@@ -49,8 +50,9 @@ export async function runWaitUntil(action, at, ctx) {
 
 async function probe(action, expected, ctx) {
   const request = requestFor(action.request, ctx.env, ctx.secrets);
+  const redirectOpts = redirectOptionsFor(action.request, ctx.secrets);
   try {
-    const response = await sendWithRedirects(request, ctx);
+    const response = await sendWithRedirects(request, ctx, redirectOpts);
     const found = resolvePointer(toResult(response).json, action.pointer);
     const verdict = compareToExpected({
       pointer: action.pointer,
@@ -73,12 +75,19 @@ function requestFor(spec, env, secrets) {
   return buildRequest(resolved, joinUrl(env.apiBase ?? env.uiBase, spec.path).href);
 }
 
-async function sendWithRedirects(request, ctx) {
+function redirectOptionsFor(spec, secrets) {
+  return {
+    secretHeaders: secretHeaderNames(spec.headers),
+    secretValues: secretValues(secrets),
+  };
+}
+
+async function sendWithRedirects(request, ctx, redirectOpts = {}) {
   let current = request;
   for (let hop = 0; ; hop += 1) {
     assertRequestAllowed(current.url, ctx.env.allowedHosts);
     const response = await ctx.api.send(current);
-    const next = nextRedirect(current, response, ctx.env.inContainer);
+    const next = nextRedirect(current, response, ctx.env.inContainer, redirectOpts);
     if (next === null) {
       return { ...response, url: current.url };
     }

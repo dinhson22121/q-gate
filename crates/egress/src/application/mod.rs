@@ -11,7 +11,7 @@ pub use crate::domain::{
     Allowlist, BlockReason, BlockedHost, BlockedLog, DEFAULT_ALLOWED_HOSTS, GrantRule, INVALID_HOST, ProxyGrant,
     normalize_grant_host, normalize_host,
 };
-pub use authorize_tunnel::{AuthorizeTunnel, Refusal};
+pub use authorize_tunnel::{AuthorizeTunnel, AuthorizedConnection, Refusal};
 pub use blocked_hosts::ListBlockedHosts;
 pub use publish_allowlist::PublishAllowlist;
 

@@ -6,6 +6,7 @@ import { createUiDriver } from './ui-driver.js';
 const VIDEO_NAME = 'video.webm';
 const TRACE_NAME = 'trace.zip';
 const RAW_VIDEO_DIR = '.video-raw';
+const CLOSE_STEP_TIMEOUT_MS = 15_000;
 
 export async function openBrowserSession(chromium, { outputDir, allowedHosts, timeoutMs, recordTrace, log }) {
   const args = [resolverRules(allowedHosts), '--disable-dev-shm-usage'];
@@ -63,15 +64,32 @@ async function installGuards(context, guard) {
   );
 }
 
-async function stopAndClose(session) {
+export async function stopAndClose(session, { stepTimeoutMs = CLOSE_STEP_TIMEOUT_MS } = {}) {
   const { browser, context, page, outputDir, rawVideoDir, log } = session;
-  const trace = await stopTrace(session);
+  const trace = await withTimeLimit(() => stopTrace(session), stepTimeoutMs, null, log, 'stopTrace');
   const video = page.video();
-  await context.close().catch(() => {});
-  const videoName = video ? await saveVideo(video, outputDir, log) : null;
-  await rm(rawVideoDir, { recursive: true, force: true }).catch(() => {});
-  await browser.close().catch(() => {});
+  await withTimeLimit(() => context.close().catch(() => {}), stepTimeoutMs, undefined, log, 'context.close');
+  const videoName = video
+    ? await withTimeLimit(() => saveVideo(video, outputDir, log), stepTimeoutMs, null, log, 'saveVideo')
+    : null;
+  await withTimeLimit(() => rm(rawVideoDir, { recursive: true, force: true }).catch(() => {}), stepTimeoutMs, undefined, log, 'rm');
+  await withTimeLimit(() => browser.close().catch(() => {}), stepTimeoutMs, undefined, log, 'browser.close');
   return { video: videoName, trace };
+}
+
+async function withTimeLimit(work, limitMs, fallback, log, stepName) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => {
+      log(`${stepName} timed out after ${limitMs}ms`);
+      resolve(fallback);
+    }, limitMs);
+  });
+  try {
+    return await Promise.race([Promise.resolve().then(work), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function stopTrace({ context, outputDir, recordTrace, log }) {

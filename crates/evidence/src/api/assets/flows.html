@@ -94,6 +94,18 @@
     try { showError(""); await fn(...args); } catch (err) { showError(err.message); }
   };
 
+  function withLock(btn, fn) {
+    return async (...args) => {
+      if (btn && btn.disabled) return;
+      if (btn) btn.disabled = true;
+      try {
+        await fn(...args);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    };
+  }
+
   function stepRisk(step) {
     const kind = step.action && step.action.kind;
     let risk = step.risk || "read_only";
@@ -128,8 +140,10 @@
     children.push(el("p", { class: "sub" }, "risk: " + flowRisk(plan.flow).replace("_", " ") + " \u00b7 criteria hash " + plan.ac_hash.slice(0, 12)));
     children.push(el("details", null, el("summary", null, "View steps"), stepsList(plan.flow)));
     const textarea = el("textarea", { class: "flow-json", "aria-label": "Flow JSON for " + view.part }, JSON.stringify(plan.flow, null, 2));
-    const save = el("button", { type: "button", onclick: guarded(() => saveDraft(view.part, textarea)) }, "Save draft");
-    const approve = el("button", { type: "button", onclick: guarded(() => approvePart(view.part)) }, "Approve");
+    const save = el("button", { type: "button" }, "Save draft");
+    save.addEventListener("click", withLock(save, guarded(() => saveDraft(view.part, textarea))));
+    const approve = el("button", { type: "button" }, "Approve");
+    approve.addEventListener("click", withLock(approve, guarded(() => approvePart(view.part))));
     children.push(textarea, el("div", { class: "flow-actions" }, save, approve));
     return el("article", { class: "flow-part" }, ...children);
   }
@@ -156,9 +170,15 @@
 
   async function loadParts() {
     if (!ticket) return;
-    const views = await call("GET", "/api/evidence/flows?ticket=" + encodeURIComponent(ticket));
-    renderParts(views);
-    $("generate").disabled = false;
+    replace($("parts"), el("p", { class: "empty" }, "Loading…"));
+    try {
+      const views = await call("GET", "/api/evidence/flows?ticket=" + encodeURIComponent(ticket));
+      renderParts(views);
+      $("generate").disabled = false;
+    } catch (err) {
+      replace($("parts"), el("p", { class: "banner bad" }, "Cannot load flows: " + err.message));
+      throw err;
+    }
   }
 
   function choose(key) {
@@ -170,26 +190,32 @@
     return guarded(loadParts)();
   }
 
-  const generate = guarded(async () => {
+  const generateBtn = $("generate");
+  const generate = withLock(generateBtn, guarded(async () => {
     const report = await call("POST", "/api/evidence/flows/generate", { ticket });
     renderParts(report.parts);
     replace($("generate-failures"), list(report.failures).map((failure) => el("li", null, failure.part + ": " + failure.message)));
-  });
+  }));
 
-  const search = guarded(async (event) => {
+  const searchBtn = $("ticket-form").querySelector('button[type="submit"]');
+  const search = withLock(searchBtn, guarded(async (event) => {
     event.preventDefault();
     const data = await call("GET", "/api/tickets/testable?q=" + encodeURIComponent($("ticket-search").value.trim()));
-    replace($("ticket-results"), list(data.tickets).map((found) =>
-      el("button", { type: "button", onclick: () => choose(found.key) }, found.key + " " + found.title + (found.status ? " (" + found.status + ")" : ""))));
-  });
+    const tickets = list(data.tickets);
+    replace($("ticket-results"), tickets.length
+      ? tickets.map((found) =>
+        el("button", { type: "button", onclick: () => choose(found.key) }, found.key + " " + found.title + (found.status ? " (" + found.status + ")" : "")))
+      : el("p", { class: "empty" }, "No testable tickets found."));
+  }));
 
   $("ticket-form").addEventListener("submit", search);
-  $("key-form").addEventListener("submit", (event) => {
+  const keyBtn = $("key-form").querySelector('button[type="submit"]');
+  $("key-form").addEventListener("submit", withLock(keyBtn, async (event) => {
     event.preventDefault();
     const key = $("ticket-key").value.trim();
-    if (key) choose(key);
-  });
-  $("generate").addEventListener("click", generate);
+    if (key) await choose(key);
+  }));
+  generateBtn.addEventListener("click", generate);
 })();
 </script>
 </body>

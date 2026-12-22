@@ -4,6 +4,7 @@ import { fail, readFields } from './parse-common.js';
 const ALLOWED_KEYS = ['username', 'password'];
 const PLACEHOLDER_RE = /\{\{([^}]+)\}\}/g;
 const MASK = '***';
+const MIN_ENCODED_LENGTH = 4;
 
 export function parseSecrets(raw) {
   if (raw === undefined || raw === null) {
@@ -29,20 +30,38 @@ export function secretValues(secrets) {
       continue;
     }
     forms.add(v);
-    const jsonEscaped = JSON.stringify(v).slice(1, -1);
-    if (jsonEscaped.length > 0) {
-      forms.add(jsonEscaped);
-    }
+    forms.add(JSON.stringify(v).slice(1, -1));
     try {
-      const urlEncoded = encodeURIComponent(v);
-      if (urlEncoded.length > 0) {
-        forms.add(urlEncoded);
-      }
+      forms.add(encodeURIComponent(v));
     } catch {
       // Ignore unpaired surrogates.
     }
+    addBase64Forms(forms, v);
+  }
+  if (typeof secrets?.username === 'string' && secrets.username.length > 0
+      && typeof secrets?.password === 'string' && secrets.password.length > 0) {
+    addBase64Forms(forms, `${secrets.username}:${secrets.password}`);
   }
   return [...forms].sort((a, b) => b.length - a.length);
+}
+
+function addBase64Forms(forms, raw) {
+  const padded = Buffer.from(raw, 'utf8').toString('base64');
+  for (const form of [padded, padded.replace(/=+$/, '')]) {
+    if (form.length >= MIN_ENCODED_LENGTH) {
+      forms.add(form);
+      forms.add(form.replace(/\+/g, '-').replace(/\//g, '_'));
+    }
+  }
+}
+
+export function secretHeaderNames(headers) {
+  if (!headers) {
+    return [];
+  }
+  return Object.entries(headers)
+    .filter(([, value]) => containsSecretPlaceholder(value))
+    .map(([name]) => name.toLowerCase());
 }
 
 export function containsSecretPlaceholder(text) {
