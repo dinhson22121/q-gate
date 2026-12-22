@@ -96,7 +96,13 @@ impl EvidenceFolder for FsEvidenceFolder {
     }
 
     fn host_path(&self) -> Option<String> {
-        self.host_path.clone()
+        self.host_path.as_deref().map(|raw| {
+            if !raw.starts_with('/') && !raw.contains(":\\") && !raw.contains(":/") {
+                format!("{raw} (next to compose.yml)")
+            } else {
+                raw.to_string()
+            }
+        })
     }
 
     fn create_run_dir(&self, folder: &str) -> Result<String, EvidenceError> {
@@ -166,6 +172,15 @@ impl EvidenceFolder for FsEvidenceFolder {
             return Err(EvidenceError::InvalidFile("not a regular file".into()));
         }
         Ok(OpenedFile { file, kind: name.kind(), size: opened.len() })
+    }
+
+    fn delete_run_dir(&self, run_dir: &str) -> Result<(), EvidenceError> {
+        let dir = self.resolve(run_dir)?;
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(storage(format!("cannot remove {}: {err}", dir.display()))),
+        }
     }
 }
 

@@ -40,6 +40,7 @@ impl Earlier {
 pub fn validate(flow: &Flow) -> Result<(), Vec<FlowProblem>> {
     let mut problems = Vec::new();
     check_length(&mut problems, None, "title", &flow.title, TITLE_MAX_CHARS);
+    super::flow_actions::reject_placeholders(&mut problems, None, "title", &flow.title);
     check_step_count(flow.steps.len(), &mut problems);
     check_steps(&flow.steps, &mut problems);
     check_last_step(&flow.steps, &mut problems);

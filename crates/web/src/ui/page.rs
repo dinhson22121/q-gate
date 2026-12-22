@@ -10,6 +10,7 @@ pub const SIDEBAR_SLOT: &str = "<!--qgate:sidebar-->";
 pub enum Nav {
     Dashboard,
     Repositories,
+    Evidence,
     Settings,
     Rulebook,
     RedTeam,
@@ -24,7 +25,7 @@ struct Link {
     icon: &'static str,
 }
 
-const LINKS: [Link; 7] = [
+const LINKS: [Link; 8] = [
     Link {
         nav: Nav::Dashboard,
         href: "/",
@@ -36,6 +37,12 @@ const LINKS: [Link; 7] = [
         href: "/repos",
         label: "Repositories",
         icon: r#"<path d="M3 7h6l2 2h10v10H3z"/><path d="M3 11h18"/>"#,
+    },
+    Link {
+        nav: Nav::Evidence,
+        href: "/evidence",
+        label: "Evidence",
+        icon: r#"<rect x="3" y="5" width="14" height="14" rx="2"/><path d="M17 10l4-2v8l-4-2z"/>"#,
     },
     Link {
         nav: Nav::Settings,

@@ -7,6 +7,7 @@ pub enum CredentialName {
     JiraApiToken,
     FigmaToken,
     JiraOauth,
+    EvidenceLogins,
 }
 
 impl CredentialName {
@@ -17,6 +18,7 @@ impl CredentialName {
             Self::JiraApiToken => "jira_api_token",
             Self::FigmaToken => "figma_token",
             Self::JiraOauth => "jira_oauth",
+            Self::EvidenceLogins => "evidence_logins",
         }
     }
 
@@ -29,6 +31,7 @@ impl CredentialName {
             Self::JiraApiToken => "JIRA_API_TOKEN",
             Self::FigmaToken => "FIGMA_TOKEN",
             Self::JiraOauth => "QGATE_JIRA_OAUTH",
+            Self::EvidenceLogins => "QGATE_EVIDENCE_LOGINS",
         }
     }
 
@@ -37,6 +40,7 @@ impl CredentialName {
             Self::JiraApiToken => "JIRA_API_TOKEN_FILE",
             Self::FigmaToken => "FIGMA_TOKEN_FILE",
             Self::JiraOauth => "QGATE_JIRA_OAUTH_FILE",
+            Self::EvidenceLogins => "QGATE_EVIDENCE_LOGINS_FILE",
         }
     }
 }

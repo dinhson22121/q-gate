@@ -2,6 +2,7 @@ import { isUiStep } from '../domain/flow-rules.js';
 import { BLOCKED } from '../domain/outcome.js';
 import { parseRunText } from '../domain/parse-run.js';
 import { findPreflightProblem } from '../domain/preflight.js';
+import { scrubString, scrubValue, secretValues } from '../domain/secrets.js';
 import { runSteps } from './run-steps.js';
 
 /**
@@ -29,12 +30,31 @@ export async function runFlowFromText(text, { ports, signal, inContainer }) {
     ports.log(error.message);
     return finish(ports, blocked([]));
   }
+  const values = secretValues(run.secrets);
+  const scrubbedPorts = wrapPorts(ports, values);
   const problem = findPreflightProblem(run.flow, run.environment);
   if (problem) {
-    ports.log(problem);
-    return finish(ports, blocked(stepIds(run.flow)));
+    scrubbedPorts.log(problem);
+    return finish(scrubbedPorts, blocked(stepIds(run.flow)));
   }
-  return executeRun(run, { ports, signal });
+  return executeRun(run, { ports: scrubbedPorts, signal });
+}
+
+function wrapPorts(ports, values) {
+  if (!values.length) {
+    return ports;
+  }
+  return {
+    ...ports,
+    log: (message) => ports.log(scrubString(String(message), values)),
+    events: { emit: (event) => ports.events.emit(scrubValue(event, values)) },
+    createEvidenceWriter: async (dir) => {
+      const writer = await ports.createEvidenceWriter(dir);
+      return {
+        writeJson: (name, value) => writer.writeJson(name, scrubValue(value, values)),
+      };
+    },
+  };
 }
 
 async function executeRun(run, { ports, signal }) {
@@ -64,6 +84,7 @@ async function runWithResources(run, { ports, signal, resources }) {
   resources.api = await ports.openApi({ timeoutMs: run.stepTimeoutMs });
   const ctx = {
     env: run.environment,
+    secrets: run.secrets || {},
     ui: resources.browser?.ui ?? null,
     api: resources.api,
     evidence,

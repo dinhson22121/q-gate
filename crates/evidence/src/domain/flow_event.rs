@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use super::auth::FlowSecrets;
 use super::environment::Environment;
 use super::flow::Flow;
 use super::run::PartOutcome;
@@ -58,6 +59,7 @@ pub struct FlowRunRequest {
     pub environment: Environment,
     pub output_dir: PathBuf,
     pub step_timeout_ms: u64,
+    pub secrets: Option<FlowSecrets>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

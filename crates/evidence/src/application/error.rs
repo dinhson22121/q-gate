@@ -16,6 +16,12 @@ pub enum EvidenceError {
     NotFound,
     #[error("an environment with this name already exists")]
     NameTaken,
+    #[error("invalid account: {0}")]
+    InvalidAccount(String),
+    #[error("invalid retention: {0}")]
+    InvalidRetention(String),
+    #[error("another evidence run is already in progress")]
+    RunInProgress,
     #[error("invalid run: {0}")]
     InvalidRun(#[from] RunError),
     #[error("evidence run not found")]

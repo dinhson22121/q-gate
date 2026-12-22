@@ -33,8 +33,16 @@ async function startSession(browser, { outputDir, allowedHosts, timeoutMs, log }
   const guard = createRouteGuard(allowedHosts);
   await installGuards(context, guard);
   await context.tracing.start({ screenshots: true, snapshots: true });
+  const withoutTracing = async (work) => {
+    await context.tracing.stopChunk().catch(() => {});
+    try {
+      return await work();
+    } finally {
+      await context.tracing.startChunk().catch(() => {});
+    }
+  };
   const page = await context.newPage();
-  const ui = createUiDriver(page, guard, { outputDir, timeoutMs });
+  const ui = createUiDriver(page, guard, { outputDir, timeoutMs, withoutTracing });
   const session = { browser, context, page, outputDir, rawVideoDir, log };
   let closing = null;
   return {

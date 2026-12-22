@@ -3,6 +3,7 @@ use std::path::Path;
 
 use super::error::EvidenceError;
 use crate::domain::artifact::{EvidenceFile, FileKind, FileName};
+use crate::domain::auth::{AccountStatus, FlowSecrets};
 use crate::domain::environment::Environment;
 use crate::domain::run::EvidenceRun;
 
@@ -19,6 +20,19 @@ pub trait RunStore: Send + Sync {
     fn save(&self, run: &EvidenceRun) -> Result<(), EvidenceError>;
     fn get(&self, id: i64) -> Result<Option<EvidenceRun>, EvidenceError>;
     fn list(&self, limit: usize) -> Result<Vec<EvidenceRun>, EvidenceError>;
+    fn delete(&self, id: i64) -> Result<(), EvidenceError>;
+}
+
+pub trait RetentionStore: Send + Sync {
+    fn get_days(&self) -> Result<u32, EvidenceError>;
+    fn set_days(&self, days: u32) -> Result<(), EvidenceError>;
+}
+
+pub trait EnvironmentAuthStore: Send + Sync {
+    fn get_status(&self, env_id: i64) -> Result<AccountStatus, EvidenceError>;
+    fn load_secrets(&self, env_id: i64) -> Result<Option<FlowSecrets>, EvidenceError>;
+    fn save(&self, env_id: i64, username: &str, password: &str) -> Result<AccountStatus, EvidenceError>;
+    fn delete(&self, env_id: i64) -> Result<(), EvidenceError>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,4 +80,5 @@ pub trait EvidenceFolder: Send + Sync {
     fn write_summary(&self, run_dir: &str, summary: &[u8]) -> Result<(), EvidenceError>;
     fn list_part_files(&self, run_dir: &str, part: &str) -> Result<Vec<EvidenceFile>, EvidenceError>;
     fn open_file(&self, run_dir: &str, part: &str, name: &FileName) -> Result<OpenedFile, EvidenceError>;
+    fn delete_run_dir(&self, run_dir: &str) -> Result<(), EvidenceError>;
 }

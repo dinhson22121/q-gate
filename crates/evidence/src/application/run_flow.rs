@@ -197,6 +197,7 @@ mod tests {
                 environment: env,
                 output_dir: PathBuf::from("/tmp/out"),
                 step_timeout_ms: DEFAULT_STEP_TIMEOUT_MS,
+                secrets: None,
             })
             .await
             .unwrap();
@@ -253,6 +254,7 @@ mod tests {
                 environment: env,
                 output_dir: PathBuf::from("/tmp/out"),
                 step_timeout_ms: DEFAULT_STEP_TIMEOUT_MS,
+                secrets: None,
             })
             .await
             .unwrap_err();
@@ -379,6 +381,7 @@ mod tests {
                         environment: env,
                         output_dir: PathBuf::from("/tmp/out"),
                         step_timeout_ms: DEFAULT_STEP_TIMEOUT_MS,
+                        secrets: None,
                     })
                     .await
                     .unwrap()

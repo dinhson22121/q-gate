@@ -110,6 +110,12 @@ impl RunStore for SqliteRunStore {
             stmt.query_map([limit], read_row).map_err(storage)?.collect::<Result<Vec<_>, _>>().map_err(storage)?;
         rows.into_iter().map(to_run).collect()
     }
+
+    fn delete(&self, id: i64) -> Result<(), EvidenceError> {
+        let conn = self.lock()?;
+        conn.execute("DELETE FROM evidence_runs WHERE id = ?1", [id]).map_err(storage)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

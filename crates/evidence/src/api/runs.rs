@@ -3,17 +3,20 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
-use axum::http::{HeaderName, Response};
+use axum::http::{HeaderName, Response, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse};
 use axum::routing::get;
 use futures::stream::{self, Stream};
+use qgate_web::{ApiToken, MutationGuard};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 
-use super::handlers::{ApiError, ApiResult, blocking};
-use crate::application::RecordRuns;
+use super::guard::REQUEST_HEADER_VALUE;
+use super::handlers::{ApiError, ApiResult, blocking, error_response};
+use crate::application::{RecordRuns, RunTicketEvidence};
 
 const RUN_PAGE: &str = include_str!("assets/evidence-run.html");
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -22,11 +25,19 @@ const NOSNIFF: HeaderName = HeaderName::from_static("x-content-type-options");
 #[derive(Clone)]
 pub struct RunsApiState {
     runs: Arc<RecordRuns>,
+    runner: Option<Arc<RunTicketEvidence>>,
+    guard: Option<Arc<MutationGuard>>,
 }
 
 impl RunsApiState {
     pub fn new(runs: Arc<RecordRuns>) -> Self {
-        Self { runs }
+        Self { runs, runner: None, guard: None }
+    }
+
+    pub fn with_runner(mut self, runner: Arc<RunTicketEvidence>, allowed_hosts: Vec<String>, token: ApiToken) -> Self {
+        self.runner = Some(runner);
+        self.guard = Some(Arc::new(MutationGuard::new(REQUEST_HEADER_VALUE, &allowed_hosts, token)));
+        self
     }
 }
 
@@ -36,14 +47,32 @@ struct ListQuery {
     limit: Option<usize>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartRunBody {
+    ticket: String,
+    environment_id: i64,
+}
+
+async fn protect_mutations(State(state): State<RunsApiState>, request: Request, next: Next) -> Response<Body> {
+    let Some(guard) = &state.guard else {
+        return next.run(request).await;
+    };
+    match guard.check(request.method(), request.headers()) {
+        Ok(()) => next.run(request).await,
+        Err(rejection) => error_response(rejection.status, rejection.message),
+    }
+}
+
 pub fn runs_router(state: RunsApiState) -> Router {
     Router::new()
         .route("/api/evidence/storage", get(storage))
-        .route("/api/evidence/runs", get(list))
+        .route("/api/evidence/runs", get(list).post(start))
         .route("/api/evidence/runs/{id}", get(show))
         .route("/api/evidence/runs/{id}/files", get(files))
         .route("/api/evidence/runs/{id}/files/{part}/{name}", get(download))
         .route("/evidence/runs/{id}", get(run_page))
+        .route_layer(middleware::from_fn_with_state(state.clone(), protect_mutations))
         .with_state(state)
 }
 
@@ -109,6 +138,16 @@ fn file_chunks(file: tokio::fs::File) -> impl Stream<Item = std::io::Result<Byte
 
 async fn run_page() -> Html<&'static str> {
     Html(RUN_PAGE)
+}
+
+async fn start(State(state): State<RunsApiState>, body: Bytes) -> ApiResult {
+    let Some(runner) = state.runner.clone() else {
+        return Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "evidence runner is not configured"));
+    };
+    let req: StartRunBody =
+        serde_json::from_slice(&body).map_err(|err| ApiError::bad_request(&format!("invalid request body: {err}")))?;
+    let run = runner.start(&req.ticket, req.environment_id).await?;
+    Ok((StatusCode::ACCEPTED, Json(run)).into_response())
 }
 
 #[cfg(test)]

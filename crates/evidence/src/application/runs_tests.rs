@@ -34,6 +34,11 @@ impl RunStore for MemoryRuns {
     fn list(&self, limit: usize) -> Result<Vec<EvidenceRun>, EvidenceError> {
         Ok(self.rows.lock().unwrap().iter().rev().take(limit).cloned().collect())
     }
+
+    fn delete(&self, id: i64) -> Result<(), EvidenceError> {
+        self.rows.lock().unwrap().retain(|row| row.id() != id);
+        Ok(())
+    }
 }
 
 struct FakeFolder {
@@ -107,6 +112,10 @@ impl EvidenceFolder for FakeFolder {
         } else {
             Err(EvidenceError::FileNotFound)
         }
+    }
+
+    fn delete_run_dir(&self, _run_dir: &str) -> Result<(), EvidenceError> {
+        Ok(())
     }
 }
 
