@@ -6,7 +6,9 @@ publish.workspace = true
 
 [dependencies]
 qgate-egress.workspace = true
+qgate-llm.workspace = true
 qgate-sandbox.workspace = true
+qgate-tickets.workspace = true
 qgate-web.workspace = true
 axum.workspace = true
 chrono.workspace = true
@@ -14,11 +16,13 @@ futures.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+qgate-llm = { workspace = true, features = ["test-support"] }
 qgate-web = { workspace = true, features = ["test-support"] }
 reqwest.workspace = true
 tempfile.workspace = true

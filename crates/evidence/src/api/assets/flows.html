@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="qgate-token" content="__QGATE_TOKEN__">
+<title>qgate evidence flows</title>
+<!--qgate:head-->
+<style>
+.flow-picker { display: grid; gap: 4px; margin: 8px 0; }
+.flow-picker button { text-align: left; }
+.flow-part { background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 10px 0; }
+.flow-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.flow-json { width: 100%; min-height: 220px; font-family: ui-monospace, monospace; }
+.flow-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.flow-failures li { margin: 2px 0; }
+</style>
+</head>
+<body>
+<div class="content">
+<header class="page-head"><h1>Evidence flows</h1><p class="sub">Generate the test flows for a ticket from its acceptance criteria, review them, and approve them. An approved flow is re-checked against the criteria before every run.</p></header>
+<p><a href="/evidence">Back to Evidence</a></p>
+<p id="error" class="banner bad" role="alert" hidden></p>
+<main>
+  <section class="panel">
+    <h2>Ticket</h2>
+    <form id="ticket-form">
+      <label>Search testable tickets <input id="ticket-search" type="search" autocomplete="off"></label>
+      <button type="submit">Search</button>
+    </form>
+    <div id="ticket-results" class="flow-picker"></div>
+    <form id="key-form">
+      <label>Or type a key <input id="ticket-key" autocomplete="off" placeholder="SHOP-12"></label>
+      <button type="submit">Load</button>
+    </form>
+    <p id="current-ticket" class="sub"></p>
+    <button id="generate" type="button" disabled>Generate flows</button>
+    <ul id="generate-failures" class="flow-failures"></ul>
+  </section>
+  <section class="panel">
+    <h2>Parts</h2>
+    <div id="parts"><p class="empty">Pick a ticket to see its flows.</p></div>
+  </section>
+</main>
+</div>
+<script>
+"use strict";
+(() => {
+  const STATE_LABEL = { missing: "not generated", draft: "draft", approved: "approved", stale: "stale: re-approve" };
+  const RISK_ORDER = ["read_only", "writes", "dangerous"];
+  const METHOD_RISK = { GET: "read_only", POST: "writes", PUT: "writes", PATCH: "writes", DELETE: "dangerous" };
+  let ticket = "";
+
+  const $ = (id) => document.getElementById(id);
+
+  function el(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs || {})) {
+      if (value === null || value === undefined || value === false) continue;
+      if (key === "class") node.className = value;
+      else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+      else node.setAttribute(key, value === true ? "" : String(value));
+    }
+    for (const child of children.flat()) {
+      if (child === null || child === undefined || child === false) continue;
+      node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+    }
+    return node;
+  }
+  const replace = (node, ...children) => { node.replaceChildren(); node.append(...children.flat()); };
+  const list = (value) => (Array.isArray(value) ? value : []);
+
+  function showError(message) {
+    $("error").hidden = !message;
+    $("error").textContent = message || "";
+  }
+
+  function headers(json) {
+    const result = { Accept: "application/json", "X-Qgate-Request": "evidence", "X-Qgate-Token": document.querySelector('meta[name="qgate-token"]').content };
+    if (json) result["Content-Type"] = "application/json";
+    return result;
+  }
+
+  async function call(method, path, body) {
+    const response = await fetch(path, { method, credentials: "same-origin", headers: headers(body !== undefined), body: body === undefined ? undefined : JSON.stringify(body) });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || ("HTTP " + response.status));
+    return data;
+  }
+
+  const guarded = (fn) => async (...args) => {
+    try { showError(""); await fn(...args); } catch (err) { showError(err.message); }
+  };
+
+  function stepRisk(step) {
+    const kind = step.action && step.action.kind;
+    let risk = step.risk || "read_only";
+    if (kind === "click") risk = "writes";
+    if (kind === "api_call" || kind === "wait_until") {
+      const request = step.action.request;
+      if (request && METHOD_RISK[request.method]) risk = RISK_ORDER[Math.max(RISK_ORDER.indexOf(risk), RISK_ORDER.indexOf(METHOD_RISK[request.method]))];
+    }
+    return risk;
+  }
+
+  function flowRisk(flow) {
+    return list(flow.steps).reduce((worst, step) => {
+      const risk = stepRisk(step);
+      return RISK_ORDER.indexOf(risk) > RISK_ORDER.indexOf(worst) ? risk : worst;
+    }, "read_only");
+  }
+
+  function stepsList(flow) {
+    return el("ol", { class: "flow-steps" }, list(flow.steps).map((step) =>
+      el("li", null, step.title + " (" + (step.action && step.action.kind) + ", " + stepRisk(step).replace("_", " ") + ")")));
+  }
+
+  function partCard(view) {
+    const plan = view.plan;
+    const state = view.state || "missing";
+    const badge = el("span", { class: "chip " + (state === "approved" ? "ok" : state === "stale" ? "bad" : "neutral") }, STATE_LABEL[state] || state);
+    const head = el("div", { class: "flow-head" }, el("h3", null, view.part), el("span", null, view.title), badge);
+    const children = [head];
+    if (view.problem) children.push(el("p", { class: "banner warn" }, view.problem));
+    if (!plan) return el("article", { class: "flow-part" }, ...children);
+    children.push(el("p", { class: "sub" }, "risk: " + flowRisk(plan.flow).replace("_", " ") + " \u00b7 criteria hash " + plan.ac_hash.slice(0, 12)));
+    children.push(el("details", null, el("summary", null, "View steps"), stepsList(plan.flow)));
+    const textarea = el("textarea", { class: "flow-json", "aria-label": "Flow JSON for " + view.part }, JSON.stringify(plan.flow, null, 2));
+    const save = el("button", { type: "button", onclick: guarded(() => saveDraft(view.part, textarea)) }, "Save draft");
+    const approve = el("button", { type: "button", onclick: guarded(() => approvePart(view.part)) }, "Approve");
+    children.push(textarea, el("div", { class: "flow-actions" }, save, approve));
+    return el("article", { class: "flow-part" }, ...children);
+  }
+
+  async function saveDraft(part, textarea) {
+    let flow;
+    try { flow = JSON.parse(textarea.value); } catch (err) { throw new Error("the flow is not valid JSON: " + err.message); }
+    await call("PUT", flowPath(part), { flow });
+    await loadParts();
+  }
+
+  async function approvePart(part) {
+    await call("POST", flowPath(part) + "/approve");
+    await loadParts();
+  }
+
+  function flowPath(part) {
+    return "/api/evidence/flows/" + encodeURIComponent(ticket) + "/" + encodeURIComponent(part);
+  }
+
+  function renderParts(views) {
+    replace($("parts"), views.length ? views.map(partCard) : el("p", { class: "empty" }, "This ticket has no testable parts."));
+  }
+
+  async function loadParts() {
+    if (!ticket) return;
+    const views = await call("GET", "/api/evidence/flows?ticket=" + encodeURIComponent(ticket));
+    renderParts(views);
+    $("generate").disabled = false;
+  }
+
+  function choose(key) {
+    ticket = key;
+    $("current-ticket").textContent = "Ticket: " + key;
+    $("ticket-key").value = key;
+    replace($("ticket-results"));
+    replace($("generate-failures"));
+    return guarded(loadParts)();
+  }
+
+  const generate = guarded(async () => {
+    const report = await call("POST", "/api/evidence/flows/generate", { ticket });
+    renderParts(report.parts);
+    replace($("generate-failures"), list(report.failures).map((failure) => el("li", null, failure.part + ": " + failure.message)));
+  });
+
+  const search = guarded(async (event) => {
+    event.preventDefault();
+    const data = await call("GET", "/api/tickets/testable?q=" + encodeURIComponent($("ticket-search").value.trim()));
+    replace($("ticket-results"), list(data.tickets).map((found) =>
+      el("button", { type: "button", onclick: () => choose(found.key) }, found.key + " " + found.title + (found.status ? " (" + found.status + ")" : ""))));
+  });
+
+  $("ticket-form").addEventListener("submit", search);
+  $("key-form").addEventListener("submit", (event) => {
+    event.preventDefault();
+    const key = $("ticket-key").value.trim();
+    if (key) choose(key);
+  });
+  $("generate").addEventListener("click", generate);
+})();
+</script>
+</body>
+</html>

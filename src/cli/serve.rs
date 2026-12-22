@@ -10,6 +10,7 @@ use super::agents::{redteam_service, rulebook_service};
 use super::dashboard_url::{dashboard_url, exposure_warning};
 use super::eval::bases::{ServerBaseRefreshConfig, base_refresher, eval_base_service};
 use super::eval::runner::{ContextProvenance, RegisteredRepoModels};
+use super::evidence_flows;
 use super::merge_watch::{MergeWatchDeps, merge_watcher};
 use super::pipeline::{AppContext, ReviewPipeline, ReviewRequest};
 use super::policy::policy_service;
@@ -112,6 +113,11 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         Arc::new(SqliteRunStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?),
         Arc::new(FsEvidenceFolder::from_env()),
     ));
+    let flow_plans = evidence_flows::flow_plans(
+        context.clone(),
+        settings_deps.credential_store(),
+        &context.paths.data_dir.join(HISTORY_DB_FILE),
+    )?;
     let toolchains_dir = std::env::var_os("QGATE_TOOLCHAINS_DIR")
         .filter(|v| !v.is_empty())
         .map_or_else(|| PathBuf::from("/toolchains"), PathBuf::from);
@@ -203,7 +209,9 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
                 token.clone(),
             )))
             .merge(evidence_router(
-                EvidenceApiState::new(environments, hosts.clone(), token.clone()).with_component(evidence_component),
+                EvidenceApiState::new(environments, hosts.clone(), token.clone())
+                    .with_component(evidence_component)
+                    .with_flows(flow_plans),
             ))
             .merge(evidence_runs_router(RunsApiState::new(evidence_runs)))
             .merge(eval_router(EvalApiState::new(

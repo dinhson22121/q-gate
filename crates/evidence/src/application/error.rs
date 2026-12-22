@@ -1,6 +1,8 @@
 use super::ports::StorageStatus;
 use crate::domain::environment::{EnvironmentError, PermissionDenied};
+use crate::domain::flow_plan::FlowPlanError;
 use crate::domain::run::RunError;
+use qgate_tickets::application::TicketError;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EvidenceError {
@@ -24,6 +26,14 @@ pub enum EvidenceError {
     FileNotFound,
     #[error("evidence file is not served: {0}")]
     InvalidFile(String),
+    #[error("no flow for this part: generate the flows first")]
+    FlowNotFound,
+    #[error("{0}")]
+    FlowPlan(#[from] FlowPlanError),
+    #[error("flow generation failed: {0}")]
+    Generation(String),
+    #[error("ticket lookup failed: {0}")]
+    Tickets(TicketError),
     #[error("{}", .0.describe())]
     StorageUnavailable(StorageStatus),
     #[error("evidence component is not installed: {0}")]
