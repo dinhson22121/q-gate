@@ -1,0 +1,114 @@
+use std::fs::{self, OpenOptions};
+use std::io::{ErrorKind, Write};
+use std::path::{Component, Path, PathBuf};
+
+use crate::application::{EvidenceError, EvidenceFolder, StorageStatus};
+use crate::domain::layout::{numbered, safe_segment};
+
+pub const EVIDENCE_DIR_ENV: &str = "QGATE_EVIDENCE_DIR";
+pub const EVIDENCE_HOST_PATH_ENV: &str = "QGATE_EVIDENCE_HOST_PATH";
+const DEFAULT_EVIDENCE_DIR: &str = "/evidence";
+const SUMMARY_FILE: &str = "summary.json";
+const SUMMARY_TEMP: &str = ".summary.json.tmp";
+const PROBE_FILE: &str = ".qgate-write-probe";
+const MAX_FOLDER_ATTEMPTS: u32 = 100;
+
+pub struct FsEvidenceFolder {
+    root: PathBuf,
+    host_path: Option<String>,
+}
+
+impl FsEvidenceFolder {
+    pub fn new(root: impl Into<PathBuf>, host_path: Option<String>) -> Self {
+        Self { root: root.into(), host_path: host_path.filter(|path| !path.trim().is_empty()) }
+    }
+
+    pub fn from_env() -> Self {
+        let root =
+            std::env::var_os(EVIDENCE_DIR_ENV).map_or_else(|| PathBuf::from(DEFAULT_EVIDENCE_DIR), PathBuf::from);
+        Self::new(root, std::env::var(EVIDENCE_HOST_PATH_ENV).ok())
+    }
+
+    fn resolve(&self, relative: &str) -> Result<PathBuf, EvidenceError> {
+        let path = Path::new(relative);
+        let plain = !relative.is_empty() && path.components().all(|part| matches!(part, Component::Normal(_)));
+        if plain { Ok(self.root.join(path)) } else { Err(storage(format!("refusing evidence path '{relative}'"))) }
+    }
+}
+
+fn storage(message: impl std::fmt::Display) -> EvidenceError {
+    EvidenceError::Storage(message.to_string())
+}
+
+fn copy_tree(from: &Path, to: &Path) -> Result<(), EvidenceError> {
+    let entries = fs::read_dir(from).map_err(|err| storage(format!("cannot read {}: {err}", from.display())))?;
+    for entry in entries {
+        let entry = entry.map_err(storage)?;
+        let kind = entry.file_type().map_err(storage)?;
+        let name = entry.file_name();
+        let target = to.join(safe_segment(&name.to_string_lossy()));
+        if kind.is_dir() {
+            fs::create_dir(&target).map_err(storage)?;
+            copy_tree(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            fs::copy(entry.path(), &target).map_err(storage)?;
+        } else {
+            return Err(storage(format!("refusing to store {}: not a regular file", entry.path().display())));
+        }
+    }
+    Ok(())
+}
+
+impl EvidenceFolder for FsEvidenceFolder {
+    fn status(&self) -> StorageStatus {
+        if !self.root.is_dir() {
+            return StorageStatus::Missing;
+        }
+        let probe = self.root.join(format!("{PROBE_FILE}-{}", std::process::id()));
+        match OpenOptions::new().write(true).create(true).truncate(true).open(&probe) {
+            Ok(_) => {
+                let _ = fs::remove_file(&probe);
+                StorageStatus::Ready
+            }
+            Err(_) => StorageStatus::NotWritable,
+        }
+    }
+
+    fn host_path(&self) -> Option<String> {
+        self.host_path.clone()
+    }
+
+    fn create_run_dir(&self, folder: &str) -> Result<String, EvidenceError> {
+        let base = self.resolve(folder)?;
+        if let Some(parent) = base.parent() {
+            fs::create_dir_all(parent).map_err(storage)?;
+        }
+        for attempt in 1..=MAX_FOLDER_ATTEMPTS {
+            let candidate = numbered(folder, attempt);
+            match fs::create_dir(self.resolve(&candidate)?) {
+                Ok(()) => return Ok(candidate),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(storage(format!("cannot create {candidate}: {err}"))),
+            }
+        }
+        Err(storage(format!("{folder} already has {MAX_FOLDER_ATTEMPTS} runs")))
+    }
+
+    fn store_part(&self, run_dir: &str, part: &str, output: &Path) -> Result<(), EvidenceError> {
+        let target = self.resolve(run_dir)?.join(safe_segment(part));
+        fs::create_dir(&target).map_err(|err| storage(format!("cannot create {}: {err}", target.display())))?;
+        copy_tree(output, &target)
+    }
+
+    fn write_summary(&self, run_dir: &str, summary: &[u8]) -> Result<(), EvidenceError> {
+        let dir = self.resolve(run_dir)?;
+        let temp = dir.join(SUMMARY_TEMP);
+        let mut file = fs::File::create(&temp).map_err(storage)?;
+        file.write_all(summary).and_then(|()| file.sync_all()).map_err(storage)?;
+        fs::rename(&temp, dir.join(SUMMARY_FILE)).map_err(storage)
+    }
+}
+
+#[cfg(test)]
+#[path = "fs_folder_tests.rs"]
+mod tests;

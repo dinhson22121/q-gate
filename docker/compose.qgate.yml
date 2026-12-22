@@ -27,6 +27,8 @@ services:
       QGATE_WORK_DIR: /work
       # Shared with qgate-proxy: allowed hosts go out, blocked hosts come back.
       QGATE_EGRESS_DIR: /egress
+      QGATE_EVIDENCE_DIR: /evidence
+      QGATE_EVIDENCE_HOST_PATH: ${PLAYWRIGHT_EVIDENCE_PATH:-./evidence}
       # Host port, for the dashboard link qgate prints at startup.
       QGATE_DASHBOARD_PORT: ${QGATE_DASHBOARD_PORT:-3690}
     depends_on:
@@ -55,6 +57,14 @@ services:
         read_only: false
         bind:
           create_host_path: false
+      # Playwright evidence (videos, traces, screenshots): <STORY or BUG>/<date_time_env>/<SUB-TASK or E2E>/.
+      # Created when missing so an upgrade still starts; a Run checks that qgate can write to it.
+      - type: bind
+        source: ${PLAYWRIGHT_EVIDENCE_PATH:-./evidence}
+        target: /evidence
+        read_only: false
+        bind:
+          create_host_path: true
       # Review history (SQLite), settings, logs.
       - qgate-data:/data
       # Commit snapshots, shared with qgate-runner (which runs checks/tests in them).

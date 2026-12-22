@@ -10,7 +10,8 @@ use crate::domain::environment::{Environment, EnvironmentDraft, EnvironmentKind}
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE evidence_environments (
         id                 INTEGER PRIMARY KEY AUTOINCREMENT,
         name               TEXT    NOT NULL COLLATE NOCASE UNIQUE,
@@ -20,7 +21,21 @@ const MIGRATIONS: &[&str] = &["
         extra_hosts        TEXT    NOT NULL,
         production_enabled INTEGER NOT NULL
     );
-"];
+",
+    "
+    CREATE TABLE evidence_runs (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        ticket      TEXT    NOT NULL,
+        environment TEXT    NOT NULL,
+        folder      TEXT    NOT NULL,
+        started_at  TEXT    NOT NULL,
+        finished_at TEXT,
+        status      TEXT    NOT NULL,
+        parts       TEXT    NOT NULL
+    );
+    CREATE INDEX evidence_runs_ticket ON evidence_runs (ticket);
+",
+];
 
 const COLUMNS: &str = "id, name, kind, ui_url, api_url, extra_hosts, production_enabled";
 
@@ -32,16 +47,7 @@ pub struct SqliteEnvironmentStore {
 
 impl SqliteEnvironmentStore {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, EvidenceError> {
-        let path = path.as_ref();
-        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir).map_err(storage)?;
-        }
-        let mut conn = Connection::open(path).map_err(storage)?;
-        conn.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
-        conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0)).map_err(storage)?;
-        conn.pragma_update(None, "synchronous", "NORMAL").map_err(storage)?;
-        migrate(&mut conn)?;
-        Ok(Self { conn: Mutex::new(conn) })
+        Ok(Self { conn: Mutex::new(open_database(path.as_ref())?) })
     }
 
     fn lock(&self) -> Result<MutexGuard<'_, Connection>, EvidenceError> {
@@ -49,7 +55,19 @@ impl SqliteEnvironmentStore {
     }
 }
 
-fn storage(err: impl Display) -> EvidenceError {
+pub(super) fn open_database(path: &Path) -> Result<Connection, EvidenceError> {
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(storage)?;
+    }
+    let mut conn = Connection::open(path).map_err(storage)?;
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
+    conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0)).map_err(storage)?;
+    conn.pragma_update(None, "synchronous", "NORMAL").map_err(storage)?;
+    migrate(&mut conn)?;
+    Ok(conn)
+}
+
+pub(super) fn storage(err: impl Display) -> EvidenceError {
     EvidenceError::Storage(err.to_string())
 }
 

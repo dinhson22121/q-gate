@@ -1,5 +1,8 @@
+use std::path::Path;
+
 use super::error::EvidenceError;
 use crate::domain::environment::Environment;
+use crate::domain::run::EvidenceRun;
 
 pub trait EnvironmentStore: Send + Sync {
     fn list(&self) -> Result<Vec<Environment>, EvidenceError>;
@@ -7,4 +10,50 @@ pub trait EnvironmentStore: Send + Sync {
     fn insert(&self, environment: &Environment) -> Result<i64, EvidenceError>;
     fn update(&self, environment: &Environment) -> Result<(), EvidenceError>;
     fn delete(&self, id: i64) -> Result<(), EvidenceError>;
+}
+
+pub trait RunStore: Send + Sync {
+    fn insert(&self, run: &EvidenceRun) -> Result<i64, EvidenceError>;
+    fn save(&self, run: &EvidenceRun) -> Result<(), EvidenceError>;
+    fn get(&self, id: i64) -> Result<Option<EvidenceRun>, EvidenceError>;
+    fn list(&self, limit: usize) -> Result<Vec<EvidenceRun>, EvidenceError>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageStatus {
+    Ready,
+    Missing,
+    NotWritable,
+}
+
+impl StorageStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Missing => "missing",
+            Self::NotWritable => "not_writable",
+        }
+    }
+
+    pub fn describe(&self) -> &'static str {
+        match self {
+            Self::Ready => "the evidence folder is ready",
+            Self::Missing => {
+                "the evidence folder is not mounted: set PLAYWRIGHT_EVIDENCE_PATH in qgate.env to an existing \
+                 folder, then recreate the qgate container"
+            }
+            Self::NotWritable => {
+                "qgate cannot write to the evidence folder: give the folder set in PLAYWRIGHT_EVIDENCE_PATH to the \
+                 user in QGATE_UID and QGATE_GID"
+            }
+        }
+    }
+}
+
+pub trait EvidenceFolder: Send + Sync {
+    fn status(&self) -> StorageStatus;
+    fn host_path(&self) -> Option<String>;
+    fn create_run_dir(&self, folder: &str) -> Result<String, EvidenceError>;
+    fn store_part(&self, run_dir: &str, part: &str, output: &Path) -> Result<(), EvidenceError>;
+    fn write_summary(&self, run_dir: &str, summary: &[u8]) -> Result<(), EvidenceError>;
 }
