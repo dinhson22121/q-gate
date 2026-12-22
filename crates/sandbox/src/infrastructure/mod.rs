@@ -4,6 +4,8 @@ mod network;
 mod remote;
 #[cfg(unix)]
 mod server;
+#[cfg(target_os = "linux")]
+mod supervisor;
 mod unavailable;
 #[cfg(unix)]
 mod wire;
@@ -11,12 +13,16 @@ mod wire;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub use local::LocalBackend;
+#[cfg(target_os = "linux")]
+pub use local::SupervisedBackend;
+pub use local::{LocalBackend, SUPERVISE_COMMAND};
 pub use network::has_default_route;
 #[cfg(unix)]
 pub use remote::RemoteBackend;
 #[cfg(unix)]
 pub use server::{RunnerServer, bind_socket};
+#[cfg(target_os = "linux")]
+pub use supervisor::supervise;
 pub use unavailable::UnavailableBackend;
 
 use crate::application::ExecBackend;
