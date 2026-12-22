@@ -11,7 +11,7 @@
 @media (max-width: 480px) { main { padding-left: 0; padding-right: 0; } }
 .hint { color: var(--muted); font-size: 14px; margin: -2px 0 14px; }
 .search-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 12px; }
-.search-field { flex: 1 1 320px; display: flex; align-items: center; gap: 10px; margin: 0; padding: 0 14px; border: 1.5px solid var(--border); border-radius: 12px; background: var(--input-bg); color: var(--muted); }
+.search-field { flex: 0 1 33%; min-width: 240px; display: flex; align-items: center; gap: 10px; margin: 0; padding: 0 14px; border: 1.5px solid var(--border); border-radius: 12px; background: var(--input-bg); color: var(--muted); }
 .search-field:focus-within { border-color: var(--primary); }
 .search-field input { flex: 1; min-width: 0; height: 44px; padding: 0; border: 0; background: none; font-size: 16px; outline: none; color: var(--text); }
 .search-bar button { display: inline-flex; align-items: center; gap: 8px; height: 46px; padding: 0 16px; font-size: 15px; }
@@ -27,11 +27,6 @@
 .discover-path { font-size: 13px; overflow-wrap: anywhere; }
 .pager { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-top: 12px; font-size: 13.5px; color: var(--muted); }
 .pager-btns { display: flex; gap: 8px; align-items: center; }
-.manual-box { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
-.manual-box h3 { margin: 0 0 6px; font-size: 14px; font-weight: 600; color: var(--text); }
-.manual-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-.manual-row .search-field { flex: 1 1 300px; }
-.manual-row button { height: 46px; padding: 0 18px; }
 .browse-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .browse-list li { display: flex; gap: 10px; align-items: center; background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 2px 8px 2px 2px; transition: background .15s var(--ease), transform .15s var(--ease); }
 .browse-list li:hover { background: var(--selected); transform: translateY(-1px); }
@@ -50,7 +45,7 @@
 .scan-link { font-size: 13px; font-weight: 600; margin-left: auto; }
 .picker { flex: 1 1 100%; display: flex; flex-direction: column; gap: 10px; background: var(--sub); border: 1px solid var(--line); border-radius: 14px; padding: 12px; box-shadow: var(--shadow-sm); margin: 0 0 2px; }
 .picker-head { display: flex; gap: 8px; align-items: center; }
-.picker-head input { flex: 1 1 auto; min-width: 0; }
+.picker-head input { flex: 0 1 33%; min-width: 240px; }
 .picker-status { margin: 0; font-size: 13px; color: var(--muted); }
 .picker-status.bad { color: var(--bad-fg); font-weight: 500; }
 .ticket-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
@@ -83,29 +78,17 @@
   </section>
   <section class="panel">
     <h2>Find &amp; import repositories</h2>
-    <p class="hint">Search Git repositories by name or path (at least 2 characters, e.g. <span class="mono">shop</span> or <span class="mono">team/api</span>). Empty search shows only imported repositories above.</p>
+    <p class="hint">Git repositories found under the search root, 10 per page. Type part of a name or path to filter (e.g. <span class="mono">shop</span> or <span class="mono">team/api</span>).</p>
     <p class="hint" id="host-line" hidden>Search root (read-only): <span class="mono" id="host-root"></span></p>
     <div class="search-bar">
       <label class="search-field">
         <span class="sr-only">Search repositories</span>
-        <input id="discover-query" type="search" maxlength="100" placeholder="Search repositories (min 2 characters)…" autocomplete="off" spellcheck="false">
+        <input id="discover-query" type="search" maxlength="100" placeholder="Filter by name or path…" autocomplete="off" spellcheck="false">
       </label>
       <button type="button" id="discover-refresh">Refresh index</button>
     </div>
-    <div id="discover-truncated" class="banner warn" role="status" hidden>Repository scan hit the directory or time limit; some deep folders were not indexed. You can still import any repository directly by path below.</div>
-    <div id="discover-results"><p class="empty">Type at least 2 characters to search repositories.</p></div>
-    <div class="manual-box">
-      <h3>Import by path</h3>
-      <p class="hint">Fallback when a repository is deeper than 4 levels or outside the quick index.</p>
-      <div class="manual-row">
-        <label class="search-field">
-          <span class="icon-folder" aria-hidden="true"></span>
-          <span class="sr-only">Repository path</span>
-          <input id="manual-path" type="text" autocomplete="off" spellcheck="false">
-        </label>
-        <button type="button" class="primary" id="manual-import">Import</button>
-      </div>
-    </div>
+    <div id="discover-truncated" class="banner warn" role="status" hidden>Repository scan hit the directory or time limit; some deep folders were not indexed. Click Refresh index to scan again.</div>
+    <div id="discover-results"><p class="empty">Loading repositories…</p></div>
   </section>
 </main>
 </div>
@@ -127,7 +110,6 @@
   const SCAN_TIMEOUT_SECS = 240;
   const PICKER_DEBOUNCE_MS = 250;
   const DISCOVER_DEBOUNCE_MS = 250;
-  const DISCOVER_MIN_CHARS = 2;
   const PICKER_QUERY_MAX = 100;
   const RECENT_COMMITS = 20;
   const $ = (id) => document.getElementById(id);
@@ -139,13 +121,6 @@
     return p;
   };
   const baseName = (p) => (p || "").split(/[\\/]/).filter(Boolean).pop() || p;
-  const fromHost = (p) => {
-    p = (p || "").trim();
-    if (!p) return "";
-    if (state.base && (p === state.base || p.startsWith(state.base + "/"))) return p;
-    if (state.hostBase && (p === state.hostBase || p.startsWith(state.hostBase + "/"))) return state.base + p.slice(state.hostBase.length);
-    return p;
-  };
 
   function el(tag, attrs, ...children) {
     const node = document.createElement(tag);
@@ -440,7 +415,6 @@
     if (state.hostBase) {
       $("host-root").textContent = state.hostBase;
       $("host-line").hidden = false;
-      $("manual-path").placeholder = state.hostBase + "/my-repo";
     }
   }
 
@@ -453,14 +427,6 @@
       replace(container, el("p", { class: "empty" }, "Searching repositories…"));
       return;
     }
-    if (!d.query) {
-      replace(container, el("p", { class: "empty" }, "Type at least 2 characters to search repositories."));
-      return;
-    }
-    if (d.query.length < DISCOVER_MIN_CHARS || (d.data && d.data.query_too_short)) {
-      replace(container, el("p", { class: "empty" }, "Type at least 2 characters to search."));
-      return;
-    }
     if (!d.data) {
       replace(container, el("p", { class: "empty" }, "No results."));
       return;
@@ -468,7 +434,9 @@
 
     const repos = d.data.repos || [];
     if (!repos.length) {
-      replace(container, el("p", { class: "empty" }, "No Git repositories match \u201c" + d.query + "\u201d."));
+      replace(container, el("p", { class: "empty" }, d.query
+        ? "No Git repositories match \u201c" + d.query + "\u201d."
+        : "No Git repositories found under the search root."));
       return;
     }
 
@@ -562,20 +530,6 @@
     const query = $("discover-query").value.trim();
     d.query = query;
     d.page = Math.max(1, page || 1);
-    if (!query && !refresh) {
-      d.data = null;
-      d.loading = false;
-      d.selected.clear();
-      renderDiscover();
-      return;
-    }
-    if (query.length > 0 && query.length < DISCOVER_MIN_CHARS && !refresh) {
-      d.data = { repos: [], total: 0, page: 1, page_size: 10, total_pages: 0, truncated: false, query_too_short: true };
-      d.loading = false;
-      d.selected.clear();
-      renderDiscover();
-      return;
-    }
     const seq = ++d.seq;
     d.loading = true;
     renderDiscover();
@@ -611,21 +565,11 @@
     state.imported = data.repos || [];
     setRoots(data.base, data.host_base);
     renderImported();
-    if (state.discover.query.length >= DISCOVER_MIN_CHARS) {
-      await runDiscover(state.discover.page, false);
-    }
+    await runDiscover(state.discover.page, false);
   }
 
   $("discover-query").addEventListener("input", scheduleDiscover);
   $("discover-refresh").addEventListener("click", guarded(() => runDiscover(1, true)));
-  $("manual-import").addEventListener("click", guarded(async () => {
-    const p = fromHost($("manual-path").value);
-    if (!p) return;
-    await call("POST", "/api/repos/import", { path: p });
-    $("manual-path").value = "";
-    showNotice("Repository imported.");
-    await loadImported();
-  }));
 
   guarded(async () => { await loadImported(); })();
 })();
