@@ -7,6 +7,7 @@ import { parseJsonText } from '../domain/json.js';
 import { firstLine } from '../domain/messages.js';
 import { resolvePointer } from '../domain/pointer.js';
 import { nextRedirect } from '../domain/redirect.js';
+import { resolveSecretHeaders } from '../domain/secrets.js';
 import { joinUrl } from '../domain/url.js';
 import { pollUntil } from './poll-until.js';
 
@@ -14,7 +15,7 @@ const MAX_REDIRECTS = 5;
 const POLL_INTERVAL_MS = 1000;
 
 export async function runApiCall(action, at, ctx) {
-  const request = requestFor(action.request, ctx.env);
+  const request = requestFor(action.request, ctx.env, ctx.secrets);
   let response;
   try {
     response = await sendWithRedirects(request, ctx);
@@ -47,7 +48,7 @@ export async function runWaitUntil(action, at, ctx) {
 }
 
 async function probe(action, expected, ctx) {
-  const request = requestFor(action.request, ctx.env);
+  const request = requestFor(action.request, ctx.env, ctx.secrets);
   try {
     const response = await sendWithRedirects(request, ctx);
     const found = resolvePointer(toResult(response).json, action.pointer);
@@ -67,8 +68,9 @@ async function probe(action, expected, ctx) {
   }
 }
 
-function requestFor(spec, env) {
-  return buildRequest(spec, joinUrl(env.apiBase ?? env.uiBase, spec.path).href);
+function requestFor(spec, env, secrets) {
+  const resolved = spec.headers ? { ...spec, headers: resolveSecretHeaders(spec.headers, secrets) } : spec;
+  return buildRequest(resolved, joinUrl(env.apiBase ?? env.uiBase, spec.path).href);
 }
 
 async function sendWithRedirects(request, ctx) {

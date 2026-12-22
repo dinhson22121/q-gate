@@ -1,4 +1,5 @@
 pub mod artifact;
+pub mod auth;
 pub mod component;
 pub mod environment;
 mod environment_rules;

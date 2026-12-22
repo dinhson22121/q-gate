@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="qgate-token" content="__QGATE_TOKEN__">
+<title>qgate evidence</title>
+<!--qgate:head-->
+<style>
+.hint { color: var(--muted); font-size: 14px; margin: -2px 0 14px; }
+.grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.row-between { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+.field { display: grid; gap: 4px; margin-bottom: 10px; }
+.field label { font-size: 13px; font-weight: 600; color: var(--text); }
+.field input, .field select { height: 40px; padding: 0 12px; border: 1.5px solid var(--border); border-radius: 10px; background: var(--input-bg); color: var(--text); font-size: 14px; }
+.field input:focus, .field select:focus { outline: none; border-color: var(--primary); }
+.list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.card-item { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+.card-item:hover { background: var(--selected); }
+.item-main { flex: 1 1 220px; min-width: 0; display: grid; gap: 2px; }
+.item-meta { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.progress-track { height: 8px; border-radius: 999px; background: var(--main); border: 1px solid var(--line); overflow: hidden; margin: 8px 0; }
+.progress-fill { height: 100%; width: 45%; background: linear-gradient(90deg, var(--primary-light), var(--primary-dark)); animation: ev-slide 1.2s var(--ease) infinite; }
+@keyframes ev-slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
+.picker-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; max-height: 220px; overflow-y: auto; }
+.picker-btn { width: 100%; display: flex; gap: 8px; align-items: baseline; justify-content: flex-start; text-align: left; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--main); color: var(--text); cursor: pointer; }
+.picker-btn:hover, .picker-btn.selected { background: var(--selected); border-color: var(--primary); }
+.login-panel { width: 100%; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
+.table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
+.table-wrap table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.table-wrap th { padding: 10px 12px; text-align: left; background: var(--selected); font-weight: 600; }
+.table-wrap td { padding: 9px 12px; border-top: 1px solid var(--line); }
+.inline-check { display: inline-flex; gap: 8px; align-items: center; font-size: 13.5px; color: var(--text); }
+</style>
+</head>
+<body>
+<div class="app">
+<!--qgate:sidebar-->
+<div class="content">
+<header class="page-head"><h1>Evidence</h1><p class="sub">Run approved Playwright flows against test environments and store videos, traces, screenshots, and API evidence.</p></header>
+<main>
+  <div id="error" class="banner bad" role="alert" hidden></div>
+  <div id="notice" class="banner info" role="status" hidden></div>
+
+  <section class="panel">
+    <div class="row-between">
+      <h2>Run evidence</h2>
+      <a href="/evidence/flows">Generate &amp; approve flows →</a>
+    </div>
+    <p class="hint">Pick a Jira Story or Bug, choose a test environment, and start a run. Only one evidence run executes at a time.</p>
+    <div class="grid-2">
+      <div>
+        <div class="field">
+          <label for="ticket-search">Search Story or Bug</label>
+          <input id="ticket-search" type="search" maxlength="100" placeholder="Type ticket key or title (e.g. QES-36)…" autocomplete="off" spellcheck="false">
+        </div>
+        <div id="ticket-selected" class="hint">No ticket selected.</div>
+        <div id="ticket-results"></div>
+      </div>
+      <div>
+        <div class="field">
+          <label for="run-env">Environment</label>
+          <select id="run-env"></select>
+        </div>
+        <div class="row">
+          <button type="button" class="primary" id="run-start">Run evidence</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="row-between">
+      <h2>Run history</h2>
+      <button type="button" id="runs-refresh">Refresh</button>
+    </div>
+    <p class="hint">Click any run to inspect its parts, screenshots, video, and trace.</p>
+    <div id="runs-list"><p class="empty">Loading…</p></div>
+  </section>
+
+  <div class="grid-2">
+    <section class="panel">
+      <h2>Evidence runtime</h2>
+      <p class="hint">Node.js, Playwright, Chromium headless shell, and Linux libraries are downloaded on demand (~610 MB) and never baked into the image.</p>
+      <div id="component-box"><p class="empty">Loading…</p></div>
+    </section>
+
+    <section class="panel">
+      <h2>Storage &amp; retention</h2>
+      <div id="storage-box"><p class="empty">Loading…</p></div>
+      <div style="margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line);">
+        <div class="field">
+          <label for="retention-days">Keep evidence (days, 0 = forever)</label>
+          <div class="row">
+            <input id="retention-days" type="number" min="0" max="3650" style="width: 120px;">
+            <button type="button" class="primary" id="retention-save">Save</button>
+            <button type="button" id="retention-sweep">Sweep now</button>
+          </div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <section class="panel">
+    <h2>Environments &amp; Login v1</h2>
+    <p class="hint">Configure test servers and optional per-environment test accounts (stored encrypted; secrets are never returned by the API).</p>
+    <div id="env-list"><p class="empty">Loading…</p></div>
+    <div style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line);">
+      <h3 style="margin: 0 0 10px; font-size: 15px;">Add environment</h3>
+      <div class="grid-2">
+        <div class="field"><label for="env-name">Name</label><input id="env-name" type="text" placeholder="Local or Staging"></div>
+        <div class="field">
+          <label for="env-kind">Kind</label>
+          <select id="env-kind">
+            <option value="local">local</option>
+            <option value="dev">dev</option>
+            <option value="staging">staging</option>
+            <option value="production">production</option>
+          </select>
+        </div>
+        <div class="field"><label for="env-ui">UI URL</label><input id="env-ui" type="text" placeholder="localhost:3000 (include scheme)"></div>
+        <div class="field"><label for="env-api">API URL</label><input id="env-api" type="text" placeholder="Optional API base URL"></div>
+      </div>
+      <div class="field"><label for="env-extra">Extra allowed hosts (comma-separated)</label><input id="env-extra" type="text" placeholder="cdn.example.com"></div>
+      <div class="row-between">
+        <label class="inline-check"><input id="env-prod-ok" type="checkbox"> Allow read-only runs on production</label>
+        <button type="button" class="primary" id="env-add">Add environment</button>
+      </div>
+    </div>
+  </section>
+</main>
+</div>
+</div>
+<script>
+"use strict";
+(() => {
+  const TOKEN = document.querySelector('meta[name="qgate-token"]').content;
+  const HEADERS = { "Content-Type": "application/json", "X-Qgate-Request": "evidence", "X-Qgate-Token": TOKEN, Accept: "application/json" };
+  const $ = (id) => document.getElementById(id);
+  const state = {
+    selectedTicket: null,
+    ticketTimer: null,
+    environments: [],
+    logins: {},
+    openLoginId: null,
+    runs: [],
+    componentTimer: null,
+    runsTimer: null,
+  };
+
+  function el(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === "class") node.className = v;
+      else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+      else node.setAttribute(k, v === true ? "" : String(v));
+    }
+    for (const c of children.flat()) {
+      if (c === null || c === undefined || c === false) continue;
+      node.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    }
+    return node;
+  }
+  const replace = (node, ...children) => {
+    node.replaceChildren();
+    node.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+  };
+  const chip = (text, cls) => el("span", { class: "chip " + (cls || "neutral") }, text);
+
+  function showError(msg) { $("error").hidden = !msg; $("error").textContent = msg || ""; }
+  function showNotice(msg) { $("notice").hidden = !msg; $("notice").textContent = msg || ""; }
+
+  async function call(method, path, body) {
+    const opts = { method, credentials: "same-origin", headers: method === "GET" ? { Accept: "application/json" } : HEADERS };
+    if (method !== "GET" && body !== undefined) opts.body = JSON.stringify(body);
+    const resp = await fetch(path, opts);
+    if (resp.status === 204) return null;
+    const data = await resp.json().catch(() => ({}));
+    if (resp.status === 401) throw new Error("Session expired: reload the page.");
+    if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
+    return data;
+  }
+
+  const guarded = (fn) => async () => {
+    try { showError(""); showNotice(""); await fn(); } catch (err) { showError(err.message); }
+  };
+
+  function statusChip(status) {
+    if (status === "passed" || status === "ready") return chip(status, "ok");
+    if (status === "failed" || status === "error") return chip(status, "bad");
+    if (status === "blocked" || status === "running" || status === "downloading" || status === "verifying") return chip(status, "warn");
+    return chip(status || "off", "neutral");
+  }
+
+  async function loadComponent() {
+    const data = await call("GET", "/api/evidence/component");
+    const active = data.state === "downloading" || data.state === "verifying";
+    const ready = data.state === "ready";
+    const box = $("component-box");
+    const nodes = [
+      el("div", { class: "row-between" },
+        el("div", { class: "row" }, statusChip(data.state),
+          data.playwright_version && el("span", { class: "mono item-meta" }, "playwright " + data.playwright_version + " · node " + (data.node_version || ""))),
+        el("div", { class: "row" },
+          !ready && !active && el("button", { type: "button", class: "primary", onclick: guarded(async () => { await call("POST", "/api/evidence/component/enable", {}); await loadComponent(); }) }, "Enable"),
+          (ready || data.state === "error") && el("button", { type: "button", onclick: guarded(async () => { await call("POST", "/api/evidence/component/disable", {}); showNotice("Evidence runtime removed."); await loadComponent(); }) }, "Disable"))),
+    ];
+    if (active) {
+      nodes.push(el("div", { class: "progress-track" }, el("div", { class: "progress-fill" })));
+      nodes.push(el("p", { class: "item-meta" }, (data.stage || "downloading") + ": " + (data.message || "")));
+    } else if (data.last_error) {
+      nodes.push(el("p", { class: "item-meta", style: "color: var(--bad-fg);" }, data.last_error));
+    }
+    replace(box, nodes);
+    clearTimeout(state.componentTimer);
+    if (active) state.componentTimer = setTimeout(() => { loadComponent().catch(() => {}); }, 1000);
+  }
+
+  async function loadStorageAndRetention() {
+    const [storage, ret] = await Promise.all([
+      call("GET", "/api/evidence/storage"),
+      call("GET", "/api/evidence/retention"),
+    ]);
+    $("retention-days").value = String(ret.retention_days);
+    const nodes = [];
+    if (!storage.ready) {
+      nodes.push(el("div", { class: "banner warn" }, storage.message));
+    } else {
+      nodes.push(el("div", { class: "row" }, chip("ready", "ok"), el("span", { class: "item-meta" }, storage.message)));
+    }
+    nodes.push(el("p", { class: "item-meta", style: "margin-top: 8px;" }, "Host folder: ", el("span", { class: "mono" }, storage.host_path || "./evidence (next to compose.yml)")));
+    nodes.push(el("p", { class: "item-meta" }, "To change the folder, set PLAYWRIGHT_EVIDENCE_PATH in qgate.env and recreate the container."));
+    replace($("storage-box"), nodes);
+  }
+
+  async function loadEnvironments() {
+    state.environments = await call("GET", "/api/evidence/environments");
+    const select = $("run-env");
+    const prev = select.value;
+    replace(select, state.environments.length
+      ? state.environments.map((e) => el("option", { value: String(e.id) }, e.name + " (" + e.kind + ")"))
+      : [el("option", { value: "" }, "No environments configured")]);
+    if (prev && state.environments.some((e) => String(e.id) === prev)) select.value = prev;
+
+    await Promise.all(state.environments.map(async (e) => {
+      try { state.logins[e.id] = await call("GET", "/api/evidence/environments/" + e.id + "/login"); }
+      catch (_) { state.logins[e.id] = { configured: false, username: null }; }
+    }));
+    renderEnvironments();
+  }
+
+  function renderEnvironments() {
+    const list = $("env-list");
+    if (!state.environments.length) {
+      replace(list, el("p", { class: "empty" }, "No environments yet. Add one below."));
+      return;
+    }
+    replace(list, el("ul", { class: "list" }, state.environments.map((env) => {
+      const login = state.logins[env.id] || { configured: false, username: null };
+      const open = state.openLoginId === env.id;
+      const loginBox = open ? buildLoginPanel(env, login) : null;
+      return el("li", { class: "card-item" },
+        el("div", { class: "item-main" },
+          el("div", { class: "row" }, el("strong", {}, env.name), chip(env.kind, "info"), login.configured && chip("login: " + (login.username || "set"), "ok")),
+          el("div", { class: "item-meta mono" }, [env.ui_url, env.api_url].filter(Boolean).join(" · "))),
+        el("div", { class: "row" },
+          el("button", { type: "button", onclick: () => { state.openLoginId = open ? null : env.id; renderEnvironments(); } }, open ? "Close login" : "Login"),
+          el("button", { type: "button", onclick: guarded(async () => { await call("DELETE", "/api/evidence/environments/" + env.id); await loadEnvironments(); }) }, "Delete")),
+        loginBox);
+    })));
+  }
+
+  function buildLoginPanel(env, login) {
+    const userInput = el("input", { type: "text", placeholder: "Username (optional for token-only)", value: login.username || "", autocomplete: "off" });
+    const passInput = el("input", { type: "password", placeholder: login.configured ? "Enter new password/token to replace" : "Password or token", autocomplete: "new-password" });
+    return el("div", { class: "login-panel" },
+      el("div", { class: "item-meta" }, "Use {{secret.username}} and {{secret.password}} in fill steps or headers. Secrets are write-only."),
+      el("div", { class: "grid-2" },
+        el("div", { class: "field" }, el("label", {}, "Username"), userInput),
+        el("div", { class: "field" }, el("label", {}, "Password / Token"), passInput)),
+      el("div", { class: "row" },
+        el("button", { type: "button", class: "primary", onclick: guarded(async () => {
+          await call("PUT", "/api/evidence/environments/" + env.id + "/login", { username: userInput.value, password: passInput.value });
+          passInput.value = "";
+          showNotice("Login saved for " + env.name + ".");
+          await loadEnvironments();
+        }) }, "Save login"),
+        login.configured && el("button", { type: "button", onclick: guarded(async () => {
+          await call("DELETE", "/api/evidence/environments/" + env.id + "/login");
+          showNotice("Login cleared for " + env.name + ".");
+          await loadEnvironments();
+        }) }, "Clear login")));
+  }
+
+  async function searchTickets() {
+    const q = $("ticket-search").value.trim();
+    try {
+      const data = await call("GET", "/api/tickets/testable?q=" + encodeURIComponent(q));
+      const items = data.tickets || data.items || [];
+      if (!items.length) {
+        replace($("ticket-results"), el("p", { class: "item-meta" }, "No Story or Bug matches."));
+        return;
+      }
+      replace($("ticket-results"), el("ul", { class: "picker-list" }, items.slice(0, 12).map((t) => {
+        const key = t.key || "";
+        const selected = state.selectedTicket === key;
+        return el("li", {}, el("button", {
+          type: "button",
+          class: selected ? "picker-btn selected" : "picker-btn",
+          onclick: () => {
+            state.selectedTicket = key;
+            $("ticket-selected").textContent = "Selected: " + key + (t.summary ? " — " + t.summary : "");
+            searchTickets();
+          },
+        }, el("strong", {}, key), el("span", { class: "item-meta" }, t.summary || t.title || "")));
+      })));
+    } catch (err) {
+      replace($("ticket-results"), el("p", { class: "item-meta" }, err.message));
+    }
+  }
+
+  async function loadRuns() {
+    state.runs = await call("GET", "/api/evidence/runs?limit=50");
+    const box = $("runs-list");
+    if (!state.runs.length) {
+      replace(box, el("p", { class: "empty" }, "No evidence runs yet."));
+    } else {
+      replace(box, el("div", { class: "table-wrap" }, el("table", {},
+        el("thead", {}, el("tr", {}, el("th", {}, "Ticket"), el("th", {}, "Environment"), el("th", {}, "Status"), el("th", {}, "Parts"), el("th", {}, "Started"), el("th", {}, "Details"))),
+        el("tbody", {}, state.runs.map((r) => {
+          const parts = (r.parts || []).map((p) => p.label + ":" + (p.outcome || "pending")).join(", ");
+          return el("tr", {},
+            el("td", { class: "mono" }, r.ticket),
+            el("td", {}, r.environment),
+            el("td", {}, statusChip(r.status)),
+            el("td", { class: "item-meta" }, parts),
+            el("td", { class: "item-meta mono" }, (r.started_at || "").replace("T", " ").slice(0, 19)),
+            el("td", {}, el("a", { href: "/evidence/runs/" + r.id }, "View →")));
+        })))));
+    }
+    clearTimeout(state.runsTimer);
+    if (state.runs.some((r) => r.status === "running")) {
+      state.runsTimer = setTimeout(() => { loadRuns().catch(() => {}); }, 2000);
+    }
+  }
+
+  $("ticket-search").addEventListener("input", () => {
+    clearTimeout(state.ticketTimer);
+    state.ticketTimer = setTimeout(searchTickets, 250);
+  });
+
+  $("run-start").addEventListener("click", guarded(async () => {
+    const ticket = state.selectedTicket || $("ticket-search").value.trim();
+    const envId = Number($("run-env").value);
+    if (!ticket) throw new Error("Select or enter a Jira ticket key first.");
+    if (!envId) throw new Error("Add and select an environment first.");
+    const run = await call("POST", "/api/evidence/runs", { ticket, environment_id: envId });
+    showNotice("Started evidence run #" + run.id + " for " + run.ticket + ".");
+    await loadRuns();
+  }));
+
+  $("runs-refresh").addEventListener("click", guarded(loadRuns));
+
+  $("retention-save").addEventListener("click", guarded(async () => {
+    const days = Number($("retention-days").value);
+    const res = await call("PUT", "/api/evidence/retention", { retention_days: days });
+    showNotice(res.retention_days === 0 ? "Evidence kept forever." : ("Evidence kept for " + res.retention_days + " days."));
+  }));
+
+  $("retention-sweep").addEventListener("click", guarded(async () => {
+    const res = await call("POST", "/api/evidence/retention/sweep", {});
+    showNotice("Retention sweep removed " + res.deleted + " old run(s).");
+    await loadRuns();
+  }));
+
+  $("env-add").addEventListener("click", guarded(async () => {
+    const extra = $("env-extra").value.split(",").map((s) => s.trim()).filter(Boolean);
+    await call("POST", "/api/evidence/environments", {
+      name: $("env-name").value.trim(),
+      kind: $("env-kind").value,
+      ui_url: $("env-ui").value.trim() || null,
+      api_url: $("env-api").value.trim() || null,
+      extra_hosts: extra,
+      production_enabled: $("env-prod-ok").checked,
+    });
+    $("env-name").value = "";
+    $("env-ui").value = "";
+    $("env-api").value = "";
+    $("env-extra").value = "";
+    $("env-prod-ok").checked = false;
+    showNotice("Environment added.");
+    await loadEnvironments();
+  }));
+
+  guarded(async () => {
+    await Promise.all([loadComponent(), loadStorageAndRetention(), loadEnvironments(), loadRuns()]);
+    await searchTickets();
+  })();
+})();
+</script>
+</body>
+</html>

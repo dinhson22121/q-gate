@@ -2,7 +2,8 @@ import { join } from 'node:path';
 import { FailedError } from '../domain/errors.js';
 import { truncate } from '../domain/messages.js';
 
-export function createUiDriver(page, guard, { outputDir, timeoutMs }) {
+export function createUiDriver(page, guard, { outputDir, timeoutMs, withoutTracing }) {
+  const runWithoutTracing = withoutTracing || ((work) => work());
   return {
     async openPage(href) {
       try {
@@ -12,10 +13,15 @@ export function createUiDriver(page, guard, { outputDir, timeoutMs }) {
       }
       return `opened ${new URL(href).pathname}`;
     },
-    async fill(target, value) {
+    async fill(target, value, options = {}) {
       await elementAction(describeTarget(target), guard, async () => {
         const locator = await uniqueLocator(page, target, timeoutMs);
-        await locator.fill(value, { timeout: timeoutMs });
+        const doFill = () => locator.fill(value, { timeout: timeoutMs });
+        if (options.sensitive) {
+          await runWithoutTracing(doFill);
+        } else {
+          await doFill();
+        }
       });
       return `filled ${describeTarget(target)}`;
     },

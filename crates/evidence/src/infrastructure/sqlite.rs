@@ -47,6 +47,12 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (ticket, part)
     );
 ",
+    "
+    CREATE TABLE evidence_settings (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+",
 ];
 
 const COLUMNS: &str = "id, name, kind, ui_url, api_url, extra_hosts, production_enabled";

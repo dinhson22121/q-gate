@@ -1,5 +1,6 @@
 import { assertRequestAllowed } from '../domain/allowlist.js';
 import { BlockedError } from '../domain/errors.js';
+import { containsSecretPlaceholder, resolveSecretString } from '../domain/secrets.js';
 import { joinUrl } from '../domain/url.js';
 
 export function runUiAction(action, ctx) {
@@ -9,8 +10,11 @@ export function runUiAction(action, ctx) {
   switch (action.kind) {
     case 'open_page':
       return openPage(action, ctx);
-    case 'fill':
-      return ctx.ui.fill(action.target, action.value);
+    case 'fill': {
+      const sensitive = containsSecretPlaceholder(action.value);
+      const resolved = sensitive ? resolveSecretString(action.value, ctx.secrets) : action.value;
+      return ctx.ui.fill(action.target, resolved, { sensitive });
+    }
     case 'click':
       return ctx.ui.click(action.target);
     case 'check':

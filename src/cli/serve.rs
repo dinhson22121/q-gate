@@ -19,6 +19,7 @@ use super::runtime::{
     ChangeDispatcher, LiveNotifier, LiveRepoSource, WatchRuntime, WebhookChangeNotifier, change_limits, watch_config,
 };
 use super::tickets::pick_testable;
+use crate::adapters::CredentialEvidenceAuthStore;
 use crate::cli::pipeline::HISTORY_DB_FILE;
 use qgate_changeover::api::{ChangeoverApiState, router as changeover_router};
 use qgate_changeover::application::ChangeoverService;
@@ -29,10 +30,14 @@ use qgate_egress::application::GrantSink;
 use qgate_egress::{EgressApiState, router as egress_router};
 use qgate_eval::infrastructure::SqliteEvalStore;
 use qgate_eval::{EvalApiState, router as eval_router};
-use qgate_evidence::application::{EvidenceComponentManager, EvidenceError, ManageEnvironments, RecordRuns, RunFlow};
+use qgate_evidence::application::{
+    EvidenceComponentManager, EvidenceError, ManageEnvironments, RecordRuns, RetentionService, RunFlow,
+    RunTicketEvidence,
+};
 use qgate_evidence::infrastructure::component_installer::{DEFAULT_FLOW_RUNNER_DIR, DEFAULT_INSTALLER_SCRIPT};
 use qgate_evidence::infrastructure::{
-    FsEvidenceFolder, SandboxFlowExecutor, ScriptComponentInstaller, SqliteEnvironmentStore, SqliteRunStore,
+    FsEvidenceFolder, SandboxFlowExecutor, ScriptComponentInstaller, SqliteEnvironmentStore, SqliteRetentionStore,
+    SqliteRunStore,
 };
 use qgate_evidence::{EvidenceApiState, RunsApiState, router as evidence_router, runs_router as evidence_runs_router};
 use qgate_feedback::application::{CriterionVerifications, FeedbackService};
@@ -109,15 +114,21 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     let environments = Arc::new(ManageEnvironments::new(Arc::new(SqliteEnvironmentStore::open(
         context.paths.data_dir.join(HISTORY_DB_FILE),
     )?)));
-    let evidence_runs = Arc::new(RecordRuns::new(
-        Arc::new(SqliteRunStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?),
-        Arc::new(FsEvidenceFolder::from_env()),
+    let evidence_run_store = Arc::new(SqliteRunStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?);
+    let evidence_folder = Arc::new(FsEvidenceFolder::from_env());
+    let evidence_runs = Arc::new(RecordRuns::new(evidence_run_store.clone(), evidence_folder.clone()));
+    let evidence_retention = Arc::new(RetentionService::new(
+        Arc::new(SqliteRetentionStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?),
+        evidence_run_store,
+        evidence_folder,
     ));
     let flow_plans = evidence_flows::flow_plans(
         context.clone(),
         settings_deps.credential_store(),
         &context.paths.data_dir.join(HISTORY_DB_FILE),
     )?;
+    let _ = evidence_retention.sweep(chrono::Utc::now());
+    let evidence_auth = Arc::new(CredentialEvidenceAuthStore::new(settings_deps.credential_store()));
     let toolchains_dir = std::env::var_os("QGATE_TOOLCHAINS_DIR")
         .filter(|v| !v.is_empty())
         .map_or_else(|| PathBuf::from("/toolchains"), PathBuf::from);
@@ -135,17 +146,25 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
             Arc::new(move || {
                 component
                     .runtime()
-                    .ok_or_else(|| EvidenceError::ComponentUnavailable("enable Evidence in Settings first".into()))
+                    .ok_or_else(|| EvidenceError::ComponentUnavailable("enable Evidence in Evidence page first".into()))
             })
         },
         context.work_dir(),
     ));
-    let _evidence_flow_runner = Arc::new(RunFlow::new(
+    let evidence_flow_runner = Arc::new(RunFlow::new(
         flow_executor,
         context.egress_dir().map(|dir| Arc::new(dir) as Arc<dyn GrantSink>),
         context.runner_gate.clone(),
         in_container,
     ));
+    let evidence_ticket_runner = RunTicketEvidence::new(
+        evidence_runs.clone(),
+        environments.clone(),
+        flow_plans.clone(),
+        evidence_flow_runner,
+        Some(evidence_auth.clone()),
+        context.work_dir(),
+    );
     let feedback = Arc::new(FeedbackService::new(feedback_store.clone()));
     let criteria = Arc::new(CriterionVerifications::new(feedback_store));
     let runtime = WatchRuntime::new(&server, context.paths.config_dir.join(REPOS_FILE));
@@ -211,9 +230,15 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
             .merge(evidence_router(
                 EvidenceApiState::new(environments, hosts.clone(), token.clone())
                     .with_component(evidence_component)
-                    .with_flows(flow_plans),
+                    .with_flows(flow_plans)
+                    .with_auth(evidence_auth)
+                    .with_retention(evidence_retention.clone()),
             ))
-            .merge(evidence_runs_router(RunsApiState::new(evidence_runs)))
+            .merge(evidence_runs_router(RunsApiState::new(evidence_runs).with_runner(
+                evidence_ticket_runner,
+                hosts.clone(),
+                token.clone(),
+            )))
             .merge(eval_router(EvalApiState::new(
                 eval_store,
                 Arc::new(ContextProvenance::new(context.clone())),
@@ -228,6 +253,23 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
             .merge(policy_router(PolicyApiState::new(policy, hosts, token)));
     let cli_updates =
         context.clis.clone().spawn_update_loop(std::time::Duration::from_secs(24 * 60 * 60), stop_rx.clone());
+    let retention_sweep = {
+        let retention = evidence_retention.clone();
+        let mut stop = stop_rx.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(24 * 60 * 60));
+            tick.tick().await;
+            loop {
+                tokio::select! {
+                    _ = tick.tick() => {
+                        let r = retention.clone();
+                        let _ = tokio::task::spawn_blocking(move || r.sweep(chrono::Utc::now())).await;
+                    }
+                    _ = stop.changed() => break,
+                }
+            }
+        })
+    };
     let allowlist = AllowlistPublisher::new(context.clone());
     let dashboard_stop = stop_tx.clone();
     let dashboard_shutdown = stopped(stop_rx.clone());
@@ -258,6 +300,7 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         changes.run(stopped(stop_rx))
     );
     let _ = cli_updates.await;
+    let _ = retention_sweep.await;
     println!("qgate: stopped after {} review(s), {} aborted", report.reviews_completed, report.reviews_aborted);
     dashboard_result.with_context(|| format!("dashboard failed on {addr}"))
 }

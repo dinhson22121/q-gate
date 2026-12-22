@@ -6,17 +6,29 @@ use super::flow_validation::{Earlier, FlowProblem, flag};
 const NAME_MAX_CHARS: usize = 40;
 const MAX_TIMEOUT_SECS: u32 = 120;
 const FORBIDDEN_HEADERS: [&str; 4] = ["authorization", "cookie", "host", "proxy-authorization"];
+const ALLOWED_SECRET_PLACEHOLDERS: [&str; 2] = ["secret.username", "secret.password"];
 const TOKEN_PUNCTUATION: &str = "!#$%&'*+-.^_`|~";
 
 pub(super) fn check_action(step_id: &str, action: &Action, earlier: &Earlier, problems: &mut Vec<FlowProblem>) {
     match action {
         Action::ApiCall { request } => check_request(step_id, request, problems),
-        Action::OpenPage { path } => check_path(step_id, path, problems),
-        Action::Fill { target, .. } | Action::Click { target } => {
+        Action::OpenPage { path } => {
+            check_path(step_id, path, problems);
+            reject_placeholders(problems, Some(step_id), "path", path);
+        }
+        Action::Fill { target, value } => {
+            check_target(step_id, target, problems);
+            check_page_open(step_id, earlier, problems);
+            check_allowed_placeholders(problems, Some(step_id), "fill value", value);
+        }
+        Action::Click { target } => {
             check_target(step_id, target, problems);
             check_page_open(step_id, earlier, problems);
         }
-        Action::Remember { name, step, pointer } => check_remember(step_id, name, step, pointer, earlier, problems),
+        Action::Remember { name, step, pointer } => {
+            check_remember(step_id, name, step, pointer, earlier, problems);
+            reject_placeholders(problems, Some(step_id), "pointer", pointer);
+        }
         Action::Check { check } => check_assertion(step_id, check, earlier, problems),
         Action::WaitUntil { request, pointer, expected, timeout_secs } => {
             check_wait(step_id, request, pointer, expected, *timeout_secs, earlier, problems)
@@ -26,7 +38,11 @@ pub(super) fn check_action(step_id: &str, action: &Action, earlier: &Earlier, pr
 
 fn check_request(step_id: &str, request: &ApiRequest, problems: &mut Vec<FlowProblem>) {
     check_path(step_id, &request.path, problems);
+    reject_placeholders(problems, Some(step_id), "path", &request.path);
     check_headers(step_id, &request.headers, problems);
+    if let Some(body) = &request.body {
+        reject_json_placeholders(problems, Some(step_id), body);
+    }
 }
 
 fn check_path(step_id: &str, path: &str, problems: &mut Vec<FlowProblem>) {
@@ -54,6 +70,7 @@ fn check_headers(step_id: &str, headers: &BTreeMap<String, String>, problems: &m
         if value.chars().any(|c| c == '\r' || c == '\n') {
             flag(problems, Some(step_id), format!("header '{name}' value must not contain CR or LF"));
         }
+        check_allowed_placeholders(problems, Some(step_id), &format!("header '{name}'"), value);
     }
 }
 
@@ -64,8 +81,14 @@ fn check_target(step_id: &str, target: &Target, problems: &mut Vec<FlowProblem>)
         flag(problems, Some(step_id), "target role must be a lower-case ARIA role such as 'button'");
     }
     let is_blank = match target {
-        Target::Role { role, name } => is_blank(role) || is_blank(name),
-        Target::Label { text } => is_blank(text),
+        Target::Role { role, name } => {
+            reject_placeholders(problems, Some(step_id), "target", name);
+            is_blank(role) || is_blank(name)
+        }
+        Target::Label { text } => {
+            reject_placeholders(problems, Some(step_id), "target", text);
+            is_blank(text)
+        }
     };
     if is_blank {
         flag(problems, Some(step_id), "target must not be blank");
@@ -105,6 +128,7 @@ fn check_assertion(step_id: &str, check: &Check, earlier: &Earlier, problems: &m
             if is_blank(text) {
                 flag(problems, Some(step_id), "text must not be blank");
             }
+            reject_placeholders(problems, Some(step_id), "check text", text);
             check_page_open(step_id, earlier, problems);
         }
         Check::StatusIs { step, status } => {
@@ -170,4 +194,54 @@ fn is_variable_name(name: &str) -> bool {
 
 fn is_blank(value: &str) -> bool {
     value.trim().is_empty()
+}
+
+pub(super) fn reject_placeholders(problems: &mut Vec<FlowProblem>, step: Option<&str>, field: &str, value: &str) {
+    if value.contains("{{") {
+        flag(
+            problems,
+            step,
+            format!("{field} may not contain secret placeholders (allowed only in fill values and header values)"),
+        );
+    }
+}
+
+fn reject_json_placeholders(problems: &mut Vec<FlowProblem>, step: Option<&str>, value: &serde_json::Value) {
+    match value {
+        serde_json::Value::String(s) => reject_placeholders(problems, step, "request body", s),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                reject_json_placeholders(problems, step, item);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                reject_placeholders(problems, step, "request body", k);
+                reject_json_placeholders(problems, step, v);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_allowed_placeholders(problems: &mut Vec<FlowProblem>, step: Option<&str>, field: &str, value: &str) {
+    let mut rest = value;
+    while let Some(start) = rest.find("{{") {
+        let after = &rest[start + 2..];
+        let Some(end) = after.find("}}") else {
+            flag(problems, step, format!("{field} has an unclosed placeholder"));
+            return;
+        };
+        let name = &after[..end];
+        if !ALLOWED_SECRET_PLACEHOLDERS.contains(&name) {
+            flag(
+                problems,
+                step,
+                format!(
+                    "{field} uses unsupported placeholder '{{{{{name}}}}}'; only secret.username and secret.password are allowed"
+                ),
+            );
+        }
+        rest = &after[end + 2..];
+    }
 }

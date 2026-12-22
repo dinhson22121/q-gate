@@ -136,3 +136,42 @@ fn attributes_a_problem_to_the_step_that_breaks_the_rule() {
     let wait = problems.iter().find(|p| p.message.contains("must use GET")).unwrap();
     assert_eq!(wait.step.as_deref(), Some("wait_stock"));
 }
+
+#[test]
+fn allows_secret_placeholders_only_in_fill_values_and_headers_for_username_and_password() {
+    let valid: Flow = serde_json::from_value(json!({
+        "title": "login",
+        "steps": [
+            { "id": "open", "title": "open", "action": { "kind": "open_page", "path": "/login" } },
+            { "id": "user", "title": "user", "action": { "kind": "fill", "target": { "label": { "text": "User" } }, "value": "{{secret.username}}" } },
+            { "id": "pass", "title": "pass", "action": { "kind": "fill", "target": { "label": { "text": "Pass" } }, "value": "{{secret.password}}" } },
+            { "id": "api", "title": "api", "action": { "kind": "api_call", "request": { "method": "GET", "path": "/me", "headers": { "X-Api-Key": "{{secret.password}}" } } } },
+            { "id": "ok", "title": "ok", "action": { "kind": "check", "check": { "type": "status_is", "step": "api", "status": 200 } } }
+        ]
+    }))
+    .unwrap();
+    assert_eq!(validate(&valid), Ok(()));
+
+    let bad_name: Flow = serde_json::from_value(json!({
+        "title": "bad",
+        "steps": [
+            { "id": "open", "title": "open", "action": { "kind": "open_page", "path": "/login" } },
+            { "id": "tok", "title": "tok", "action": { "kind": "fill", "target": { "label": { "text": "Tok" } }, "value": "{{secret.token}}" } },
+            { "id": "ok", "title": "ok", "action": { "kind": "check", "check": { "type": "text_visible", "text": "ok" } } }
+        ]
+    }))
+    .unwrap();
+    let errs = validate(&bad_name).unwrap_err();
+    assert!(errs.iter().any(|p| p.message.contains("unsupported placeholder")), "{errs:?}");
+
+    let bad_place: Flow = serde_json::from_value(json!({
+        "title": "{{secret.password}}",
+        "steps": [
+            { "id": "open", "title": "open", "action": { "kind": "open_page", "path": "/{{secret.username}}" } },
+            { "id": "ok", "title": "ok", "action": { "kind": "check", "check": { "type": "text_visible", "text": "{{secret.password}}" } } }
+        ]
+    }))
+    .unwrap();
+    let errs = validate(&bad_place).unwrap_err();
+    assert!(errs.len() >= 3, "{errs:?}");
+}

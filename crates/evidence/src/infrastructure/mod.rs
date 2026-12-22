@@ -4,6 +4,7 @@ pub mod flow_executor;
 pub mod fs_folder;
 pub mod sqlite;
 pub mod sqlite_flows;
+pub mod sqlite_retention;
 pub mod sqlite_runs;
 pub mod tickets_ac;
 
@@ -13,5 +14,6 @@ pub use flow_executor::SandboxFlowExecutor;
 pub use fs_folder::FsEvidenceFolder;
 pub use sqlite::SqliteEnvironmentStore;
 pub use sqlite_flows::SqliteFlowPlanStore;
+pub use sqlite_retention::SqliteRetentionStore;
 pub use sqlite_runs::SqliteRunStore;
 pub use tickets_ac::TicketsAcSource;

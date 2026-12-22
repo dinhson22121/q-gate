@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { runFlowFromText } from '../../src/application/run-flow.js';
+import { BLOCKED, PASSED } from '../../src/domain/outcome.js';
+import {
+  containsSecretPlaceholder,
+  parseSecrets,
+  resolveSecretHeaders,
+  resolveSecretString,
+  scrubString,
+  scrubValue,
+  secretValues,
+} from '../../src/domain/secrets.js';
+import { createUiDriver } from '../../src/infrastructure/ui-driver.js';
+
+describe('secrets resolution and scrubbing', () => {
+  it('resolves username and password placeholders and blocks missing or unknown ones', () => {
+    const secrets = parseSecrets({ username: 'alice', password: 's3cret-value' });
+    assert.equal(resolveSecretString('{{secret.username}}', secrets), 'alice');
+    assert.equal(resolveSecretString('Bearer {{secret.password}}', secrets), 'Bearer s3cret-value');
+    assert.deepEqual(
+      resolveSecretHeaders({ 'X-User': '{{secret.username}}', 'X-Token': '{{secret.password}}' }, secrets),
+      { 'X-User': 'alice', 'X-Token': 's3cret-value' },
+    );
+    assert.equal(containsSecretPlaceholder('plain'), false);
+    assert.equal(containsSecretPlaceholder('{{secret.password}}'), true);
+    assert.throws(() => resolveSecretString('{{secret.password}}', { username: 'alice' }), /missing secret: password/);
+    assert.throws(() => resolveSecretString('{{secret.token}}', secrets), /unsupported secret placeholder/);
+  });
+
+  it('scrubs secret values from strings, nested JSON, events, and evidence files', async () => {
+    const values = secretValues({ username: 'alice', password: 'super-secret-password' });
+    assert.equal(scrubString('failed for super-secret-password and alice', values), 'failed for *** and ***');
+    assert.deepEqual(scrubValue({ msg: 'echo super-secret-password', arr: ['alice'] }, values), {
+      msg: 'echo ***',
+      arr: ['***'],
+    });
+
+    const special = secretValues({ password: 'p@ss/"word\\1' });
+    assert.equal(scrubString('raw=p@ss/"word\\1', special), 'raw=***');
+    assert.equal(scrubString('escaped=' + JSON.stringify('p@ss/"word\\1').slice(1, -1), special), 'escaped=***');
+    assert.equal(scrubString('url=' + encodeURIComponent('p@ss/"word\\1'), special), 'url=***');
+
+    const events = [];
+    const written = [];
+    const input = JSON.stringify({
+      flow: {
+        title: 'auth header check',
+        steps: [
+          {
+            id: 'call',
+            title: 'call with secret header',
+            action: {
+              kind: 'api_call',
+              request: { method: 'GET', path: '/me', headers: { 'X-Custom-Auth': '{{secret.password}}' } },
+            },
+          },
+          { id: 'ok', title: 'status 200', action: { kind: 'check', check: { type: 'status_is', step: 'call', status: 200 } } },
+        ],
+      },
+      environment: { ui_url: null, api_url: 'https://test.example', allowed_hosts: ['test.example'], allowed_risk: 'read_only' },
+      output_dir: '/tmp/out',
+      secrets: { username: 'alice', password: 'super-secret-password' },
+    });
+
+    const result = await runFlowFromText(input, {
+      inContainer: false,
+      signal: new AbortController().signal,
+      ports: {
+        log: () => {},
+        events: { emit: (e) => events.push(e) },
+        clock: { now: () => 100, sleep: async () => {} },
+        createEvidenceWriter: async () => ({ writeJson: async (n, v) => written.push({ n, v }) }),
+        openApi: async () => ({
+          send: async (req) => {
+            assert.equal(req.headers['X-Custom-Auth'], 'super-secret-password');
+            return { status: 200, headers: {}, text: JSON.stringify({ echoed: 'super-secret-password' }) };
+          },
+          close: async () => {},
+        }),
+        openBrowser: async () => {
+          throw new Error('should not open browser');
+        },
+      },
+    });
+
+    assert.equal(result.outcome, PASSED);
+    const dumped = JSON.stringify({ events, written });
+    assert.equal(dumped.includes('super-secret-password'), false);
+    assert.equal(dumped.includes('***'), true);
+  });
+
+  it('pauses tracing only around sensitive fill steps', async () => {
+    const calls = [];
+    const locator = {
+      first: () => ({ waitFor: async () => {} }),
+      count: async () => 1,
+      fill: async (val) => {
+        calls.push(`fill:${val}`);
+      },
+    };
+    const page = { getByLabel: () => locator };
+    const guard = { assertContained: () => {}, refusedNote: () => '' };
+    const ui = createUiDriver(page, guard, {
+      outputDir: '/tmp',
+      timeoutMs: 1000,
+      withoutTracing: async (work) => {
+        calls.push('pause');
+        try {
+          return await work();
+        } finally {
+          calls.push('resume');
+        }
+      },
+    });
+
+    await ui.fill({ kind: 'label', text: 'Note' }, 'normal', { sensitive: false });
+    await ui.fill({ kind: 'label', text: 'Password' }, 'pw123', { sensitive: true });
+    assert.deepEqual(calls, ['fill:normal', 'pause', 'fill:pw123', 'resume']);
+  });
+});

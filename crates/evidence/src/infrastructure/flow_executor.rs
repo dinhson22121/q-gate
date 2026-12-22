@@ -47,7 +47,7 @@ impl FlowExecutor for SandboxFlowExecutor {
                 _ => "dangerous",
             };
             let allowed_hosts: Vec<String> = request.environment.allowed_hosts().into_iter().collect();
-            let payload = json!({
+            let mut payload = json!({
                 "flow": request.flow,
                 "environment": {
                     "ui_url": request.environment.ui_url(),
@@ -58,6 +58,9 @@ impl FlowExecutor for SandboxFlowExecutor {
                 "output_dir": request.output_dir.to_string_lossy(),
                 "step_timeout_ms": request.step_timeout_ms,
             });
+            if let Some(secrets) = &request.secrets {
+                payload["secrets"] = json!(secrets);
+            }
             let stdin = serde_json::to_string(&payload)
                 .map_err(|e| EvidenceError::Execution(format!("cannot encode flow input: {e}")))?;
 
@@ -209,6 +212,7 @@ mod tests {
                 environment: env,
                 output_dir: dir.path().join("out"),
                 step_timeout_ms: DEFAULT_STEP_TIMEOUT_MS,
+                secrets: None,
             })
             .await
             .unwrap();
@@ -285,6 +289,7 @@ mod tests {
                     environment: env.clone(),
                     output_dir: dir.path().join("out"),
                     step_timeout_ms: DEFAULT_STEP_TIMEOUT_MS,
+                    secrets: None,
                 })
                 .await
                 .unwrap();

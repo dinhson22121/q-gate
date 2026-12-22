@@ -185,3 +185,18 @@ async fn bodies_over_the_limit_are_refused() {
     let response = server.authorised(Method::POST, COLLECTION).body(payload).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
+
+#[tokio::test]
+async fn evidence_page_is_self_contained_and_carries_the_token() {
+    let server = TestServer::start().await;
+    let response = server.client.get(server.url("/evidence")).send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let html = response.text().await.unwrap();
+    for forbidden in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "https://", "http://", "eval("]
+    {
+        assert!(!html.contains(forbidden), "evidence page must not contain {forbidden}");
+    }
+    assert!(html.contains(&format!(r#"<meta name="qgate-token" content="{}">"#, server.token.expose())));
+    assert!(html.contains(r#""X-Qgate-Request": "evidence""#) && html.contains(r#""X-Qgate-Token": TOKEN"#));
+    assert!(!html.contains("__QGATE_TOKEN__"));
+}

@@ -17,6 +17,10 @@ impl ManageEnvironments {
         self.store.list()
     }
 
+    pub fn get(&self, id: i64) -> Result<Environment, EvidenceError> {
+        self.store.get(id)?.ok_or(EvidenceError::NotFound)
+    }
+
     pub fn create(&self, draft: EnvironmentDraft) -> Result<Environment, EvidenceError> {
         let candidate = Environment::new(UNSAVED_ID, draft)?;
         self.ensure_name_free(candidate.name(), None)?;
