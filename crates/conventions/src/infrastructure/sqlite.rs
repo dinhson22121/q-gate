@@ -291,7 +291,7 @@ mod tests {
     fn shared_rule_change(store: &SqliteRulebookStore) -> Result<(), ConventionsError> {
         let mut remaining = rulebook("/repos/a");
         let rule = remaining.rules.remove(0);
-        let global = GlobalRules { rules: vec![Rule { id: "G1".into(), ..rule }], ..GlobalRules::default() };
+        let global = GlobalRules { rules: vec![Rule { id: "G1".into(), ..rule }] };
         let replaced = RuleDecision {
             normalized_title: "domain is pure".into(),
             status: RuleStatus::Rejected,
@@ -308,7 +308,7 @@ mod tests {
     #[test]
     fn a_shared_rule_is_saved_with_its_rulebook_and_decision() {
         let dir = tempfile::tempdir().unwrap();
-        let store = SqliteRulebookStore::open(&dir.path().join("qgate.db")).unwrap();
+        let store = SqliteRulebookStore::open(dir.path().join("qgate.db")).unwrap();
         store.save(&rulebook("/repos/a")).unwrap();
         store.set_turned_off("/repos/a", "G1", true).unwrap();
 
@@ -323,7 +323,7 @@ mod tests {
     #[test]
     fn a_shared_rule_that_cannot_be_saved_completely_changes_nothing() {
         let dir = tempfile::tempdir().unwrap();
-        let store = SqliteRulebookStore::open(&dir.path().join("qgate.db")).unwrap();
+        let store = SqliteRulebookStore::open(dir.path().join("qgate.db")).unwrap();
         let before = rulebook("/repos/a");
         store.save(&before).unwrap();
         store.set_turned_off("/repos/a", "G1", true).unwrap();
