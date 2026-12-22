@@ -570,7 +570,7 @@ mod tests {
             let (_tunnelled, _) = upstream.accept().await.unwrap();
             let (mut plain, _) = upstream.accept().await.unwrap();
             let mut request = [0u8; 256];
-            plain.read(&mut request).await.unwrap();
+            assert!(plain.read(&mut request).await.unwrap() > 0);
             request_arrived.send(()).unwrap();
             tokio::time::sleep(Duration::from_secs(5)).await;
         });
