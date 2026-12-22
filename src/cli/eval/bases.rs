@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anyhow::{Result, bail};
 use futures::future::BoxFuture;
@@ -11,14 +10,12 @@ use crate::cli::args::BuildArgs;
 use crate::cli::pipeline::AppContext;
 use crate::cli::serve::repo_source;
 use qgate_eval::application::{
-    BaseEnvironment, BaseModel, BaseRefreshConfig, BaseRefreshSettings, BaseRepo, BaseStore, BuildPlan, BuildProgress,
-    BuildSummary, EvalBaseService, EvalError, RefreshEvalBases,
+    BaseEnvironment, BaseModel, BaseRepo, BaseStore, BuildPlan, BuildProgress, BuildSummary, EvalBaseService, EvalError,
 };
 use qgate_eval::infrastructure::{ClaudeBaseModel, FsBaseStore, GitCodebase};
 use qgate_watch::application::ports::RepoSource;
 
-const BASES_DIR: &str = "eval-bases";
-const REFRESH_POLL_INTERVAL: Duration = Duration::from_secs(600);
+pub const BASES_DIR: &str = "eval-bases";
 
 struct ServerBaseEnvironment {
     context: Arc<AppContext>,
@@ -60,25 +57,6 @@ pub fn eval_base_service(context: Arc<AppContext>) -> Arc<EvalBaseService> {
         Arc::new(ServerBaseEnvironment { context }),
         Arc::new(chrono::Utc::now),
     ))
-}
-
-pub struct ServerBaseRefreshConfig {
-    pub context: Arc<AppContext>,
-}
-
-impl BaseRefreshConfig for ServerBaseRefreshConfig {
-    fn current(&self) -> BaseRefreshSettings {
-        let eval = self.context.server().eval;
-        BaseRefreshSettings {
-            enabled: eval.base_auto_build,
-            refresh_days: eval.base_refresh_days,
-            max_sections: eval.base_max_parts,
-        }
-    }
-}
-
-pub fn base_refresher(service: Arc<EvalBaseService>, config: Arc<dyn BaseRefreshConfig>) -> RefreshEvalBases {
-    RefreshEvalBases::new(service, config, Arc::new(chrono::Utc::now), REFRESH_POLL_INTERVAL)
 }
 
 pub fn built_cases_dir(context: &AppContext, repo_name: &str) -> Result<PathBuf> {

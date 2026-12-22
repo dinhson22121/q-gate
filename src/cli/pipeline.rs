@@ -17,7 +17,7 @@ use crate::adapters::{
 use qgate_cache::application::NoCacheTrailer;
 use qgate_changeover::application::RunActivity;
 use qgate_clis::{CliError, CliKind, CliManager, CliPathProvider, PinnedCli};
-use qgate_conventions::application::{RulebookStore, repo_key};
+use qgate_conventions::application::{effective_rulebook, repo_key};
 use qgate_conventions::infrastructure::SqliteRulebookStore;
 use qgate_egress::application::{BlockedHostsSource, ListBlockedHosts};
 use qgate_egress::infrastructure::{ExchangeDir, exchange_dir};
@@ -543,7 +543,8 @@ impl ReviewPipeline {
         cache: &ReviewCache,
     ) -> Result<RunSupplementaryChecks> {
         let languages = languages_from_settings(&server.agents.tests.languages);
-        let rulebook = SqliteRulebookStore::open(db).and_then(|store| store.load(&repo_key(&request.repo_root)));
+        let rulebook =
+            SqliteRulebookStore::open(db).and_then(|store| effective_rulebook(&store, &repo_key(&request.repo_root)));
         let boundaries = rulebook_boundaries(rulebook, server.agents.architecture.use_inferred_rules);
         let quality = QualityTools::new(exec.clone(), &languages, boundaries, QualityTools::discover_toolchains());
         Ok(RunSupplementaryChecks::new(

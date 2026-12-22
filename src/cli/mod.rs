@@ -8,6 +8,7 @@ mod doctor;
 mod eval;
 mod evidence_flows;
 mod fingerprint;
+mod learn;
 mod merge_watch;
 mod pipeline;
 mod policy;

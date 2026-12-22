@@ -56,12 +56,14 @@ enabled = true
 auto_import = true
 # Newest local eval cases kept active per repository (1-500); older ones are archived.
 local_case_cap = 20
-# Build an eval base from the code of every watched project and keep it up to date. Uses your Claude quota.
-base_auto_build = false
-# Update a project's eval base after this many days when its code changed (1-90).
-base_refresh_days = 7
-# Parts a project is split into at most (1-50); each part is one eval case.
+# Parts a project is split into at most for `qgate eval build` (1-50); each part is one eval case.
 base_max_parts = 12
+
+[learn]
+# Learn the rules again after this many days when a repository changed (1-90).
+refresh_days = 7
+# Learn new repositories and write their test cases automatically. Uses your Claude quota.
+auto_cases = false
 
 [llm]
 # Model provider: claude (default) | agy (Antigravity CLI / Gemini on your Antigravity subscription).
@@ -125,8 +127,6 @@ on_fail = "warn"
 
 [agents.architecture]
 enabled = true
-# Rebuild a repository's cached rulebook after this many days even if no rule file changed (1-90).
-rulebook_refresh_days = 7
 # Inferred (not yet approved) rules are reported but never block.
 use_inferred_rules = true
 # warn | block

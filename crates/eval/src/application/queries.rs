@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use super::ports::{EvalError, EvalStore, RepoModel};
 use crate::domain::compare::{Comparison, DEFAULT_MAX_DROP, compare};
+use crate::domain::rule_results::{RuleResultsSummary, summarize_rule_results};
 use crate::domain::run::EvalRun;
 use qgate_history::application::RunProvenance;
 
@@ -60,6 +61,21 @@ impl GetEvalRun {
         let previous = self.store.previous_full_to(id)?;
         let comparison = previous.as_ref().map(|previous| compare(&run, previous, DEFAULT_MAX_DROP));
         Ok(Some(RunDetail { previous_id: previous.map(|p| p.id), comparison, run }))
+    }
+}
+
+pub struct GetRuleResults {
+    store: Arc<dyn EvalStore>,
+}
+
+impl GetRuleResults {
+    pub fn new(store: Arc<dyn EvalStore>) -> Self {
+        Self { store }
+    }
+
+    pub fn execute(&self, repo: Option<&str>) -> Result<RuleResultsSummary, EvalError> {
+        let runs = self.store.list(MAX_LISTED_RUNS)?;
+        Ok(summarize_rule_results(&runs, repo))
     }
 }
 

@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::case::{ExpectedFinding, ExpectedStatus, ForbiddenFinding, GoldenCase};
+use super::case::{CaseRule, ExpectedFinding, ExpectedStatus, ForbiddenFinding, GoldenCase};
 use super::stats::{Counts, CriterionCounts};
 use super::test_outcome::TestsOutcome;
 use qgate_review::application::{Category, CriterionStatus, Severity};
@@ -75,6 +75,8 @@ pub struct CaseScore {
     pub cost_usd: f64,
     #[serde(default)]
     pub tests: Option<TestsOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<CaseRule>,
 }
 
 impl CaseScore {
@@ -143,6 +145,7 @@ pub fn score_case(
         duration_ms: measure.duration_ms,
         cost_usd: measure.cost_usd,
         tests: None,
+        rule: case.rule.clone(),
     }
 }
 

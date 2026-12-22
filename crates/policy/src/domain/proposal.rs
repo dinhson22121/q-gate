@@ -140,7 +140,6 @@ pub struct ProposalContext<'a> {
     pub settings: &'a Value,
     pub locked: &'a [String],
     pub restart_required: &'a [String],
-    pub repo: Option<&'a str>,
     pub rules: &'a [ExistingRule],
 }
 
@@ -172,15 +171,7 @@ pub fn validate_draft(draft: &ProposalDraft, ctx: &ProposalContext<'_>) -> Propo
     let mut settings = validate_settings(&draft.settings_changes, ctx, &mut rejected);
     settings.extend(validate_gate_settings(&gate_drafts, ctx, &settings, &mut rejected));
     settings.extend(validate_checks(&draft.check_suggestions, ctx, &mut rejected));
-    let rules = match ctx.repo {
-        Some(_) => validate_rules(&draft.rule_changes, ctx.rules, &mut rejected),
-        None => {
-            for rule in &draft.rule_changes {
-                rejected.push(RejectedItem::new("rule", &rule.title, "pick a repository to change its rules"));
-            }
-            Vec::new()
-        }
-    };
+    let rules = validate_rules(&draft.rule_changes, ctx.rules, &mut rejected);
     ProposalContent {
         summary: clip(&draft.summary, MAX_TEXT_CHARS),
         settings,
@@ -426,6 +417,19 @@ pub enum RuleApproval {
     Proposed,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RuleTarget {
+    Global,
+    Repository { repo: String },
+}
+
+impl RuleTarget {
+    pub fn of(repo: Option<&str>) -> Self {
+        repo.map_or(Self::Global, |repo| Self::Repository { repo: repo.to_string() })
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApplyOutcome {
     pub settings_version: Option<i64>,
@@ -477,10 +481,17 @@ impl Proposal {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RuleSelection {
+    pub index: usize,
+    pub status: RuleApproval,
+    pub target: Option<RuleTarget>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ApprovalRequest {
     pub settings: Vec<usize>,
-    pub rules: Vec<(usize, RuleApproval)>,
+    pub rules: Vec<RuleSelection>,
     pub confirm_sensitive: bool,
 }
 
@@ -500,12 +511,21 @@ pub enum ApprovalError {
     UnknownItem(&'static str, usize),
     #[error("these changes need the separate confirmation: {0}")]
     NeedsConfirmation(String),
+    #[error("\"{0}\" edits an existing rule, so it stays in the scope of that rule")]
+    EditKeepsScope(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedRule {
+    pub change: RuleChange,
+    pub status: RuleApproval,
+    pub target: RuleTarget,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApprovalPlan {
     pub settings: Vec<SettingChange>,
-    pub rules: Vec<(RuleChange, RuleApproval)>,
+    pub rules: Vec<PlannedRule>,
 }
 
 impl Proposal {
@@ -529,12 +549,7 @@ impl Proposal {
             settings
                 .push(self.content.settings.get(index).cloned().ok_or(ApprovalError::UnknownItem("setting", index))?);
         }
-        let mut rules = Vec::new();
-        for &index in &dedup(request.rules.iter().map(|(i, _)| *i)) {
-            let change = self.content.rules.get(index).cloned().ok_or(ApprovalError::UnknownItem("rule", index))?;
-            let status = request.rules.iter().find(|(i, _)| *i == index).map_or(RuleApproval::Proposed, |(_, s)| *s);
-            rules.push((change, status));
-        }
+        let rules = self.planned_rules(&request.rules)?;
         if settings.is_empty() && rules.is_empty() {
             return Err(ApprovalError::NothingSelected);
         }
@@ -544,6 +559,25 @@ impl Proposal {
             return Err(ApprovalError::NeedsConfirmation(unconfirmed.join(", ")));
         }
         Ok(ApprovalPlan { settings, rules })
+    }
+
+    fn planned_rules(&self, selections: &[RuleSelection]) -> Result<Vec<PlannedRule>, ApprovalError> {
+        let own_scope = RuleTarget::of(self.repo.as_deref());
+        let mut chosen: Vec<&RuleSelection> = selections.iter().collect();
+        chosen.sort_by_key(|s| s.index);
+        chosen.dedup_by_key(|s| s.index);
+        chosen
+            .into_iter()
+            .map(|selection| {
+                let unknown = ApprovalError::UnknownItem("rule", selection.index);
+                let change = self.content.rules.get(selection.index).cloned().ok_or(unknown)?;
+                let target = selection.target.clone().unwrap_or_else(|| own_scope.clone());
+                if change.replaces.is_some() && target != own_scope {
+                    return Err(ApprovalError::EditKeepsScope(change.title));
+                }
+                Ok(PlannedRule { change, status: selection.status, target })
+            })
+            .collect()
     }
 }
 

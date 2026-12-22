@@ -12,10 +12,8 @@ pub enum Nav {
     Repositories,
     Evidence,
     Settings,
-    Rulebook,
+    ReviewRules,
     RedTeam,
-    Eval,
-    Policy,
 }
 
 struct Link {
@@ -25,7 +23,7 @@ struct Link {
     icon: &'static str,
 }
 
-const LINKS: [Link; 8] = [
+const LINKS: [Link; 6] = [
     Link {
         nav: Nav::Dashboard,
         href: "/",
@@ -51,28 +49,16 @@ const LINKS: [Link; 8] = [
         icon: r#"<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>"#,
     },
     Link {
-        nav: Nav::Rulebook,
-        href: "/rulebook",
-        label: "Rulebook",
-        icon: r#"<path d="M12 6c-2-1.5-5-2-9-2v14c4 0 7 .5 9 2 2-1.5 5-2 9-2V4c-4 0-7 .5-9 2z"/><path d="M12 6v14"/>"#,
+        nav: Nav::ReviewRules,
+        href: "/rules",
+        label: "Review rules",
+        icon: r#"<path d="M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17"/><path d="M11 6h9M11 12h9M11 18h9"/>"#,
     },
     Link {
         nav: Nav::RedTeam,
         href: "/redteam",
         label: "Red team",
         icon: r#"<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M12 8l1.2 2.5 2.8.4-2 2 .5 2.8-2.5-1.3-2.5 1.3.5-2.8-2-2 2.8-.4z"/>"#,
-    },
-    Link {
-        nav: Nav::Eval,
-        href: "/eval",
-        label: "Eval",
-        icon: r#"<path d="M4 20v-6h4v6zM10 20V9h4v11zM16 20V4h4v16z"/>"#,
-    },
-    Link {
-        nav: Nav::Policy,
-        href: "/policy",
-        label: "Policy assistant",
-        icon: r#"<path d="M10 3l1.6 4.4L16 9l-4.4 1.6L10 15l-1.6-4.4L4 9l4.4-1.6zM18 13l.8 2.2L21 16l-2.2.8L18 19l-.8-2.2L15 16l2.2-.8z"/>"#,
     },
 ];
 
@@ -120,7 +106,7 @@ mod tests {
 
     #[test]
     fn fills_both_slots_with_the_shared_theme_and_sidebar() {
-        let html = render(PAGE, Nav::Eval);
+        let html = render(PAGE, Nav::ReviewRules);
         assert!(!html.contains(HEAD_SLOT) && !html.contains(SIDEBAR_SLOT));
         assert!(
             html.find("--color-background").unwrap() < html.find(".x{}").unwrap(),
@@ -163,5 +149,45 @@ mod tests {
     #[test]
     fn leaves_pages_without_slots_unchanged() {
         assert_eq!(render("<p>plain</p>", Nav::Settings), "<p>plain</p>");
+    }
+
+    #[test]
+    fn both_dark_blocks_define_identical_custom_properties() {
+        use std::collections::BTreeMap;
+
+        fn extract_props(selector: &str) -> BTreeMap<String, String> {
+            let start = THEME_CSS.find(selector).unwrap_or_else(|| panic!("missing {selector}"));
+            let after = &THEME_CSS[start + selector.len()..];
+            let open = after.find('{').unwrap();
+            let body = &after[open + 1..];
+            let close = body.find('}').unwrap();
+            let mut props = BTreeMap::new();
+            for decl in body[..close].split(';') {
+                let Some((name, val)) = decl.split_once(':') else { continue };
+                let name = name.trim();
+                if name.starts_with("--") {
+                    props.insert(name.to_string(), val.trim().to_string());
+                }
+            }
+            props
+        }
+
+        let explicit = extract_props(r#":root[data-theme="dark"]"#);
+        let media = extract_props(":root:not([data-theme])");
+        assert!(!explicit.is_empty());
+        assert_eq!(explicit, media, "dark theme blocks must define identical custom properties and values");
+        for token in [
+            "--rule-global-bg",
+            "--rule-global-fg",
+            "--rule-learned-bg",
+            "--rule-learned-fg",
+            "--rule-team-bg",
+            "--rule-team-fg",
+            "--rule-off-fg",
+            "--score-good-fg",
+            "--score-warn-fg",
+        ] {
+            assert!(explicit.contains_key(token), "missing dark token {token}");
+        }
     }
 }

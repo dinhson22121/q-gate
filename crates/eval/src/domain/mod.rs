@@ -3,6 +3,8 @@ pub mod compare;
 pub mod eval_base;
 pub mod local_case;
 pub mod merge_import;
+pub mod rule_case;
+pub mod rule_results;
 pub mod run;
 pub mod scoring;
 pub mod stats;

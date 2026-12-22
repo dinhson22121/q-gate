@@ -79,6 +79,12 @@ fn draft_request(reader: &dyn RepoReader, root: &Path) -> Result<(DraftRequest, 
     Ok((request, snapshot.fingerprint))
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LearnedRules {
+    pub rulebook: Rulebook,
+    pub material: Vec<SourceFile>,
+}
+
 pub struct BuildRulebook {
     model: Arc<dyn RuleModel>,
     reader: Arc<dyn RepoReader>,
@@ -96,17 +102,26 @@ impl BuildRulebook {
         blocking(move || read_snapshot(reader.as_ref(), &root).map(|s| s.fingerprint)).await
     }
 
-    pub async fn execute(&self, root: &Path) -> Result<Rulebook, ConventionsError> {
+    async fn read(&self, root: &Path) -> Result<(DraftRequest, String), ConventionsError> {
         let reader = self.reader.clone();
-        let owned_root = root.to_path_buf();
-        let (request, fingerprint) = blocking(move || draft_request(reader.as_ref(), &owned_root)).await?;
+        let root = root.to_path_buf();
+        blocking(move || draft_request(reader.as_ref(), &root)).await
+    }
+
+    pub async fn material(&self, root: &Path) -> Result<Vec<SourceFile>, ConventionsError> {
+        let (request, _) = self.read(root).await?;
+        Ok(request.sources.into_iter().chain(request.samples).collect())
+    }
+
+    pub async fn execute(&self, root: &Path) -> Result<LearnedRules, ConventionsError> {
+        let (request, fingerprint) = self.read(root).await?;
         let drafts = self.model.draft_rules(&request).await?;
         let shown: HashMap<String, String> =
             request.sources.iter().chain(&request.samples).map(|f| (f.path.clone(), f.content.clone())).collect();
         let validated = validate_drafts(drafts, &shown);
         let repo = repo_key(root);
         let store = self.store.clone();
-        blocking(move || {
+        let rulebook = blocking(move || {
             let decisions = store.decisions(&repo)?;
             let mut drafts = store.load(&repo)?.map(|existing| existing.team_drafts()).unwrap_or_default();
             drafts.extend(validated);
@@ -114,6 +129,8 @@ impl BuildRulebook {
             store.save(&rulebook)?;
             Ok(rulebook)
         })
-        .await
+        .await?;
+        let material = request.sources.into_iter().chain(request.samples).collect();
+        Ok(LearnedRules { rulebook, material })
     }
 }

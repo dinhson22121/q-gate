@@ -166,6 +166,7 @@ mod tests {
                     description: "described".into(),
                     language: "go".into(),
                     ticket: None,
+                    rule: None,
                     criteria: Vec::new(),
                     expected: vec![ExpectedFinding {
                         file: "a.go".into(),

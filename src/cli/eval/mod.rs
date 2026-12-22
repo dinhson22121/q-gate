@@ -8,25 +8,30 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
+use super::agents::rulebook_service;
 use super::args::{CaseAction, CasesArgs, DEFAULT_CASES_DIR, EvalAction, EvalArgs, EvalRunArgs, IMAGE_CASES_DIR};
 use super::pipeline::{AppContext, HISTORY_DB_FILE};
+use super::serve::repo_source;
 use qgate_cache::application::digest;
+use qgate_conventions::application::{RuleStatus, RulebookService};
 use qgate_eval::application::{
-    AddLocalCase, AddOutcome, CompareToBaseline, EvalOptions, EvalProgress, FileImportSink, ImportRun, ImportSink,
-    ImportedCase, ListEvalRuns, LocalCaseFilter, LocalCaseSource, LocalImportSink, ManageLocalCases, RunEval,
-    StoredCase,
+    AddLocalCase, AddOutcome, CaseRepository, CompareToBaseline, EvalError, EvalExecutor, EvalOptions, EvalProgress,
+    FileImportSink, ImportRun, ImportSink, ImportedCase, ListEvalRuns, LocalCaseFilter, LocalCaseSource,
+    LocalImportSink, ManageLocalCases, NoEvalProgress, RunEval, StoredCase,
 };
 use qgate_eval::domain::scoring::CaseScore;
 use qgate_eval::infrastructure::{
-    FsCaseRepository, GitChangeExporter, GitCommitWorkspace, GitWorkspace, HistoryRunSource, SqliteEvalStore,
+    CombinedCases, FsCaseRepository, FsRuleCaseStore, GitChangeExporter, GitCommitWorkspace, GitWorkspace,
+    HistoryRunSource, SqliteEvalStore,
 };
 use qgate_feedback::application::{CriterionVerifications, FeedbackService};
 use qgate_feedback::infrastructure::SqliteFeedbackStore;
 use qgate_review::application::ReviewPreflight;
 use qgate_review::infrastructure::claude_preflight::ClaudePreflight;
 use qgate_settings::application::Config;
+use qgate_watch::application::ports::RepoSource;
 use render::{render_list, render_local_cases, render_run};
 use runner::CliReviewRunner;
 
@@ -105,6 +110,89 @@ fn settings_hash(context: &AppContext, config: &Config, with_tests: bool) -> Res
     Ok(digest([serde_json::to_vec(config)?, serde_json::to_vec(&agents)?]))
 }
 
+pub struct ServerEvalExecutor {
+    context: Arc<AppContext>,
+}
+
+impl ServerEvalExecutor {
+    pub fn new(context: Arc<AppContext>) -> Self {
+        Self { context }
+    }
+}
+
+impl EvalExecutor for ServerEvalExecutor {
+    fn run(&self, repo: Option<String>) -> futures::future::BoxFuture<'_, Result<(), EvalError>> {
+        let context = self.context.clone();
+        Box::pin(async move { run_background(context, repo).await.map_err(|e| EvalError::Runner(format!("{e:#}"))) })
+    }
+}
+
+async fn background_cases(context: &Arc<AppContext>, repo: Option<&str>) -> Result<CombinedCases> {
+    let registered = repo_source(context).list().await?;
+    let wanted: Vec<_> =
+        registered.into_iter().filter(|r| repo.is_none_or(|path| r.path.as_path() == Path::new(path))).collect();
+    if let Some(path) = repo.filter(|_| wanted.is_empty()) {
+        bail!("no repository {path}");
+    }
+    let rulebooks = rulebook_service(context.clone())?;
+    let mut cases = CombinedCases::default();
+    if repo.is_none() {
+        cases = cases.with(FsCaseRepository::new(resolve_cases_dir(None)));
+    }
+    for repo in wanted {
+        let store = FsRuleCaseStore::new(&context.paths.data_dir.join(bases::BASES_DIR), &repo.name);
+        let learned = FsCaseRepository::new(store.cases_dir());
+        cases = cases.leaving_out(cases_without_rule(&learned, &rulebooks).await?).with(learned);
+    }
+    Ok(cases)
+}
+
+async fn cases_without_rule(cases: &FsCaseRepository, rulebooks: &RulebookService) -> Result<Vec<String>> {
+    let mut without = Vec::new();
+    for id in cases.ids()? {
+        let Some(rule) = cases.load(&id)?.case.rule else { continue };
+        let found = rulebooks.find_rule(rule.repo.as_deref(), &rule.title).await?;
+        if found.is_none_or(|rule| rule.status == RuleStatus::Rejected) {
+            without.push(id);
+        }
+    }
+    Ok(without)
+}
+
+async fn run_background(context: Arc<AppContext>, repo: Option<String>) -> Result<()> {
+    let cases = background_cases(&context, repo.as_deref()).await?;
+    let config = context.effective()?.review;
+    let store = open_store(&context)?;
+    ReviewPreflight::new(Arc::new(ClaudePreflight::new(
+        context.structured_model(&config.llm.model, config.llm.effort.as_str())?,
+        &config.llm.model,
+    )))
+    .ensure_available()
+    .await?;
+    let local = LocalCaseSource { store: store.clone(), workspace: Arc::new(GitCommitWorkspace) };
+    let use_case = RunEval::new(
+        Arc::new(cases),
+        Arc::new(GitWorkspace),
+        Arc::new(CliReviewRunner::new(context.clone(), config.clone())),
+        store.clone(),
+        store,
+        Arc::new(chrono::Utc::now),
+        local,
+    );
+    let options = EvalOptions {
+        only: Vec::new(),
+        runs: 1,
+        with_tests: false,
+        custom_cases: repo.is_some(),
+        repo_path: repo,
+        settings_hash: settings_hash(&context, &config, false)?,
+        resume: false,
+    };
+    let provenance = context.provenance(&config.llm.model).await;
+    use_case.execute(&options, provenance, &NoEvalProgress).await?;
+    Ok(())
+}
+
 async fn run(context: Arc<AppContext>, args: EvalRunArgs) -> Result<ExitCode> {
     let config = resolve_config(&context, &args)?;
     let store = open_store(&context)?;
@@ -136,6 +224,7 @@ async fn run(context: Arc<AppContext>, args: EvalRunArgs) -> Result<ExitCode> {
         runs: args.runs,
         with_tests: args.with_tests,
         custom_cases,
+        repo_path: None,
         settings_hash: settings_hash(&context, &config, args.with_tests)?,
         resume: args.resume,
     };

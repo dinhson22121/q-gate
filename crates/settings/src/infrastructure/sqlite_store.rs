@@ -248,4 +248,18 @@ mod tests {
         Connection::open(&path).unwrap().execute("INSERT INTO settings_schema_version VALUES (99)", []).unwrap();
         assert!(SqliteServerConfigStore::open(&path).is_err());
     }
+
+    #[test]
+    fn stored_settings_migrate_legacy_learn_fields() {
+        let (_dir, store) = open();
+        let legacy = r#"{"agents":{"architecture":{"rulebook_refresh_days":12}},"eval":{"base_auto_build":true,"base_refresh_days":30}}"#;
+        store
+            .lock()
+            .unwrap()
+            .execute("INSERT INTO server_settings (config_json, created_at) VALUES (?1, 'now')", [legacy])
+            .unwrap();
+        let loaded = store.load_raw().unwrap().unwrap();
+        assert_eq!(loaded.learn.refresh_days, 12);
+        assert!(loaded.learn.auto_cases);
+    }
 }

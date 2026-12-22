@@ -1,7 +1,7 @@
 use futures::future::BoxFuture;
 use serde_json::Value;
 
-use crate::domain::{ExistingRule, Proposal, ProposalDraft, ProposalStatus, RuleApproval, RunFacts};
+use crate::domain::{ExistingRule, Proposal, ProposalDraft, ProposalStatus, RuleApproval, RuleTarget, RunFacts};
 use qgate_review::application::GatePolicy;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -29,6 +29,7 @@ pub struct PolicyPrompt {
     pub locked: Vec<String>,
     pub repo: Option<String>,
     pub rules: Vec<ExistingRule>,
+    pub inherited: Vec<ExistingRule>,
 }
 
 pub trait PolicyModel: Send + Sync {
@@ -71,10 +72,18 @@ pub struct RuleWrite {
     pub status: RuleApproval,
 }
 
-pub trait RulebookGateway: Send + Sync {
-    fn rules<'a>(&'a self, repo: &'a str) -> BoxFuture<'a, Result<Vec<ExistingRule>, PolicyError>>;
+pub trait RepoDirectory: Send + Sync {
     fn repos(&self) -> BoxFuture<'_, Result<Vec<String>, PolicyError>>;
-    fn write<'a>(&'a self, repo: &'a str, rules: Vec<RuleWrite>) -> BoxFuture<'a, Result<Vec<String>, PolicyError>>;
+}
+
+pub trait RulebookGateway: Send + Sync {
+    fn rules<'a>(&'a self, target: &'a RuleTarget) -> BoxFuture<'a, Result<Vec<ExistingRule>, PolicyError>>;
+    fn repos(&self) -> BoxFuture<'_, Result<Vec<String>, PolicyError>>;
+    fn write<'a>(
+        &'a self,
+        target: &'a RuleTarget,
+        rules: Vec<RuleWrite>,
+    ) -> BoxFuture<'a, Result<Vec<String>, PolicyError>>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -38,7 +38,7 @@ pub fn render_preview(content: &ProposalContent, repo: Option<&str>, webhook_con
     if !content.settings.is_empty() {
         sections.push(settings_section(content, webhook_configured));
     }
-    if let (Some(repo), false) = (repo, content.rules.is_empty()) {
+    if !content.rules.is_empty() {
         sections.push(rules_section(content, repo));
     }
     sections
@@ -64,7 +64,7 @@ fn settings_section(content: &ProposalContent, webhook_configured: bool) -> Prev
     PreviewSection { title: "Global settings (new settings version)".into(), lines }
 }
 
-fn rules_section(content: &ProposalContent, repo: &str) -> PreviewSection {
+fn rules_section(content: &ProposalContent, repo: Option<&str>) -> PreviewSection {
     let mut lines = Vec::new();
     for rule in &content.rules {
         if let (RuleAction::Edit, Some((id, title))) = (rule.action, &rule.replaces) {
@@ -76,7 +76,8 @@ fn rules_section(content: &ProposalContent, repo: &str) -> PreviewSection {
     }
     lines
         .push(line(LineKind::Note, "New rules are judged by the model on future commits; history cannot replay them."));
-    PreviewSection { title: format!("Rulebook ({repo})"), lines }
+    let title = repo.map_or_else(|| "Global rules (every repository)".to_string(), |repo| format!("Rules ({repo})"));
+    PreviewSection { title, lines }
 }
 
 #[cfg(test)]
@@ -144,7 +145,7 @@ mod tests {
         assert!(settings.iter().any(|t| t.contains("loosens the gate")));
         assert!(settings.iter().any(|t| t.contains("restart")));
         let rules = texts(&sections[1]);
-        assert_eq!(sections[1].title, "Rulebook (/repos/app)");
+        assert_eq!(sections[1].title, "Rules (/repos/app)");
         assert!(rules.contains(&"+ [team] No SQL in handlers (scope: all files)"));
         assert!(rules.contains(&"- R2 Old"));
         assert_eq!(sections[1].lines.last().unwrap().kind, LineKind::Note);
@@ -157,6 +158,11 @@ mod tests {
         let sections = render_preview(&only_settings, None, false);
         assert_eq!(sections.len(), 1);
         assert!(texts(&sections[0]).contains(&"- notify.webhook_url = (not set)"));
-        assert!(render_preview(&content(), None, false).iter().all(|s| !s.title.starts_with("Rulebook")));
+    }
+
+    #[test]
+    fn rules_without_a_repository_are_shown_as_global() {
+        let sections = render_preview(&content(), None, false);
+        assert_eq!(sections[1].title, "Global rules (every repository)");
     }
 }

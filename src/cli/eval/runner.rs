@@ -4,11 +4,18 @@ use anyhow::{Context, Result};
 use futures::future::BoxFuture;
 
 use crate::adapters::GitScenarioSnapshots;
-use crate::cli::agents::{apply_agent_policy, build_agents, effort_name};
+use crate::cli::agents::{apply_agent_policy, build_agents, effort_name, metered_rulebook_service};
 use crate::cli::pipeline::{AppContext, HISTORY_DB_FILE};
 use qgate_eval::application::{CurrentProvenance, EvalError, RepoModel, RepoModels, ReviewJob, ReviewRunner};
+use qgate_eval::domain::case::CaseRule;
 use qgate_history::application::RunProvenance;
-use qgate_review::application::{AgentRun, NoProgress, ReviewChanges, ReviewReport, ReviewSettings};
+use qgate_llm::UsageMeter;
+use qgate_review::application::ports::ChangeSource;
+use qgate_review::application::{
+    AgentRun, Category, Confidence, Finding, NoProgress, ReviewChanges, ReviewReport, ReviewSettings, RuleViolation,
+    Severity,
+};
+use qgate_review::domain::finding::FindingSource;
 use qgate_review::infrastructure::callers::CallgraphCallers;
 use qgate_review::infrastructure::check_runner::ProcessCheckRunner;
 use qgate_review::infrastructure::claude::{ClaudeAuditor, ClaudeReviewer};
@@ -76,8 +83,47 @@ impl<S: RepoSource> RepoModels for RegisteredRepoModels<S> {
     }
 }
 
+async fn check_rule(context: &Arc<AppContext>, case: &CaseRule, source: LocalGit) -> Result<ReviewReport> {
+    let meter = UsageMeter::default();
+    let rulebooks = metered_rulebook_service(context.clone(), meter.clone())?;
+    let rule = rulebooks
+        .find_rule(case.repo.as_deref(), &case.title)
+        .await?
+        .with_context(|| format!("the rule '{}' no longer exists; learn from the repository again", case.title))?;
+    let changes = source.load().await?;
+    let violations = rulebooks.check_rule(&rule, &changes.files).await?;
+    Ok(ReviewReport {
+        files_reviewed: changes.files.iter().map(|file| file.path.clone()).collect(),
+        findings: violations.into_iter().map(finding).collect(),
+        estimated_cost_usd: Some(meter.cost_usd()),
+        ..ReviewReport::default()
+    })
+}
+
+fn finding(violation: RuleViolation) -> Finding {
+    Finding {
+        file: violation.file,
+        line: violation.line,
+        severity: Severity::Major,
+        category: Category::Architecture,
+        confidence: Confidence::High,
+        title: violation.rule_title,
+        explanation: violation.explanation,
+        evidence: violation.evidence,
+        suggestion: violation.suggestion,
+        prevention_rule: None,
+        source: FindingSource::Llm,
+        reproduce: None,
+        demoted: None,
+        feedback: None,
+    }
+}
+
 async fn review(context: &Arc<AppContext>, config: &Config, job: &ReviewJob) -> Result<ReviewReport> {
     let target = DiffTarget::Range { base: job.base.clone(), head: job.head.clone() };
+    if let Some(rule) = &job.rule {
+        return check_rule(context, rule, LocalGit::new(job.repo.clone(), target)?).await;
+    }
     let server = context.server();
     let (exec, work_dir) = (context.exec_backend(), context.work_dir());
     let (model, effort) = (&config.llm.model, config.llm.effort.as_str());

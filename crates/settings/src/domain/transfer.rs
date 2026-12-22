@@ -1,11 +1,19 @@
+use std::collections::{HashMap, HashSet};
+
+use globset::Glob;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::portable::PortableSettings;
 use super::validation::ValidationError;
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const MIN_SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 pub const MAX_IMPORT_BYTES: usize = 256 * 1024;
+pub const MAX_GLOBAL_RULES: usize = 40;
+pub const MAX_RULE_TITLE_CHARS: usize = 160;
+pub const MAX_RULE_DESCRIPTION_CHARS: usize = 2000;
+pub const MAX_RULE_SCOPE_GLOBS: usize = 10;
 const SIGNATURE_FIELD: &str = "signature";
 
 const FORMAT_RANGES: &[(u32, u32)] = &[
@@ -34,8 +42,32 @@ pub fn clean_label(raw: &str, max_chars: usize) -> String {
     raw.chars().filter(|c| !is_invisible(*c)).take(max_chars).collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlobalRuleStatus {
+    Proposed,
+    Approved,
+    Rejected,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct GlobalRuleTransfer {
+    pub title: String,
+    pub description: String,
+    #[serde(default)]
+    pub scope_globs: Vec<String>,
+    pub status: GlobalRuleStatus,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct GlobalRulesDiff {
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SignedExport {
     pub schema_version: u32,
     pub qgate_version: String,
@@ -43,7 +75,163 @@ pub struct SignedExport {
     pub instance_id: String,
     pub key_id: String,
     pub settings: PortableSettings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub global_rules: Option<Vec<GlobalRuleTransfer>>,
     pub signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedExportV1 {
+    schema_version: u32,
+    qgate_version: String,
+    exported_at: String,
+    instance_id: String,
+    key_id: String,
+    settings: PortableSettings,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SignedExportV2 {
+    schema_version: u32,
+    qgate_version: String,
+    exported_at: String,
+    instance_id: String,
+    key_id: String,
+    settings: PortableSettings,
+    global_rules: Vec<GlobalRuleTransfer>,
+    signature: String,
+}
+
+pub fn parse_schema_version(envelope: &Value) -> Result<u32, TransferError> {
+    let raw = envelope.get("schema_version");
+    match raw.and_then(Value::as_u64) {
+        Some(1) => Ok(1),
+        Some(2) => Ok(2),
+        _ => Err(TransferError::UnsupportedSchema(raw.map_or("missing".into(), Value::to_string))),
+    }
+}
+
+pub fn parse_signed_export(envelope: Value) -> Result<SignedExport, TransferError> {
+    match parse_schema_version(&envelope)? {
+        1 => {
+            let parsed: SignedExportV1 =
+                serde_json::from_value(envelope).map_err(|e| TransferError::UnknownFields(e.to_string()))?;
+            Ok(SignedExport {
+                schema_version: parsed.schema_version,
+                qgate_version: parsed.qgate_version,
+                exported_at: parsed.exported_at,
+                instance_id: parsed.instance_id,
+                key_id: parsed.key_id,
+                settings: parsed.settings,
+                global_rules: None,
+                signature: parsed.signature,
+            })
+        }
+        2 => {
+            let parsed: SignedExportV2 =
+                serde_json::from_value(envelope).map_err(|e| TransferError::UnknownFields(e.to_string()))?;
+            Ok(SignedExport {
+                schema_version: parsed.schema_version,
+                qgate_version: parsed.qgate_version,
+                exported_at: parsed.exported_at,
+                instance_id: parsed.instance_id,
+                key_id: parsed.key_id,
+                settings: parsed.settings,
+                global_rules: Some(parsed.global_rules),
+                signature: parsed.signature,
+            })
+        }
+        other => Err(TransferError::UnsupportedSchema(other.to_string())),
+    }
+}
+
+pub fn normalize_rule_title(title: &str) -> String {
+    title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn validate_global_rules(rules: &[GlobalRuleTransfer]) -> Result<(), ValidationError> {
+    if rules.len() > MAX_GLOBAL_RULES {
+        return Err(ValidationError::new(
+            "global_rules",
+            format!("at most {MAX_GLOBAL_RULES} global rules are allowed"),
+        ));
+    }
+    let mut seen = HashSet::with_capacity(rules.len());
+    for (index, rule) in rules.iter().enumerate() {
+        let prefix = format!("global_rules[{index}]");
+        if rule.title.trim().is_empty() {
+            return Err(ValidationError::new(format!("{prefix}.title"), "must not be empty"));
+        }
+        if rule.title.chars().count() > MAX_RULE_TITLE_CHARS {
+            return Err(ValidationError::new(
+                format!("{prefix}.title"),
+                format!("must be at most {MAX_RULE_TITLE_CHARS} characters"),
+            ));
+        }
+        let normalized = normalize_rule_title(&rule.title);
+        if normalized.is_empty() {
+            return Err(ValidationError::new(format!("{prefix}.title"), "must contain letters or digits"));
+        }
+        if !seen.insert(normalized) {
+            return Err(ValidationError::new(format!("{prefix}.title"), "duplicate global rule title"));
+        }
+        if rule.description.trim().is_empty() {
+            return Err(ValidationError::new(format!("{prefix}.description"), "must not be empty"));
+        }
+        if rule.description.chars().count() > MAX_RULE_DESCRIPTION_CHARS {
+            return Err(ValidationError::new(
+                format!("{prefix}.description"),
+                format!("must be at most {MAX_RULE_DESCRIPTION_CHARS} characters"),
+            ));
+        }
+        if rule.scope_globs.len() > MAX_RULE_SCOPE_GLOBS {
+            return Err(ValidationError::new(
+                format!("{prefix}.scope_globs"),
+                format!("at most {MAX_RULE_SCOPE_GLOBS} scope globs are allowed"),
+            ));
+        }
+        for glob in &rule.scope_globs {
+            if glob.trim().is_empty() {
+                return Err(ValidationError::new(format!("{prefix}.scope_globs"), "glob must not be empty"));
+            }
+            if let Err(err) = Glob::new(glob) {
+                return Err(ValidationError::new(
+                    format!("{prefix}.scope_globs"),
+                    format!("invalid glob '{glob}': {err}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn diff_global_rules(current: &[GlobalRuleTransfer], incoming: &[GlobalRuleTransfer]) -> GlobalRulesDiff {
+    let current_by_title: HashMap<String, &GlobalRuleTransfer> =
+        current.iter().map(|rule| (normalize_rule_title(&rule.title), rule)).collect();
+    let incoming_titles: HashSet<String> = incoming.iter().map(|rule| normalize_rule_title(&rule.title)).collect();
+    let mut diff = GlobalRulesDiff::default();
+    for rule in incoming {
+        let key = normalize_rule_title(&rule.title);
+        match current_by_title.get(&key) {
+            None => diff.added.push(rule.title.clone()),
+            Some(existing) if *existing != rule => diff.changed.push(rule.title.clone()),
+            Some(_) => {}
+        }
+    }
+    for rule in current {
+        if !incoming_titles.contains(&normalize_rule_title(&rule.title)) {
+            diff.removed.push(rule.title.clone());
+        }
+    }
+    diff
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -52,7 +240,7 @@ pub enum TransferError {
     TooLarge,
     #[error("the file is not a valid settings export: {0}")]
     Malformed(String),
-    #[error("unsupported schema_version {0}; this qgate reads version {SCHEMA_VERSION}")]
+    #[error("unsupported schema_version {0}; this qgate reads versions {MIN_SCHEMA_VERSION} to {SCHEMA_VERSION}")]
     UnsupportedSchema(String),
     #[error("the file is signed by key {0}, which this instance does not trust; add its public key under Trusted keys")]
     UntrustedKey(String),
@@ -197,5 +385,79 @@ mod tests {
         let codes: std::collections::BTreeSet<_> = errors.iter().map(TransferError::code).collect();
         assert_eq!(codes.len(), errors.len());
         assert!(errors.iter().all(|e| e.code() == e.code().to_lowercase()));
+    }
+
+    fn sample_rule(title: &str) -> GlobalRuleTransfer {
+        GlobalRuleTransfer {
+            title: title.into(),
+            description: format!("{title} description"),
+            scope_globs: vec!["src/**/*.rs".into()],
+            status: GlobalRuleStatus::Approved,
+        }
+    }
+
+    #[test]
+    fn validates_global_rule_bounds_globs_and_unique_titles() {
+        assert!(validate_global_rules(&[sample_rule("No unwrap")]).is_ok());
+
+        let too_many: Vec<_> = (0..=MAX_GLOBAL_RULES).map(|i| sample_rule(&format!("Rule {i}"))).collect();
+        assert_eq!(validate_global_rules(&too_many).unwrap_err().field, "global_rules");
+
+        let mut long_title = sample_rule("a");
+        long_title.title = "x".repeat(MAX_RULE_TITLE_CHARS + 1);
+        assert_eq!(validate_global_rules(&[long_title]).unwrap_err().field, "global_rules[0].title");
+
+        let mut long_desc = sample_rule("Valid");
+        long_desc.description = "d".repeat(MAX_RULE_DESCRIPTION_CHARS + 1);
+        assert_eq!(validate_global_rules(&[long_desc]).unwrap_err().field, "global_rules[0].description");
+
+        let mut too_many_globs = sample_rule("Valid");
+        too_many_globs.scope_globs = (0..=MAX_RULE_SCOPE_GLOBS).map(|i| format!("src/{i}/*.rs")).collect();
+        assert_eq!(validate_global_rules(&[too_many_globs]).unwrap_err().field, "global_rules[0].scope_globs");
+
+        let mut bad_glob = sample_rule("Valid");
+        bad_glob.scope_globs = vec!["[unclosed".into()];
+        assert_eq!(validate_global_rules(&[bad_glob]).unwrap_err().field, "global_rules[0].scope_globs");
+
+        let dupes = vec![sample_rule("No unwrap!"), sample_rule("no   UNWRAP")];
+        assert_eq!(validate_global_rules(&dupes).unwrap_err().field, "global_rules[1].title");
+    }
+
+    #[test]
+    fn diffs_global_rules_by_normalized_title() {
+        let current = vec![sample_rule("Keep me"), sample_rule("Change me!"), sample_rule("Remove me")];
+        let mut changed = sample_rule("change ME");
+        changed.description = "updated description".into();
+        let incoming = vec![sample_rule("Keep me"), changed, sample_rule("Add me")];
+
+        let diff = diff_global_rules(&current, &incoming);
+        assert_eq!(diff.added, vec!["Add me"]);
+        assert_eq!(diff.changed, vec!["change ME"]);
+        assert_eq!(diff.removed, vec!["Remove me"]);
+    }
+
+    #[test]
+    fn an_export_without_learn_settings_leaves_them_as_they_are() {
+        let mut server = crate::domain::ServerConfig::default();
+        server.learn.refresh_days = 14;
+        server.learn.auto_cases = true;
+        let mut settings =
+            serde_json::to_value(PortableSettings::from_server(&crate::domain::ServerConfig::default())).unwrap();
+        settings.as_object_mut().unwrap().remove("learn");
+        let envelope = json!({
+            "schema_version": 1,
+            "qgate_version": "0.1.0",
+            "exported_at": "2026-01-01T00:00:00Z",
+            "instance_id": "inst",
+            "key_id": "k",
+            "settings": settings,
+            "signature": "sig"
+        });
+
+        let parsed = parse_signed_export(envelope).unwrap();
+
+        assert_eq!(parsed.settings.applied_to(&server).learn, server.learn);
+        let newer = PortableSettings::from_server(&crate::domain::ServerConfig::default());
+        assert_eq!(newer.applied_to(&server).learn, crate::domain::ServerConfig::default().learn);
     }
 }

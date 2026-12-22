@@ -10,7 +10,7 @@ use axum::middleware;
 use axum::routing::{delete, get, post, put};
 
 use crate::application::SettingsDeps;
-use crate::application::transfer::KeyRing;
+use crate::application::transfer::{GlobalRulesPort, KeyRing, NoopGlobalRules};
 use crate::domain::transfer::MAX_IMPORT_BYTES;
 use qgate_changeover::application::ChangeoverService;
 use qgate_web::{ApiToken, MutationGuard};
@@ -24,6 +24,7 @@ pub struct SettingsApiState {
     deps: Arc<SettingsDeps>,
     guard: Arc<MutationGuard>,
     keys: Arc<dyn KeyRing>,
+    global_rules: Arc<dyn GlobalRulesPort>,
     changes: Arc<ChangeoverService>,
 }
 
@@ -36,7 +37,12 @@ impl SettingsApiState {
         changes: Arc<ChangeoverService>,
     ) -> Self {
         let guard = Arc::new(MutationGuard::new(guard::REQUEST_HEADER_VALUE, &allowed_hosts, token));
-        Self { deps, guard, keys, changes }
+        Self { deps, guard, keys, global_rules: Arc::new(NoopGlobalRules), changes }
+    }
+
+    pub fn with_global_rules(mut self, global_rules: Arc<dyn GlobalRulesPort>) -> Self {
+        self.global_rules = global_rules;
+        self
     }
 }
 

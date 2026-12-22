@@ -112,6 +112,7 @@ serde_json.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
+qgate-conventions = { workspace = true, features = ["test-support"] }
 qgate-eval = { workspace = true, features = ["test-support"] }
 qgate-history = { workspace = true, features = ["test-support"] }
 qgate-llm = { workspace = true, features = ["test-support"] }

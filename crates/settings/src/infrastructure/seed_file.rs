@@ -80,4 +80,27 @@ mod tests {
         assert_eq!(rows[0].changed_by, SEED_ORIGIN);
         assert_ne!(rows[0].config.jira.base_url, "https://acme.atlassian.net", "env value not persisted");
     }
+
+    #[test]
+    fn seed_file_migrates_legacy_learn_fields_and_prefers_new_values() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qgate.toml");
+        std::fs::write(
+            &path,
+            "[agents.architecture]\nrulebook_refresh_days = 15\n[eval]\nbase_auto_build = true\nbase_refresh_days = 20\n",
+        )
+        .unwrap();
+        let loaded = TomlSeedSource::new(&path).load().unwrap().unwrap();
+        assert_eq!(loaded.learn.refresh_days, 15);
+        assert!(loaded.learn.auto_cases);
+
+        std::fs::write(
+            &path,
+            "[agents.architecture]\nrulebook_refresh_days = 15\n[eval]\nbase_auto_build = true\n[learn]\nrefresh_days = 3\nauto_cases = false\n",
+        )
+        .unwrap();
+        let both = TomlSeedSource::new(&path).load().unwrap().unwrap();
+        assert_eq!(both.learn.refresh_days, 3);
+        assert!(!both.learn.auto_cases);
+    }
 }

@@ -76,7 +76,6 @@ const SETTABLE_FIELDS: &[(&str, Option<Sensitivity>)] = &[
     ("agents.tests.timeout_secs", None),
     ("agents.tests.on_fail", None),
     ("agents.architecture.enabled", None),
-    ("agents.architecture.rulebook_refresh_days", None),
     ("agents.architecture.use_inferred_rules", None),
     ("agents.architecture.on_violation", None),
     ("figma.enabled", None),

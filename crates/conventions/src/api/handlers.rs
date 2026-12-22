@@ -2,16 +2,14 @@ use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{Response, StatusCode};
-use axum::response::{Html, IntoResponse};
-use serde::Deserialize;
+use axum::response::IntoResponse;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::RulebookApiState;
 use crate::application::ConventionsError;
-use crate::domain::rulebook::{RuleRef, RuleStatus, Rulebook, TeamRule};
-use qgate_web::ui::{self, Nav};
+use crate::domain::rulebook::{RuleRef, RuleStatus, TeamRule};
 
-const RULEBOOK_HTML: &str = include_str!("assets/rulebook.html");
 const DECISION_HINT: &str = "body must be {\"status\": \"approved\" | \"rejected\" | \"proposed\"}";
 const TEAM_RULE_HINT: &str = "body must be {\"title\": string, \"description\": string, \"scope_globs\"?: string[], \"status\"?: string, \"replaces\"?: {\"id\": string, \"title\": string}}";
 
@@ -22,7 +20,7 @@ pub(super) fn error_response(status: StatusCode, message: &str) -> Response<Body
 pub(super) struct ApiError(Box<Response<Body>>);
 
 impl ApiError {
-    fn new(status: StatusCode, message: &str) -> Self {
+    pub(super) fn new(status: StatusCode, message: &str) -> Self {
         Self(Box::new(error_response(status, message)))
     }
 }
@@ -46,14 +44,10 @@ impl From<ConventionsError> for ApiError {
     }
 }
 
-type ApiResult = Result<Response<Body>, ApiError>;
+pub(super) type ApiResult = Result<Response<Body>, ApiError>;
 
-fn to_json(rulebook: &Rulebook) -> Result<Value, ApiError> {
-    serde_json::to_value(rulebook).map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))
-}
-
-pub(super) async fn page(State(state): State<RulebookApiState>) -> Html<String> {
-    Html(state.guard.token().inject(&ui::render(RULEBOOK_HTML, Nav::Rulebook)))
+pub(super) fn to_json(value: &impl Serialize) -> Result<Value, ApiError> {
+    serde_json::to_value(value).map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))
 }
 
 pub(super) async fn repos(State(state): State<RulebookApiState>) -> ApiResult {
@@ -66,14 +60,21 @@ pub(super) struct RepoQuery {
     repo: Option<String>,
 }
 
+impl RepoQuery {
+    pub(super) fn required(self) -> Result<String, ApiError> {
+        self.repo
+            .filter(|r| !r.trim().is_empty())
+            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "query parameter repo is required"))
+    }
+}
+
 fn view(state: &RulebookApiState, repo: &str, rulebook: Value) -> Value {
     let build = state.service.build_state(repo);
     json!({ "repo": repo, "rulebook": rulebook, "building": build.building, "last_error": build.last_error })
 }
 
 pub(super) async fn get_rulebook(State(state): State<RulebookApiState>, Query(query): Query<RepoQuery>) -> ApiResult {
-    let repo = query.repo.filter(|r| !r.trim().is_empty());
-    let repo = repo.ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "query parameter repo is required"))?;
+    let repo = query.required()?;
     let rulebook = state.service.load(&repo).await?;
     let Some(rulebook) = rulebook else {
         return Err(ApiError::new(StatusCode::NOT_FOUND, "no rulebook for this repository"));
@@ -122,13 +123,9 @@ struct TeamRuleBody {
     status: Option<String>,
 }
 
-pub(super) async fn team_rule(
-    State(state): State<RulebookApiState>,
-    Path(repo): Path<String>,
-    body: Bytes,
-) -> ApiResult {
+pub(super) fn parse_team_rule(body: &Bytes) -> Result<TeamRule, ApiError> {
     let parsed: TeamRuleBody =
-        serde_json::from_slice(&body).map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, TEAM_RULE_HINT))?;
+        serde_json::from_slice(body).map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, TEAM_RULE_HINT))?;
     let title = parsed.title.trim();
     let description = parsed.description.trim();
     if title.is_empty() || description.is_empty() {
@@ -140,19 +137,22 @@ pub(super) async fn team_rule(
             RuleStatus::parse(raw).ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, TEAM_RULE_HINT))?
         }
     };
-    let team = TeamRule {
+    Ok(TeamRule {
         replaces: parsed.replaces.map(|r| RuleRef { id: r.id, title: r.title }),
         title: title.to_string(),
         description: description.to_string(),
         scope_globs: parsed.scope_globs.into_iter().map(|g| g.trim().to_string()).filter(|g| !g.is_empty()).collect(),
         status,
-    };
+    })
+}
+
+pub(super) async fn team_rule(
+    State(state): State<RulebookApiState>,
+    Path(repo): Path<String>,
+    body: Bytes,
+) -> ApiResult {
+    let team = parse_team_rule(&body)?;
     let rulebook = state.service.add_team_rules(&repo, vec![team]).await?;
     let rulebook = to_json(&rulebook)?;
     Ok(Json(view(&state, &repo, rulebook)).into_response())
-}
-
-pub(super) async fn rebuild(State(state): State<RulebookApiState>, Path(repo): Path<String>) -> ApiResult {
-    state.service.start_rebuild(&repo).await?;
-    Ok((StatusCode::ACCEPTED, Json(json!({ "repo": repo, "building": true }))).into_response())
 }

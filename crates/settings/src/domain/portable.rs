@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::config::{
     CheckConfig, DEFAULT_AGY_MODEL, Effort, GateConfig, LlmProvider, ReportConfig, ReviewConfig, inherited_effort,
 };
-use super::server::ServerConfig;
+use super::server::{LearnConfig, ServerConfig};
 use super::validation::ValidationResult;
 
 fn default_agy_model() -> String {
@@ -52,6 +52,8 @@ pub struct PortableSettings {
     pub checks: Vec<CheckConfig>,
     pub jira: PortableJira,
     pub watch: PortableWatch,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learn: Option<LearnConfig>,
 }
 
 impl PortableSettings {
@@ -77,6 +79,7 @@ impl PortableSettings {
                 key_pattern_projects: server.jira.key_pattern_projects.clone(),
             },
             watch: PortableWatch { enabled: server.watch.enabled, review_on_push: server.watch.review_on_push },
+            learn: Some(server.learn.clone()),
         }
     }
 
@@ -99,6 +102,9 @@ impl PortableSettings {
         next.jira.key_pattern_projects.clone_from(&self.jira.key_pattern_projects);
         next.watch.enabled = self.watch.enabled;
         next.watch.review_on_push = self.watch.review_on_push;
+        if let Some(learn) = &self.learn {
+            next.learn.clone_from(learn);
+        }
         next
     }
 

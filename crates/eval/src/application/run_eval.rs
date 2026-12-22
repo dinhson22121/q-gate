@@ -22,6 +22,7 @@ pub struct EvalOptions {
     pub runs: u32,
     pub with_tests: bool,
     pub custom_cases: bool,
+    pub repo_path: Option<String>,
     pub settings_hash: String,
     pub resume: bool,
 }
@@ -46,6 +47,7 @@ impl Default for EvalOptions {
             runs: 1,
             with_tests: false,
             custom_cases: false,
+            repo_path: None,
             settings_hash: String::new(),
             resume: false,
         }
@@ -157,7 +159,9 @@ impl RunEval {
         if !(1..=MAX_RUNS).contains(&options.runs) {
             return Err(EvalError::InvalidInput(format!("runs must be between 1 and {MAX_RUNS}")));
         }
-        let Selection { selected, mut skipped } = self.select(&options.only, !options.custom_cases)?;
+        let include_local = !options.custom_cases || options.repo_path.is_some();
+        let Selection { selected, mut skipped } =
+            self.select(&options.only, include_local, options.repo_path.as_deref())?;
         let total = selected.len() * options.runs as usize;
         let setup = options.setup(provenance);
         let unfinished = self.open_run(&setup, options.resume)?;
@@ -202,7 +206,7 @@ impl RunEval {
                 results.push(score);
             }
         }
-        let partial = options.custom_cases || !options.only.is_empty();
+        let partial = options.custom_cases || options.repo_path.is_some() || !options.only.is_empty();
         let mut run = EvalRun::new((self.clock)(), setup.provenance.clone(), options.runs, options.with_tests, results)
             .with_partial(partial)
             .with_skipped(skipped);
@@ -218,10 +222,15 @@ impl RunEval {
         }
     }
 
-    fn select(&self, only: &[String], include_local: bool) -> Result<Selection, EvalError> {
+    fn select(&self, only: &[String], include_local: bool, repo_path: Option<&str>) -> Result<Selection, EvalError> {
         let shipped = self.cases.ids()?;
         let local = if include_local {
-            self.local.store.list(&LocalCaseFilter { repo_name: None, status: Some(LocalCaseStatus::Active) })?
+            let mut cases =
+                self.local.store.list(&LocalCaseFilter { repo_name: None, status: Some(LocalCaseStatus::Active) })?;
+            if let Some(target) = repo_path {
+                cases.retain(|case| case.repo_path == target);
+            }
+            cases
         } else {
             Vec::new()
         };
@@ -232,7 +241,9 @@ impl RunEval {
         }
         let wanted = |id: &str| only.is_empty() || only.iter().any(|o| o == id);
         if !available.iter().any(|id| wanted(id)) {
-            return Err(EvalError::NotFound("no golden cases found".into()));
+            return Err(EvalError::NotFound(
+                "there are no test cases to run yet; learn from a repository first".into(),
+            ));
         }
         let mut selection = Selection::default();
         for id in shipped.iter().filter(|id| wanted(id)) {
@@ -262,6 +273,7 @@ fn review_job(case: &GoldenCase, repo: &MaterializedRepo, with_tests: bool) -> R
         head: repo.head.clone(),
         requirements: case.requirements(),
         ticket,
+        rule: case.rule.clone(),
         with_tests,
     }
 }
@@ -582,6 +594,31 @@ mod tests {
 
         assert_eq!(run.results.iter().map(|r| r.case_id.as_str()).collect::<Vec<_>>(), ["a-case"]);
         assert!(matches!(error, EvalError::NotFound(_)));
+    }
+
+    #[tokio::test]
+    async fn a_repository_run_leaves_out_local_cases_of_other_repositories() {
+        let fixture = Fixture::new(&[("a-case", SECURITY_AT_12)], vec![Ok(catching())])
+            .with_local(vec![local_case("mine", LOCAL_HEAD, 12)], &[]);
+        let options =
+            EvalOptions { custom_cases: true, repo_path: Some("/repos/other".into()), ..EvalOptions::default() };
+
+        let run = fixture.use_case().execute(&options, provenance(), &NoEvalProgress).await.unwrap();
+
+        assert_eq!(run.results.iter().map(|r| r.case_id.as_str()).collect::<Vec<_>>(), ["a-case"]);
+    }
+
+    #[tokio::test]
+    async fn a_repository_run_includes_the_local_cases_of_that_repository() {
+        let fixture = Fixture::new(&[("a-case", SECURITY_AT_12)], vec![Ok(catching()), Ok(catching())])
+            .with_local(vec![local_case("mine", LOCAL_HEAD, 12)], &[]);
+        let options =
+            EvalOptions { custom_cases: true, repo_path: Some("/repos/shop".into()), ..EvalOptions::default() };
+
+        let run = fixture.use_case().execute(&options, provenance(), &NoEvalProgress).await.unwrap();
+
+        assert_eq!(run.results.iter().map(|r| r.case_id.as_str()).collect::<Vec<_>>(), ["a-case", "mine"]);
+        assert!(run.partial);
     }
 
     #[tokio::test]

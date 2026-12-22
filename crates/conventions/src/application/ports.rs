@@ -1,10 +1,11 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 
 use crate::domain::evidence::ChangedFile;
+use crate::domain::global::GlobalRules;
 use crate::domain::rulebook::{Rule, RuleDraft, RuleStatus, Rulebook};
 use crate::domain::sources::SourceFile;
 
@@ -78,4 +79,8 @@ pub trait RulebookStore: Send + Sync {
     fn save_with_decisions(&self, rulebook: &Rulebook, decisions: &[RuleDecision]) -> Result<(), ConventionsError>;
     fn decisions(&self, repo: &str) -> Result<HashMap<String, RuleStatus>, ConventionsError>;
     fn repos(&self) -> Result<Vec<String>, ConventionsError>;
+    fn global_rules(&self) -> Result<GlobalRules, ConventionsError>;
+    fn save_global_rules(&self, rules: &GlobalRules) -> Result<(), ConventionsError>;
+    fn turned_off(&self, repo: &str) -> Result<HashSet<String>, ConventionsError>;
+    fn set_turned_off(&self, repo: &str, rule_id: &str, off: bool) -> Result<(), ConventionsError>;
 }

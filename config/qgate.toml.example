@@ -64,6 +64,12 @@ enabled = true
 # Re-run the repository's tests on the base commit to flag newly failing tests. Env: QGATE_REGRESSION_ENABLED.
 enabled = true
 
+[learn]
+# Learn the rules again after this many days when a repository changed (1-90).
+refresh_days = 7
+# Learn new repositories and write their test cases automatically. Uses your Claude quota.
+auto_cases = false
+
 [llm]
 # Claude Code CLI, running on your Claude subscription (`claude login`, or CLAUDE_CODE_OAUTH_TOKEN in qgate.env).
 # Admin-only: the binary runs with your credentials, so repositories cannot override it.
@@ -124,8 +130,6 @@ on_fail = "warn"
 
 [agents.architecture]
 enabled = true
-# Rebuild a repository's cached rulebook after this many days even if no rule file changed (1-90).
-rulebook_refresh_days = 7
 # Inferred (not yet approved) rules are reported but never block.
 use_inferred_rules = true
 # warn | block

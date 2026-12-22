@@ -8,6 +8,7 @@ pub fn case_with(expected: Vec<ExpectedFinding>, forbidden: Vec<ForbiddenFinding
         description: String::new(),
         language: "go".into(),
         ticket: None,
+        rule: None,
         criteria: Vec::new(),
         expected,
         forbidden,
@@ -52,5 +53,6 @@ pub fn score(case: &str, repetition: u32, caught: &[bool], fp: usize) -> CaseSco
         duration_ms: 100,
         cost_usd: 0.5,
         tests: None,
+        rule: None,
     }
 }

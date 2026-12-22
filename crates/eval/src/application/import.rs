@@ -160,6 +160,7 @@ pub(super) fn build_case(run: &ImportableRun, id: String, language: String) -> R
         description: format!("Imported from run {}", run.run_id),
         language,
         ticket,
+        rule: None,
         criteria,
         expected,
         forbidden,

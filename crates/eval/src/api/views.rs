@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::application::{ModelCoverage, RunDetail, RunEntry, StatusView};
+use crate::application::{BackgroundEvalState, ModelCoverage, RunDetail, RunEntry, StatusView};
 use crate::domain::compare::Comparison;
 use crate::domain::run::{AggregateMetrics, EvalRun};
 use crate::domain::scoring::CaseScore;
@@ -108,6 +108,8 @@ pub struct StatusBody {
     pub matches_current: bool,
     pub models: Vec<ModelItem>,
     pub note: Option<&'static str>,
+    pub running: bool,
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -129,8 +131,8 @@ impl From<ModelCoverage> for ModelItem {
     }
 }
 
-impl From<StatusView> for StatusBody {
-    fn from(status: StatusView) -> Self {
+impl StatusBody {
+    pub fn from_parts(status: StatusView, background: BackgroundEvalState) -> Self {
         let note = match (&status.latest, status.matches_current) {
             (None, _) => Some(NO_EVAL_NOTE),
             (Some(_), false) => Some(STALE_NOTE),
@@ -143,6 +145,8 @@ impl From<StatusView> for StatusBody {
             matches_current: status.matches_current,
             models: status.models.into_iter().map(ModelItem::from).collect(),
             note,
+            running: background.running,
+            last_error: background.last_error,
         }
     }
 }

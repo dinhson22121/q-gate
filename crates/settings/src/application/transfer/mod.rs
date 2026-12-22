@@ -12,4 +12,4 @@ pub use import::{
     import_file_label,
 };
 pub use keys::{KeyOverview, ListKeys, TrustKey, UntrustKey};
-pub use ports::{KeyIdentity, KeyRing, TrustedKey};
+pub use ports::{GlobalRulesPort, KeyIdentity, KeyRing, NoopGlobalRules, TrustedKey};

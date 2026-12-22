@@ -7,15 +7,15 @@ use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::ports::{
-    GatePolicySource, PolicyError, PolicyModel, PolicyPrompt, ProposalStore, RuleWrite, RulebookGateway, RunHistory,
-    SettingsGateway, SettingsSnapshot,
+    GatePolicySource, PolicyError, PolicyModel, PolicyPrompt, ProposalStore, RepoDirectory, RuleWrite, RulebookGateway,
+    RunHistory, SettingsGateway, SettingsSnapshot,
 };
 use crate::domain::json::{get, set};
 use crate::domain::proposal::clip;
 use crate::domain::{
-    ApplyOutcome, ApprovalError, ApprovalRequest, DryRunReport, ExistingRule, MAX_DESCRIPTION_CHARS, PreviewSection,
-    Proposal, ProposalContent, ProposalContext, ProposalDraft, ProposalStatus, RejectedItem, RunFacts, render_preview,
-    settable_paths, summarize, validate_draft,
+    ApplyOutcome, ApprovalError, ApprovalRequest, DryRunReport, ExistingRule, MAX_DESCRIPTION_CHARS, PlannedRule,
+    PreviewSection, Proposal, ProposalContent, ProposalContext, ProposalDraft, ProposalStatus, RejectedItem,
+    RuleTarget, RunFacts, render_preview, settable_paths, summarize, validate_draft,
 };
 
 pub const CHANGED_BY_PREFIX: &str = "policy-assistant:p";
@@ -28,6 +28,7 @@ pub struct PolicyDeps {
     pub model: Arc<dyn PolicyModel>,
     pub settings: Arc<dyn SettingsGateway>,
     pub rulebooks: Arc<dyn RulebookGateway>,
+    pub directory: Arc<dyn RepoDirectory>,
     pub history: Arc<dyn RunHistory>,
     pub gates: Arc<dyn GatePolicySource>,
     pub store: Arc<dyn ProposalStore>,
@@ -74,7 +75,9 @@ fn approval_error(err: ApprovalError) -> PolicyError {
             PolicyError::Conflict(err.to_string())
         }
         ApprovalError::NeedsConfirmation(_) => PolicyError::NeedsConfirmation(err.to_string()),
-        ApprovalError::NothingSelected | ApprovalError::UnknownItem(..) => PolicyError::Invalid(err.to_string()),
+        ApprovalError::NothingSelected | ApprovalError::UnknownItem(..) | ApprovalError::EditKeepsScope(_) => {
+            PolicyError::Invalid(err.to_string())
+        }
     }
 }
 
@@ -112,6 +115,7 @@ impl PolicyService {
         let history = self.deps.history.clone();
         let mut repos: BTreeSet<String> = blocking(move || history.repo_paths()).await?.into_iter().collect();
         repos.extend(self.deps.rulebooks.repos().await?);
+        repos.extend(self.deps.directory.repos().await?);
         Ok(repos.into_iter().collect())
     }
 
@@ -136,6 +140,10 @@ impl PolicyService {
         }
         let repo = self.known_repo(repo).await?;
         let (snapshot, rules) = self.context_for(repo.as_deref()).await?;
+        let inherited = match &repo {
+            Some(_) => self.deps.rulebooks.rules(&RuleTarget::Global).await?,
+            None => Vec::new(),
+        };
         let prompt = PolicyPrompt {
             description: description.to_string(),
             settings: settable_paths(&snapshot.config)
@@ -145,6 +153,7 @@ impl PolicyService {
             locked: snapshot.locked.clone(),
             repo: repo.clone(),
             rules: rules.clone(),
+            inherited,
         };
         let draft = self.deps.model.propose(&prompt).await?;
         self.store_new(description.to_string(), repo, draft, snapshot, &rules).await
@@ -152,8 +161,7 @@ impl PolicyService {
 
     async fn context_for(&self, repo: Option<&str>) -> Result<(SettingsSnapshot, Vec<ExistingRule>), PolicyError> {
         let snapshot = self.snapshot().await?;
-        let Some(repo) = repo else { return Ok((snapshot, Vec::new())) };
-        let rules = self.deps.rulebooks.rules(repo).await?;
+        let rules = self.deps.rulebooks.rules(&RuleTarget::of(repo)).await?;
         Ok((snapshot, rules))
     }
 
@@ -169,7 +177,6 @@ impl PolicyService {
             settings: &snapshot.config,
             locked: &snapshot.locked,
             restart_required: &snapshot.restart_required,
-            repo: repo.as_deref(),
             rules,
         };
         let mut content = validate_draft(&draft, &context);
@@ -258,11 +265,23 @@ impl PolicyService {
         .await
     }
 
+    async fn check_targets(&self, rules: &[PlannedRule]) -> Result<(), PolicyError> {
+        for rule in rules {
+            if let RuleTarget::Repository { repo } = &rule.target {
+                self.known_repo(Some(repo.clone()))
+                    .await?
+                    .ok_or_else(|| PolicyError::Invalid("a repository rule needs a repository".into()))?;
+            }
+        }
+        Ok(())
+    }
+
     pub async fn approve(&self, id: i64, request: ApprovalRequest) -> Result<ProposalView, PolicyError> {
         let _guard = self.approve_lock.lock().await;
         let mut proposal = self.load(id).await?;
         let snapshot = self.snapshot().await?;
         let plan = proposal.plan(&request, snapshot.version, (self.deps.now)()).map_err(approval_error)?;
+        self.check_targets(&plan.rules).await?;
         let mut outcome = ApplyOutcome::default();
         if !plan.settings.is_empty() {
             let changes: Vec<(String, Value)> = plan.settings.iter().map(|c| (c.path.clone(), c.new.clone())).collect();
@@ -273,23 +292,11 @@ impl PolicyService {
             outcome.settings_applied = applied.changed_fields;
             outcome.restart_required = applied.restart_required;
         }
-        if !plan.rules.is_empty() {
-            let repo = proposal.repo.clone().ok_or_else(|| PolicyError::Invalid("rules need a repository".into()))?;
-            let writes = plan
-                .rules
-                .into_iter()
-                .map(|(rule, status)| RuleWrite {
-                    replaces: rule.replaces,
-                    title: rule.title,
-                    description: rule.description,
-                    scope_globs: rule.scope_globs,
-                    status,
-                })
-                .collect();
-            match self.deps.rulebooks.write(&repo, writes).await {
-                Ok(titles) => outcome.rules_written = titles,
-                Err(err) if outcome.settings_version.is_some() => {
-                    outcome.errors.push(format!("settings were applied but the rules were not: {err}"));
+        for (target, writes) in writes_by_target(plan.rules) {
+            match self.deps.rulebooks.write(&target, writes).await {
+                Ok(titles) => outcome.rules_written.extend(titles),
+                Err(err) if outcome.settings_version.is_some() || !outcome.rules_written.is_empty() => {
+                    outcome.errors.push(format!("some changes were applied but these rules were not: {err}"));
                 }
                 Err(err) => return Err(err),
             }
@@ -319,11 +326,29 @@ impl PolicyService {
             text.push_str(&format!("Code:\n{}\n", clip(&finding.evidence, PREFILL_EVIDENCE_CHARS)));
         }
         text.push_str(
-            "\nPropose a team rule for this repository (scoped to the files where it matters) and, if a linter or \
+            "\nPropose a team rule (scoped to the files where it matters) and, if a linter or \
              test could catch it mechanically, a check.",
         );
         Ok(Prefill { description: text, repo: finding.repo_path })
     }
+}
+
+fn writes_by_target(rules: Vec<PlannedRule>) -> Vec<(RuleTarget, Vec<RuleWrite>)> {
+    let mut groups: Vec<(RuleTarget, Vec<RuleWrite>)> = Vec::new();
+    for PlannedRule { change, status, target } in rules {
+        let write = RuleWrite {
+            replaces: change.replaces,
+            title: change.title,
+            description: change.description,
+            scope_globs: change.scope_globs,
+            status,
+        };
+        match groups.iter_mut().find(|(t, _)| *t == target) {
+            Some((_, writes)) => writes.push(write),
+            None => groups.push((target, vec![write])),
+        }
+    }
+    groups
 }
 
 fn check_settings(settings: &dyn SettingsGateway, config: &Value, mut content: ProposalContent) -> ProposalContent {

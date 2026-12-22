@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,6 +9,7 @@ use futures::future::BoxFuture;
 use super::ports::{
     CheckRequest, ConventionsError, DraftRequest, RepoReader, RuleDecision, RuleModel, RulebookStore, ViolationDraft,
 };
+use crate::domain::global::GlobalRules;
 use crate::domain::rulebook::{RuleDraft, RuleStatus, Rulebook};
 
 #[derive(Default)]
@@ -42,6 +43,8 @@ impl RepoReader for MemoryRepo {
 pub struct MemoryStore {
     pub books: Mutex<HashMap<String, Rulebook>>,
     pub decisions: Mutex<HashMap<(String, String), RuleStatus>>,
+    pub global: Mutex<GlobalRules>,
+    pub off: Mutex<HashSet<(String, String)>>,
 }
 
 impl RulebookStore for MemoryStore {
@@ -72,6 +75,32 @@ impl RulebookStore for MemoryStore {
         let mut repos: Vec<String> = self.books.lock().unwrap().keys().cloned().collect();
         repos.sort();
         Ok(repos)
+    }
+
+    fn global_rules(&self) -> Result<GlobalRules, ConventionsError> {
+        Ok(self.global.lock().unwrap().clone())
+    }
+
+    fn save_global_rules(&self, rules: &GlobalRules) -> Result<(), ConventionsError> {
+        self.off.lock().unwrap().retain(|(_, id)| rules.rule(id).is_some());
+        *self.global.lock().unwrap() = rules.clone();
+        Ok(())
+    }
+
+    fn turned_off(&self, repo: &str) -> Result<HashSet<String>, ConventionsError> {
+        let all = self.off.lock().unwrap();
+        Ok(all.iter().filter(|(r, _)| r == repo).map(|(_, id)| id.clone()).collect())
+    }
+
+    fn set_turned_off(&self, repo: &str, rule_id: &str, off: bool) -> Result<(), ConventionsError> {
+        let key = (repo.to_string(), rule_id.to_string());
+        let mut all = self.off.lock().unwrap();
+        if off {
+            all.insert(key);
+        } else {
+            all.remove(&key);
+        }
+        Ok(())
     }
 }
 

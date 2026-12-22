@@ -2,16 +2,14 @@ use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{Response, StatusCode};
-use axum::response::{Html, IntoResponse};
+use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::PolicyApiState;
 use crate::application::PolicyError;
-use crate::domain::{ApprovalRequest, RuleApproval};
-use qgate_web::ui::{self, Nav};
+use crate::domain::{ApprovalRequest, RuleApproval, RuleSelection, RuleTarget};
 
-const POLICY_HTML: &str = include_str!("assets/policy.html");
 const SETTINGS_HINT: &str =
     " Check that the Claude CLI is installed and logged in (README, \"Claude authentication\").";
 
@@ -70,10 +68,6 @@ fn parse_id(raw: &str) -> Result<i64, ApiError> {
     raw.parse().map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid proposal id"))
 }
 
-pub(super) async fn page(State(state): State<PolicyApiState>) -> Html<String> {
-    Html(state.guard.token().inject(&ui::render(POLICY_HTML, Nav::Policy)))
-}
-
 pub(super) async fn repos(State(state): State<PolicyApiState>) -> ApiResult {
     ok(json!({ "repos": state.service.repos().await? }))
 }
@@ -118,6 +112,8 @@ pub(super) async fn dry_run(
 struct RuleChoice {
     index: usize,
     status: RuleApproval,
+    #[serde(default)]
+    target: Option<RuleTarget>,
 }
 
 #[derive(Deserialize)]
@@ -136,7 +132,11 @@ pub(super) async fn approve(State(state): State<PolicyApiState>, Path(id): Path<
     let body: ApproveBody = parse_body(&body)?;
     let request = ApprovalRequest {
         settings: body.settings,
-        rules: body.rules.into_iter().map(|r| (r.index, r.status)).collect(),
+        rules: body
+            .rules
+            .into_iter()
+            .map(|r| RuleSelection { index: r.index, status: r.status, target: r.target })
+            .collect(),
         confirm_sensitive: body.confirm_sensitive,
     };
     ok(state.service.approve(id, request).await?)

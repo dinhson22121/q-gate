@@ -2,11 +2,14 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::ports::KeyRing;
+use super::ports::{GlobalRulesPort, KeyRing};
 use crate::application::server_settings::{Applied, GetSettings, UpdateSettings, WebhookChange, latest_version};
 use crate::application::{SettingsDeps, SettingsError};
 use crate::domain::diff::{FieldChange, changes};
-use crate::domain::transfer::{MAX_IMPORT_BYTES, SCHEMA_VERSION, SignedExport, TransferError, signing_input};
+use crate::domain::transfer::{
+    GlobalRulesDiff, MAX_IMPORT_BYTES, SignedExport, TransferError, diff_global_rules, parse_schema_version,
+    parse_signed_export, signing_input, validate_global_rules,
+};
 use crate::domain::{PortableSettings, check_command_changes, config_loosenings};
 
 const IMPORT_PREFIX: &str = "import:";
@@ -31,6 +34,7 @@ pub struct ImportPreview {
     pub loosened: Vec<String>,
     pub check_commands: Vec<String>,
     pub warnings: Vec<String>,
+    pub global_rules: GlobalRulesDiff,
 }
 
 pub struct VerifyImport<'a> {
@@ -47,10 +51,7 @@ impl<'a> VerifyImport<'a> {
             return Err(TransferError::TooLarge);
         }
         let envelope: Value = serde_json::from_slice(file).map_err(|e| TransferError::Malformed(e.to_string()))?;
-        let schema = envelope.get("schema_version");
-        if schema != Some(&Value::from(SCHEMA_VERSION)) {
-            return Err(TransferError::UnsupportedSchema(schema.map_or("missing".into(), Value::to_string)));
-        }
+        parse_schema_version(&envelope)?;
         let key_id = text_field(&envelope, "key_id")?;
         let signature = text_field(&envelope, "signature")?;
         let (public_key, key_label) = self.public_key_for(&key_id)?;
@@ -58,9 +59,11 @@ impl<'a> VerifyImport<'a> {
         if !self.keys.verify(&public_key, message.as_bytes(), &signature) {
             return Err(TransferError::BadSignature);
         }
-        let export: SignedExport =
-            serde_json::from_value(envelope).map_err(|e| TransferError::UnknownFields(e.to_string()))?;
+        let export = parse_signed_export(envelope)?;
         export.settings.validate().map_err(TransferError::Invalid)?;
+        if let Some(rules) = &export.global_rules {
+            validate_global_rules(rules).map_err(TransferError::Invalid)?;
+        }
         Ok(VerifiedImport { export, key_label })
     }
 
@@ -117,24 +120,33 @@ fn to_value(settings: &PortableSettings) -> Result<Value, TransferError> {
 pub struct PreviewImport<'a> {
     deps: &'a SettingsDeps,
     keys: &'a dyn KeyRing,
+    global_rules: &'a dyn GlobalRulesPort,
 }
 
 impl<'a> PreviewImport<'a> {
-    pub fn new(deps: &'a SettingsDeps, keys: &'a dyn KeyRing) -> Self {
-        Self { deps, keys }
+    pub fn new(deps: &'a SettingsDeps, keys: &'a dyn KeyRing, global_rules: &'a dyn GlobalRulesPort) -> Self {
+        Self { deps, keys, global_rules }
     }
 
-    pub fn execute(&self, file: &[u8]) -> Result<ImportPreview, TransferError> {
+    pub async fn execute(&self, file: &[u8]) -> Result<ImportPreview, TransferError> {
         let verified = VerifyImport::new(self.keys).execute(file)?;
         let current = GetSettings::new(self.deps).execute().map_err(storage)?.config;
         let now = PortableSettings::from_server(&current);
         let export = verified.export;
         let next = export.settings.applied_to(&current);
+        let global_rules = match &export.global_rules {
+            Some(incoming) => {
+                let existing = self.global_rules.list_global_rules().await.map_err(storage)?;
+                diff_global_rules(&existing, incoming)
+            }
+            None => GlobalRulesDiff::default(),
+        };
         Ok(ImportPreview {
             loosened: [config_loosenings(&current, &next), self.deps.unmeasured_models(&current, &next)].concat(),
             check_commands: check_command_changes(&current.checks, &export.settings.checks),
             changes: changes(&to_value(&now)?, &to_value(&export.settings)?),
             warnings: stale_warning(&export.exported_at, Utc::now()).into_iter().collect(),
+            global_rules,
             key_id: export.key_id,
             key_label: verified.key_label,
             instance_id: export.instance_id,
@@ -153,14 +165,15 @@ pub struct ImportConfirmation {
 pub struct ApplyImport<'a> {
     deps: &'a SettingsDeps,
     keys: &'a dyn KeyRing,
+    global_rules: &'a dyn GlobalRulesPort,
 }
 
 impl<'a> ApplyImport<'a> {
-    pub fn new(deps: &'a SettingsDeps, keys: &'a dyn KeyRing) -> Self {
-        Self { deps, keys }
+    pub fn new(deps: &'a SettingsDeps, keys: &'a dyn KeyRing, global_rules: &'a dyn GlobalRulesPort) -> Self {
+        Self { deps, keys, global_rules }
     }
 
-    pub fn execute(
+    pub async fn execute(
         &self,
         file: &[u8],
         file_name: Option<&str>,
@@ -175,12 +188,18 @@ impl<'a> ApplyImport<'a> {
         let patch = verified.export.settings.applied_to(&current);
         let changed_by = import_changed_by(file_name, &verified.export.key_id);
         let expected = latest_version(self.deps).map_err(storage)?;
-        UpdateSettings::new(self.deps)
+        let applied = UpdateSettings::new(self.deps)
             .execute_as(patch, WebhookChange::Keep, &changed_by, expected, confirmation.loosening)
             .map_err(|e| match e {
                 SettingsError::Invalid(error) => TransferError::Invalid(error),
                 other => TransferError::Storage(other.to_string()),
-            })
+            })?;
+        if let Some(rules) = verified.export.global_rules {
+            self.global_rules.replace_global_rules(rules).await.map_err(|e| {
+                TransferError::Storage(format!("settings were applied, but replacing global rules failed: {e}"))
+            })?;
+        }
+        Ok(applied)
     }
 }
 
