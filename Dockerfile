@@ -65,9 +65,9 @@ RUN apt-get update \
 RUN if ! getent group "${QGATE_GID}" >/dev/null; then groupadd --gid "${QGATE_GID}" qgate; fi \
     && useradd --uid "${QGATE_UID}" --gid "${QGATE_GID}" --no-create-home --home-dir /data/home \
         --shell /usr/sbin/nologin qgate \
-    && mkdir -p /data/home /config /toolchains /repos /work /cache /egress \
-    && chown "${QGATE_UID}:${QGATE_GID}" /data /data/home /config /toolchains /work /cache /egress \
-    && chmod 0777 /data /data/home /config /toolchains /work /cache /egress
+    && mkdir -p /data/home /config /toolchains /repos /work /evidence-work /cache /egress \
+    && chown "${QGATE_UID}:${QGATE_GID}" /data /data/home /config /toolchains /work /evidence-work /cache /egress \
+    && chmod 0777 /data /data/home /config /toolchains /work /evidence-work /cache /egress
 
 COPY --from=builder /out/qgate /usr/local/bin/qgate
 COPY docker/entrypoint.sh /opt/qgate/entrypoint.sh
@@ -115,7 +115,7 @@ RUN if [ -n "${QGATE_PREINSTALL}" ]; then \
         && rm -rf /toolchains/.tmp /toolchains/.lock; \
     fi
 
-# /work (commit snapshots), /cache (runner build caches) and /egress (proxy allowlist) are compose named
+# /work (commit snapshots), /evidence-work (Evidence runs), /cache (runner build caches) and /egress (proxy allowlist) are compose named
 # volumes, seeded from the directories above. They are 0777 so any host UID (macOS 501/502) can write
 # them; the container still runs as QGATE_UID with no capabilities and a read-only root.
 VOLUME ["/data", "/config", "/toolchains"]

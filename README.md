@@ -3,9 +3,10 @@
 ## Overview
 
 qgate is a local quality gate for your git repositories. It runs on your machine (macOS, Windows or Linux with
-Docker) as **three containers**: `qgate` (holds the secrets, talks to Claude/Jira/Figma, serves the dashboard),
+Docker) as **four containers**: `qgate` (holds the secrets, talks to Claude/Jira/Figma, serves the dashboard),
 `qgate-runner` (runs untrusted code: model-written tests, repository checks, build scripts; no secrets and no
-`claude`, see "Security notes") and `qgate-proxy` (the runner's only way to the network, see "Runner network"). The LLM is the Claude Code CLI on your Claude Max subscription: no Anthropic
+`claude`, see "Security notes"), `qgate-evidence-runner` (runs Evidence flows, apart from reviewed code because they
+carry test account passwords) and `qgate-proxy` (the runners' only way to the network, see "Runner network"). The LLM is the Claude Code CLI on your Claude Max subscription: no Anthropic
 API key. It reviews on **`git push`**, not on every local commit: when a watched repository pushes a
 branch, qgate reviews the whole branch (`merge-base(<base-branch>, head)..head`) and:
 
@@ -334,7 +335,8 @@ Inside the `qgate` container: repositories are at `/repos`, data (SQLite history
 volume at `/data`, the server config at `/config`, toolchains in the `qgate-toolchains` volume at `/toolchains`,
 review snapshots in the `qgate-work` volume at `/work`. The `qgate-runner` container sees only `/work`, `/toolchains`
 (read-only) and its own `qgate-runner-cache` volume at `/cache`; `/data`, `/config`, `/reviews` and `/repos` are
-empty and unreadable there.
+empty and unreadable there. `qgate-evidence-runner` sees only the `qgate-evidence-work` volume at `/evidence-work` and
+`/toolchains` (read-only).
 
 ### Runner network
 
@@ -588,6 +590,11 @@ qgate opens exactly the hosts and ports of the chosen environment, plain HTTP on
 addresses only for `host.docker.internal` (your own machine). Link-local and cloud metadata addresses stay blocked
 even then. The opening ends with the run, also when it fails, and qgate clears it at start-up. Because the proxy is
 shared, reviews do not run while an Evidence run holds it.
+
+Flows run in their own container, `qgate-evidence-runner` (memory limit `QGATE_EVIDENCE_MEMORY_LIMIT`, default `2g`), with
+its own work folder and no shared cache, so reviewed code never runs next to a test account password. With a
+`compose.yml` older than this container, runs are blocked with a message asking you to run `install.sh` again; qgate
+never falls back to the review runner.
 
 ## Evaluating qgate (P7)
 

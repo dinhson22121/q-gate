@@ -25,6 +25,8 @@ services:
       # (never a silent fallback to this container).
       QGATE_RUNNER_SOCKET: /work/.runner/runner.sock
       QGATE_WORK_DIR: /work
+      QGATE_EVIDENCE_RUNNER_SOCKET: /evidence-work/.runner/runner.sock
+      QGATE_EVIDENCE_WORK_DIR: /evidence-work
       # Shared with qgate-proxy: allowed hosts go out, blocked hosts come back.
       QGATE_EGRESS_DIR: /egress
       QGATE_EVIDENCE_DIR: /evidence
@@ -33,6 +35,7 @@ services:
       QGATE_DASHBOARD_PORT: ${QGATE_DASHBOARD_PORT:-3690}
     depends_on:
       - qgate-runner
+      - qgate-evidence-runner
       - qgate-proxy
     # Dashboard on localhost only: it has no login, so never expose it on your network (it shows code and
     # review results, and changes the gate).
@@ -69,6 +72,7 @@ services:
       - qgate-data:/data
       # Commit snapshots, shared with qgate-runner (which runs checks/tests in them).
       - qgate-work:/work
+      - qgate-evidence-work:/evidence-work
       - qgate-egress:/egress
       # Toolchains installed on first start (QGATE_TOOLCHAINS); shared (read-only) with qgate-runner.
       - qgate-toolchains:/toolchains
@@ -183,6 +187,63 @@ services:
     # CPU cap: Docker refuses values above the cores the Docker VM has, so it is opt-in. Uncomment to use:
     # cpus: ${QGATE_CPUS:-2}
 
+  qgate-evidence-runner:
+    # Runs Evidence flows only: they carry test account passwords, so reviewed code never shares this container,
+    # its work folder or its cache. Holds no secrets of its own.
+    build:
+      context: .
+      target: runner
+      args:
+        QGATE_UID: ${QGATE_UID:-1000}
+        QGATE_GID: ${QGATE_GID:-1000}
+    image: qgate-evidence-runner:local
+    pull_policy: never
+    depends_on:
+      - qgate-proxy
+    command: ["qgate", "runner", "--socket", "/evidence-work/.runner/runner.sock", "--work-root", "/evidence-work", "--max-jobs", "1"]
+    environment:
+      HTTP_PROXY: http://qgate-proxy:3128
+      HTTPS_PROXY: http://qgate-proxy:3128
+      NO_PROXY: localhost,127.0.0.1,::1
+      http_proxy: http://qgate-proxy:3128
+      https_proxy: http://qgate-proxy:3128
+      no_proxy: localhost,127.0.0.1,::1
+      HOME: /cache/home
+      XDG_CACHE_HOME: /cache
+    volumes:
+      - qgate-evidence-work:/evidence-work
+      - qgate-toolchains:/toolchains:ro
+    networks:
+      - ${QGATE_RUNNER_NETWORK:-runner}
+    user: "${QGATE_UID:-1000}:${QGATE_GID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=1g,mode=1777,exec
+      - /cache:size=256m,mode=1777
+      - /data:size=4k,mode=0000
+      - /config:size=4k,mode=0000
+      - /repos:size=4k,mode=0000
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+    stop_grace_period: 10s
+    healthcheck:
+      test: ["CMD", "qgate", "runner", "--check", "--socket", "/evidence-work/.runner/runner.sock"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+      start_interval: 2s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    pids_limit: 1024
+    mem_limit: ${QGATE_EVIDENCE_MEMORY_LIMIT:-2g}
+
   qgate-proxy:
     # Built like the runner, under its own tag so build args set for one never change the other.
     # Holds no secrets: no env_file, no repositories, only the exchange volume.
@@ -244,5 +305,6 @@ volumes:
   qgate-egress:
   qgate-data:
   qgate-work:
+  qgate-evidence-work:
   qgate-toolchains:
   qgate-runner-cache:

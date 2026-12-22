@@ -8,6 +8,7 @@ use chrono::Utc;
 use super::agents::{apply_agent_policy, build_agents, effort_name};
 use super::caching::{ReviewCache, cache_tags, wrap_test_agent};
 use super::clis_wiring::{NO_PROVIDER_READY_REASON, build_cli_manager, cli_kind_for};
+use super::evidence_runner::{EvidenceRunner, evidence_runner};
 use super::fingerprint::{current_provenance, prompt_hash, provenance_for};
 use super::tickets::{TicketLoad, load_ticket_context};
 use crate::adapters::{
@@ -244,8 +245,12 @@ impl AppContext {
         Arc::new(GatedExecBackend { inner: self.raw_exec_backend(), gate: self.runner_gate.clone() })
     }
 
-    pub fn raw_exec_backend(&self) -> Arc<dyn ExecBackend> {
+    fn raw_exec_backend(&self) -> Arc<dyn ExecBackend> {
         backend_from_env(|name| (self.env)(name))
+    }
+
+    pub fn evidence_runner(&self) -> EvidenceRunner {
+        evidence_runner(|name| (self.env)(name), self.work_dir())
     }
 
     pub fn egress_dir(&self) -> Option<ExchangeDir> {

@@ -4,6 +4,7 @@ mod network;
 mod remote;
 #[cfg(unix)]
 mod server;
+mod unavailable;
 #[cfg(unix)]
 mod wire;
 
@@ -16,6 +17,7 @@ pub use network::has_default_route;
 pub use remote::RemoteBackend;
 #[cfg(unix)]
 pub use server::{RunnerServer, bind_socket};
+pub use unavailable::UnavailableBackend;
 
 use crate::application::ExecBackend;
 
@@ -48,19 +50,7 @@ fn remote_backend(socket: PathBuf) -> Arc<dyn ExecBackend> {
 
 #[cfg(not(unix))]
 fn remote_backend(_socket: PathBuf) -> Arc<dyn ExecBackend> {
-    use futures::future::BoxFuture;
-
-    use crate::application::{ExecRequest, ExecResult, FailureKind};
-
-    struct Unsupported;
-    impl ExecBackend for Unsupported {
-        fn execute(&self, _request: ExecRequest) -> BoxFuture<'_, ExecResult> {
-            Box::pin(async {
-                ExecResult::failed(FailureKind::Unavailable, "QGATE_RUNNER_SOCKET is only supported on Unix")
-            })
-        }
-    }
-    Arc::new(Unsupported)
+    Arc::new(UnavailableBackend::new("QGATE_RUNNER_SOCKET is only supported on Unix"))
 }
 
 #[cfg(test)]

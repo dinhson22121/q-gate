@@ -7,6 +7,7 @@ mod dashboard_url;
 mod doctor;
 mod eval;
 mod evidence_flows;
+mod evidence_runner;
 mod fingerprint;
 mod learn;
 mod merge_watch;
