@@ -318,6 +318,7 @@ The runner has no internet access of its own: it sits on an internal Docker netw
 through a third container, `qgate-proxy`. The proxy holds no secrets. It opens HTTPS tunnels (port 443) to the hosts
 listed under **Settings → Runner network** and refuses everything else, including any host that resolves to an
 internal address (localhost, your LAN, cloud metadata, `host.docker.internal`).
+An Evidence run opens its environment's hosts for the length of the run only (see "Playwright evidence").
 
 - The default list covers npm, Yarn, PyPI, Go, crates.io, Maven Central, Gradle, GitHub and the vulnerability databases used by
   the quality tools (`api.osv.dev`, `vuln.go.dev`). Changes apply within seconds; an empty list means a fully offline runner.
@@ -481,6 +482,86 @@ settings. Its write endpoints (`PUT /api/settings`, `POST /api/settings/rollback
 website open in your browser cannot change them. They also need a per-start token that qgate puts
 in its own pages, which another website cannot read. Test code in the runner container cannot reach the port at all
 (see "Runner network").
+
+## Playwright evidence
+
+A review says whether the code looks right; **Evidence** shows that the feature actually works. qgate runs
+browser and API steps against an environment you name (your local app, dev or staging) and keeps a video, a trace,
+screenshots and the API responses for every sub-task and the end-to-end check of a Jira ticket. Open it from the
+**Evidence** entry in the dashboard (<http://localhost:3690/evidence>).
+
+### Turn it on
+
+1. **Download the runtime.** In the **Evidence runtime** card, click **Enable**. qgate downloads Node.js (checked against
+   its SHA-256 list), the flow-runner packages, the Playwright Chromium headless shell and the system libraries it
+   needs, about 610 MB, into the `qgate-toolchains` volume. Nothing is in the image; **Disable** removes it.
+2. **Check the folder.** Evidence is written to `PLAYWRIGHT_EVIDENCE_PATH` from `qgate.env` (default `./evidence`,
+   next to `compose.yml`), mounted at `/evidence`. The **Storage & retention** card turns yellow when the folder is not mounted
+   or qgate cannot write to it, and says what to fix. To use another folder, create it, set
+   `PLAYWRIGHT_EVIDENCE_PATH` and recreate the container (`docker compose up -d`). On Linux, a folder that Docker
+   creates for you belongs to root: run `chown QGATE_UID:QGATE_GID <folder>` or create it yourself first.
+3. **Add an environment** in the **Environments & Login v1** card: a name, a kind (local, dev, staging, production), the UI
+   URL and/or the API URL, and any extra hosts the pages load from. `localhost` URLs work: qgate maps them to
+   `host.docker.internal`.
+4. **Add a test login** (optional) to the environment: a username and password for a test account, stored
+   encrypted in qgate's credential store. The password is write-only; the page never shows it again.
+
+### From acceptance criteria to an approved flow
+
+A **flow** is a list of steps (open a page, click, fill, expect text, call an API, check the response) written as
+JSON. qgate never runs a flow nobody approved.
+
+1. On **Generate & approve flows** (<http://localhost:3690/evidence/flows>), pick a Story or Bug and click
+   **Generate flows**. qgate asks Claude for one flow per part: one per sub-task (from its acceptance criteria), then an
+   **E2E** flow from the ticket's own criteria. Ticket text is treated as data, never as instructions.
+2. Read each flow, edit the JSON if needed (**Save draft**), then **Approve** it.
+3. Approval is tied to the acceptance criteria. When a criterion changes in Jira, the flow becomes **stale** and
+   must be approved again before it runs. Editing an approved flow turns it back into a draft.
+
+Login steps use placeholders, never the password itself: `{{secret.username}}` and `{{secret.password}}`, allowed
+only in fill values and request header values.
+
+### Run
+
+In the **Run evidence** card, pick the ticket and the environment, then **Run evidence**. Parts run in order (sub-tasks, then E2E)
+and the run **stops at the first part that fails or is blocked**; the remaining parts are marked *not run*. A part
+without an approved flow is *blocked* with the reason "flow not approved". One Evidence run runs at a time, and
+reviews wait while it runs (see "Network during a run").
+
+Production is locked by default: an environment of kind *production* refuses every run unless you enable it, and
+even then only read-only flows run there. Flows that write data or are marked dangerous never run in production.
+
+### Results
+
+The **Run history** list links each run to its page (`/evidence/runs/<id>`): status per part, screenshots inline, the
+video, the Playwright trace to download (open it with `npx playwright show-trace trace.zip` or
+<https://trace.playwright.dev>) and the API responses as formatted JSON. On disk:
+
+```
+<PLAYWRIGHT_EVIDENCE_PATH>/
+  SHOP-12/                          # the Story or Bug
+    2026-12-22_0905_staging/        # start time (UTC) and environment; _2, _3... if taken
+      summary.json                  # ticket, environment, status, every part and its outcome
+      SHOP-13/                      # a sub-task
+        01-open-cart.png  02-api-orders.json  video.webm  trace.zip
+      E2E/
+        reason.json                 # only in a blocked part: why it did not run
+```
+
+Secrets never reach these files: flow-runner replaces every form of the username and password (raw, JSON-escaped,
+URL-encoded) with `***` in events and saved responses, and pauses the trace while it types them.
+
+**Retention:** the **Storage & retention** card keeps evidence for 30 days by default (0 keeps it forever). A sweep runs at
+start-up and every 24 hours and deletes finished runs older than that, folder included. A running run is never
+deleted. **Sweep now** runs it on demand.
+
+### Network during a run
+
+The runner normally reaches only the HTTPS hosts on the allowlist (see "Runner network"). For the length of one run,
+qgate opens exactly the hosts and ports of the chosen environment, plain HTTP only for `http://` URLs, and internal
+addresses only for `host.docker.internal` (your own machine). Link-local and cloud metadata addresses stay blocked
+even then. The opening ends with the run, also when it fails, and qgate clears it at start-up. Because the proxy is
+shared, reviews do not run while an Evidence run holds it.
 
 ## Evaluating qgate (P7)
 
