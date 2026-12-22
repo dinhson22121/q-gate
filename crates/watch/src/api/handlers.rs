@@ -96,7 +96,6 @@ fn discover_json(page: &DiscoverPage) -> Value {
         "page_size": page.page_size,
         "total_pages": page.total_pages,
         "truncated": page.truncated,
-        "query_too_short": page.query_too_short,
         "repos": page.repos.iter().map(|r| json!({
             "name": r.name,
             "path": text(&r.path),

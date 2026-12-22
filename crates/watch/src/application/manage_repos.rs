@@ -6,7 +6,6 @@ use super::ports::{RepoRegistry, WatchError, WatchedRepo};
 use crate::domain::browse::{DiscoverIndex, DiscoverPage, DiscoveredRepo};
 
 pub const MAX_IMPORTED_REPOS: usize = 200;
-pub const MIN_DISCOVER_QUERY_LEN: usize = 2;
 pub const DEFAULT_DISCOVER_PAGE_SIZE: usize = 10;
 
 #[derive(Debug, thiserror::Error)]
@@ -69,33 +68,6 @@ impl<R: RepoRegistry, B: RepoBrowser> ManageRepos<R, B> {
         let page = page.max(1);
         let page_size = page_size.clamp(1, 50);
 
-        if trimmed.is_empty() {
-            let truncated = if refresh { self.browser.discover_roots(true).await?.truncated } else { false };
-            return Ok(DiscoverPage {
-                base: self.browser.base_dir(),
-                repos: Vec::new(),
-                total: 0,
-                page: 1,
-                page_size,
-                total_pages: 0,
-                truncated,
-                query_too_short: false,
-            });
-        }
-
-        if trimmed.chars().count() < MIN_DISCOVER_QUERY_LEN {
-            return Ok(DiscoverPage {
-                base: self.browser.base_dir(),
-                repos: Vec::new(),
-                total: 0,
-                page: 1,
-                page_size,
-                total_pages: 0,
-                truncated: false,
-                query_too_short: true,
-            });
-        }
-
         let index = self.browser.discover_roots(refresh).await?;
         let imported_set: HashSet<PathBuf> = self.registry.list().await?.into_iter().map(|r| r.path).collect();
         let needle = trimmed.to_lowercase();
@@ -104,7 +76,8 @@ impl<R: RepoRegistry, B: RepoBrowser> ManageRepos<R, B> {
             .repos
             .into_iter()
             .filter(|r| {
-                r.rel_path.to_lowercase().contains(&needle)
+                needle.is_empty()
+                    || r.rel_path.to_lowercase().contains(&needle)
                     || r.name.to_lowercase().contains(&needle)
                     || r.path.to_string_lossy().to_lowercase().contains(&needle)
             })
@@ -128,7 +101,6 @@ impl<R: RepoRegistry, B: RepoBrowser> ManageRepos<R, B> {
             page_size,
             total_pages,
             truncated: index.truncated,
-            query_too_short: false,
         })
     }
 
@@ -242,18 +214,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn discover_requires_min_query_len_filters_and_paginates() {
+    async fn discover_lists_everything_when_empty_filters_and_paginates() {
         let names: Vec<String> = (1..=15).map(|i| format!("team/shop-{i:02}")).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
         let reg = MemoryRegistry::default();
         let svc = ManageRepos::new(reg, FakeBrowser::new(&refs));
         svc.import("/repos/team/shop-01").await.unwrap();
 
-        let empty = svc.discover("", 1, 10, false).await.unwrap();
-        assert!(empty.repos.is_empty() && !empty.query_too_short);
+        let all = svc.discover("", 1, 10, false).await.unwrap();
+        assert_eq!((all.total, all.total_pages, all.repos.len()), (15, 2, 10));
 
-        let short = svc.discover("s", 1, 10, false).await.unwrap();
-        assert!(short.repos.is_empty() && short.query_too_short);
+        let one_char = svc.discover("1", 1, 10, false).await.unwrap();
+        assert!(one_char.total > 0);
 
         let p1 = svc.discover("team/shop", 1, 10, false).await.unwrap();
         assert_eq!((p1.total, p1.total_pages, p1.page, p1.repos.len()), (15, 2, 1, 10));

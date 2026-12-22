@@ -24,5 +24,4 @@ pub struct DiscoverPage {
     pub page_size: usize,
     pub total_pages: usize,
     pub truncated: bool,
-    pub query_too_short: bool,
 }

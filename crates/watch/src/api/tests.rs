@@ -181,18 +181,17 @@ async fn page_is_self_contained_and_carries_the_token() {
 }
 
 #[tokio::test]
-async fn discover_empty_and_short_queries_return_no_roots() {
+async fn discover_lists_every_repository_when_the_query_is_empty() {
     let server = TestServer::start().await;
     let (status, body) = server.get_json("/api/repos/discover").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["base"], json!(server.base));
-    assert_eq!(body["repos"], json!([]));
-    assert_eq!(body["query_too_short"], json!(false));
+    let names: Vec<&str> = body["repos"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["one", "two"]);
 
     let (status, body) = server.get_json("/api/repos/discover?q=o").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["repos"], json!([]));
-    assert_eq!(body["query_too_short"], json!(true));
+    assert_eq!(body["total"], json!(2));
 
     let long_q = "a".repeat(101);
     let (status, _) = server.get_json(&format!("/api/repos/discover?q={long_q}")).await;
