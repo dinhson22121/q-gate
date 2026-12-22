@@ -16,7 +16,8 @@ pub use crate::domain::sources::SourceFile;
 pub use build::{BuildRulebook, LearnedRules, repo_key};
 pub use global_rules::{RepositoryRules, effective_rulebook};
 pub use ports::{
-    CheckRequest, ConventionsError, DraftRequest, RepoReader, RuleDecision, RuleModel, RulebookStore, ViolationDraft,
+    CheckRequest, ConventionsError, DraftRequest, RepoReader, RuleDecision, RuleModel, RulebookStore, SharedRule,
+    ViolationDraft,
 };
 pub use reviewer::RulebookReviewer;
 pub use service::{BuildState, RulebookService};

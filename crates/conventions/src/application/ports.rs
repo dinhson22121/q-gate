@@ -70,6 +70,13 @@ pub struct RuleDecision {
     pub decided_at: DateTime<Utc>,
 }
 
+pub struct SharedRule<'a> {
+    pub global: &'a GlobalRules,
+    pub shared_id: Option<&'a str>,
+    pub remaining: &'a Rulebook,
+    pub replaced: &'a RuleDecision,
+}
+
 pub trait RulebookStore: Send + Sync {
     fn load(&self, repo: &str) -> Result<Option<Rulebook>, ConventionsError>;
     fn save(&self, rulebook: &Rulebook) -> Result<(), ConventionsError>;
@@ -83,4 +90,5 @@ pub trait RulebookStore: Send + Sync {
     fn save_global_rules(&self, rules: &GlobalRules) -> Result<(), ConventionsError>;
     fn turned_off(&self, repo: &str) -> Result<HashSet<String>, ConventionsError>;
     fn set_turned_off(&self, repo: &str, rule_id: &str, off: bool) -> Result<(), ConventionsError>;
+    fn save_shared_rule(&self, change: SharedRule<'_>) -> Result<(), ConventionsError>;
 }

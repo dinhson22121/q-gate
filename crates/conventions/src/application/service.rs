@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex as StdMutex};
+use std::sync::{Arc, LazyLock, Mutex as StdMutex, MutexGuard, PoisonError};
 
 use chrono::Utc;
 use tokio::sync::Mutex as AsyncMutex;
@@ -22,10 +22,16 @@ struct Registry {
     states: HashMap<String, BuildState>,
 }
 
+static RULEBOOK_WRITES: StdMutex<()> = StdMutex::new(());
+
+pub(super) fn rulebook_writes() -> MutexGuard<'static, ()> {
+    RULEBOOK_WRITES.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 static REGISTRY: LazyLock<StdMutex<Registry>> = LazyLock::new(StdMutex::default);
 
 fn with_registry<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
-    let mut registry = REGISTRY.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut registry = REGISTRY.lock().unwrap_or_else(PoisonError::into_inner);
     f(&mut registry)
 }
 
@@ -110,6 +116,7 @@ impl RulebookService {
         let store = self.store.clone();
         let (repo, rule_id) = (repo.to_string(), rule_id.to_string());
         blocking(move || {
+            let _writing = rulebook_writes();
             let not_found = || ConventionsError::NotFound(format!("no rule {rule_id} in the rulebook of {repo}"));
             let rulebook = store.load(&repo)?.ok_or_else(not_found)?;
             let rule = rulebook.rule(&rule_id).ok_or_else(not_found)?;
@@ -128,6 +135,7 @@ impl RulebookService {
         let store = self.store.clone();
         let repo = repo.to_string();
         blocking(move || {
+            let _writing = rulebook_writes();
             let current = store.load(&repo)?.unwrap_or_else(|| Rulebook::empty(repo.clone(), Utc::now()));
             let (updated, decisions) =
                 current.with_team_rules(&writes).map_err(|e| ConventionsError::Conflict(e.to_string()))?;
