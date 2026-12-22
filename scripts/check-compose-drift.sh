@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fails when the security-relevant settings of deploy/compose.yml (published) and docker/compose.qgate.yml
 # (local build) differ: networks, per-service isolation, volume modes, published ports and resource limits.
+# Also fails when the review runner can see the Evidence work folder.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,6 +41,12 @@ project "$root/deploy/compose.yml" >"$work/published.json"
 if ! diff -u --label docker/compose.qgate.yml --label deploy/compose.yml \
   "$work/local.json" "$work/published.json"; then
   echo "Security settings drifted between docker/compose.qgate.yml and deploy/compose.yml." >&2
+  exit 1
+fi
+
+if ! jq -e '[.services["qgate-runner"].volumes[].target] | index("/evidence-work") == null' \
+  "$work/published.json" >/dev/null; then
+  echo "qgate-runner must not mount /evidence-work: reviewed code would see Evidence runs." >&2
   exit 1
 fi
 echo "compose security settings match"

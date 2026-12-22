@@ -141,8 +141,9 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         PathBuf::from(DEFAULT_FLOW_RUNNER_DIR),
         in_container,
     )));
+    let evidence_runner = context.evidence_runner();
     let flow_executor = Arc::new(SandboxFlowExecutor::new(
-        context.raw_exec_backend(),
+        evidence_runner.backend,
         {
             let component = evidence_component.clone();
             Arc::new(move || {
@@ -151,7 +152,7 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
                     .ok_or_else(|| EvidenceError::ComponentUnavailable("enable Evidence in Evidence page first".into()))
             })
         },
-        context.work_dir(),
+        evidence_runner.work_dir.clone(),
     ));
     let evidence_flow_runner = Arc::new(RunFlow::new(
         flow_executor,
@@ -165,7 +166,7 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         flow_plans.clone(),
         evidence_flow_runner,
         Some(evidence_auth.clone()),
-        context.work_dir(),
+        evidence_runner.work_dir,
     );
     let feedback = Arc::new(FeedbackService::new(feedback_store.clone()));
     let criteria = Arc::new(CriterionVerifications::new(feedback_store));
