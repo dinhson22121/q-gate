@@ -573,7 +573,9 @@ video, the Playwright trace to download (open it with `npx playwright show-trace
 ```
 
 Secrets never reach these files: flow-runner replaces every form of the username and password (raw, JSON-escaped,
-URL-encoded) with `***` in events and saved responses, and pauses the trace while it types them.
+URL-encoded) with `***` in events and saved responses, and types a password only into
+a password field. A flow that types a secret into a page records no Playwright trace, because a trace keeps every
+request and field value; its video, screenshots and API responses are still saved.
 
 **Retention:** the **Storage & retention** card keeps evidence for 30 days by default (0 keeps it forever). A sweep runs at
 start-up and every 24 hours and deletes finished runs older than that, folder included. A running run is never

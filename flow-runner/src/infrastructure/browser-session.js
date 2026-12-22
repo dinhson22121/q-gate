@@ -7,14 +7,14 @@ const VIDEO_NAME = 'video.webm';
 const TRACE_NAME = 'trace.zip';
 const RAW_VIDEO_DIR = '.video-raw';
 
-export async function openBrowserSession(chromium, { outputDir, allowedHosts, timeoutMs, log }) {
+export async function openBrowserSession(chromium, { outputDir, allowedHosts, timeoutMs, recordTrace, log }) {
   const args = [resolverRules(allowedHosts), '--disable-dev-shm-usage'];
   if (process.env.FLOW_RUNNER_IN_CONTAINER === '1') {
     args.push('--no-sandbox');
   }
   const browser = await chromium.launch({ headless: true, args });
   try {
-    return await startSession(browser, { outputDir, allowedHosts, timeoutMs, log });
+    return await startSession(browser, { outputDir, allowedHosts, timeoutMs, recordTrace, log });
   } catch (error) {
     await browser.close().catch(() => {});
     throw error;
@@ -27,23 +27,19 @@ function resolverRules(allowedHosts) {
   return `--host-resolver-rules=${['MAP * ~NOTFOUND', ...exclusions].join(', ')}`;
 }
 
-async function startSession(browser, { outputDir, allowedHosts, timeoutMs, log }) {
+async function startSession(browser, { outputDir, allowedHosts, timeoutMs, recordTrace, log }) {
   const rawVideoDir = join(outputDir, RAW_VIDEO_DIR);
   const context = await browser.newContext({ serviceWorkers: 'block', recordVideo: { dir: rawVideoDir } });
   const guard = createRouteGuard(allowedHosts);
   await installGuards(context, guard);
-  await context.tracing.start({ screenshots: true, snapshots: true });
-  const withoutTracing = async (work) => {
-    await context.tracing.stopChunk().catch(() => {});
-    try {
-      return await work();
-    } finally {
-      await context.tracing.startChunk().catch(() => {});
-    }
-  };
+  if (recordTrace) {
+    await context.tracing.start({ screenshots: true, snapshots: true });
+  } else {
+    log('trace is not recorded: this flow types a test secret, and a trace keeps every request and field value');
+  }
   const page = await context.newPage();
-  const ui = createUiDriver(page, guard, { outputDir, timeoutMs, withoutTracing });
-  const session = { browser, context, page, outputDir, rawVideoDir, log };
+  const ui = createUiDriver(page, guard, { outputDir, timeoutMs });
+  const session = { browser, context, page, outputDir, rawVideoDir, recordTrace, log };
   let closing = null;
   return {
     ui,
@@ -78,7 +74,10 @@ async function stopAndClose(session) {
   return { video: videoName, trace };
 }
 
-async function stopTrace({ context, outputDir, log }) {
+async function stopTrace({ context, outputDir, recordTrace, log }) {
+  if (!recordTrace) {
+    return null;
+  }
   try {
     await context.tracing.stop({ path: join(outputDir, TRACE_NAME) });
     return TRACE_NAME;

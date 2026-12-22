@@ -12,6 +12,11 @@ document.getElementById('place').addEventListener('click', async () => {
 });
 </script></body></html>`;
 
+const LOGIN_PAGE = `<!doctype html><html><body><form method="post" action="/login">
+<label for="user">User</label><input id="user" name="user">
+<label for="pass">Password</label><input id="pass" name="pass" type="password">
+<button>Sign in</button></form></body></html>`;
+
 const AMBIGUOUS_PAGE = '<!doctype html><html><body><button>Place order</button><button>Place order</button></body></html>';
 
 function send(res, status, contentType, body, headers = {}) {
@@ -50,6 +55,8 @@ export function startTestApp({ foreignUrl, bugStock = false }) {
     const { pathname } = new URL(req.url, 'http://app.local');
     const routes = {
       'GET /shop': () => send(res, 200, 'text/html', SHOP_PAGE),
+      'GET /login': () => send(res, 200, 'text/html', LOGIN_PAGE),
+      'POST /login': () => send(res, 200, 'text/html', '<h1>Welcome</h1>', { 'set-cookie': 'sid=session-5520' }),
       'GET /ambiguous': () => send(res, 200, 'text/html', AMBIGUOUS_PAGE),
       'GET /foreign-resource': () =>
         send(res, 200, 'text/html', `<p>Loaded</p><script src="${foreignUrl}/asset.js"></script>`),

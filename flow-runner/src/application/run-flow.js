@@ -2,7 +2,7 @@ import { isUiStep } from '../domain/flow-rules.js';
 import { BLOCKED } from '../domain/outcome.js';
 import { parseRunText } from '../domain/parse-run.js';
 import { findPreflightProblem } from '../domain/preflight.js';
-import { scrubString, scrubValue, secretValues } from '../domain/secrets.js';
+import { scrubString, scrubValue, secretValues, typesSecret } from '../domain/secrets.js';
 import { runSteps } from './run-steps.js';
 
 /**
@@ -78,6 +78,7 @@ async function runWithResources(run, { ports, signal, resources }) {
         outputDir: run.outputDir,
         allowedHosts: run.environment.allowedHosts,
         timeoutMs: run.stepTimeoutMs,
+        recordTrace: !typesSecret(run.flow.steps),
         log: ports.log,
       })
     : null;
