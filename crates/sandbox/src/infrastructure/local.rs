@@ -4,7 +4,7 @@ use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
 use crate::application::ExecBackend;
@@ -47,7 +47,7 @@ async fn run_unmeasured(request: &ExecRequest) -> ExecResult {
         .env_clear()
         .envs(&env)
         .current_dir(&request.cwd)
-        .stdin(Stdio::null())
+        .stdin(if request.stdin.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -64,20 +64,31 @@ async fn run_unmeasured(request: &ExecRequest) -> ExecResult {
             return ExecResult::failed(kind, format!("failed to start '{program}': {e}"));
         }
     };
+    if let (Some(payload), Some(mut stdin)) = (request.stdin.clone(), child.stdin.take()) {
+        tokio::spawn(async move {
+            let _ = stdin.write_all(payload.as_bytes()).await;
+            let _ = stdin.shutdown().await;
+        });
+    }
     let mut group = ProcessGroup::of(&child);
     let mut tail = OutputTail::new(request.max_output_bytes);
+    let mut stdout_tail = request.capture_stdout.then(|| OutputTail::new(request.max_output_bytes));
     let timeout = Duration::from_millis(request.timeout_ms);
-    let waited = tokio::time::timeout(timeout, collect(&mut child, &mut tail)).await;
+    let waited = tokio::time::timeout(timeout, collect(&mut child, &mut tail, stdout_tail.as_mut())).await;
     group.kill();
+    let stdout = stdout_tail.map(|t| t.render()).unwrap_or_default();
     match waited {
-        Ok(Ok(status)) => ExecResult { exit_code: status.code(), output_tail: tail.render(), ..ExecResult::default() },
+        Ok(Ok(status)) => {
+            ExecResult { exit_code: status.code(), output_tail: tail.render(), stdout, ..ExecResult::default() }
+        }
         Ok(Err(e)) => ExecResult {
             output_tail: tail.render(),
+            stdout,
             ..ExecResult::failed(FailureKind::SpawnFailed, format!("failed to wait for '{program}': {e}"))
         },
         Err(_) => {
             let _ = child.kill().await;
-            ExecResult { timed_out: true, output_tail: tail.render(), ..ExecResult::default() }
+            ExecResult { timed_out: true, output_tail: tail.render(), stdout, ..ExecResult::default() }
         }
     }
 }
@@ -140,8 +151,12 @@ impl Drop for ProcessGroup {
     }
 }
 
-async fn collect(child: &mut Child, tail: &mut OutputTail) -> std::io::Result<ExitStatus> {
-    let reading = read_streams(child.stdout.take(), child.stderr.take(), tail);
+async fn collect(
+    child: &mut Child,
+    tail: &mut OutputTail,
+    stdout_tail: Option<&mut OutputTail>,
+) -> std::io::Result<ExitStatus> {
+    let reading = read_streams(child.stdout.take(), child.stderr.take(), tail, stdout_tail);
     tokio::pin!(reading);
     tokio::select! {
         () = &mut reading => child.wait().await,
@@ -156,13 +171,14 @@ async fn read_streams<A: AsyncRead + Unpin, B: AsyncRead + Unpin>(
     mut stdout: Option<A>,
     mut stderr: Option<B>,
     tail: &mut OutputTail,
+    mut stdout_tail: Option<&mut OutputTail>,
 ) {
     let mut out_buf = [0u8; READ_CHUNK_BYTES];
     let mut err_buf = [0u8; READ_CHUNK_BYTES];
     while stdout.is_some() || stderr.is_some() {
         tokio::select! {
-            read = read_some(&mut stdout, &mut out_buf) => consume(tail, read, &out_buf, &mut stdout),
-            read = read_some(&mut stderr, &mut err_buf) => consume(tail, read, &err_buf, &mut stderr),
+            read = read_some(&mut stdout, &mut out_buf) => consume(tail, stdout_tail.as_deref_mut(), read, &out_buf, &mut stdout),
+            read = read_some(&mut stderr, &mut err_buf) => consume(tail, None, read, &err_buf, &mut stderr),
         }
     }
 }
@@ -174,9 +190,20 @@ async fn read_some<R: AsyncRead + Unpin>(reader: &mut Option<R>, buf: &mut [u8])
     }
 }
 
-fn consume<R>(tail: &mut OutputTail, read: std::io::Result<usize>, buf: &[u8], stream: &mut Option<R>) {
+fn consume<R>(
+    tail: &mut OutputTail,
+    extra: Option<&mut OutputTail>,
+    read: std::io::Result<usize>,
+    buf: &[u8],
+    stream: &mut Option<R>,
+) {
     match read {
-        Ok(n) if n > 0 => tail.push(&buf[..n]),
+        Ok(n) if n > 0 => {
+            tail.push(&buf[..n]);
+            if let Some(extra) = extra {
+                extra.push(&buf[..n]);
+            }
+        }
         _ => *stream = None,
     }
 }
@@ -192,6 +219,7 @@ mod tests {
             env: BTreeMap::new(),
             timeout_ms,
             max_output_bytes: 8 * 1024,
+            ..ExecRequest::default()
         }
     }
 
@@ -240,6 +268,19 @@ mod tests {
         assert_eq!(result.exit_code, Some(3));
         assert!(result.output_tail.contains("out") && result.output_tail.contains("err"));
         assert!(!result.timed_out && result.failure.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delivers_stdin_and_captures_stdout_separately_from_stderr() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut req = request(dir.path(), &["sh", "-c", "cat; echo diag >&2"], 10_000);
+        req.stdin = Some("{\"ok\":true}\n".into());
+        req.capture_stdout = true;
+        let result = exec(req).await;
+        assert!(result.success(), "{result:?}");
+        assert_eq!(result.stdout, "{\"ok\":true}\n");
+        assert!(result.output_tail.contains("diag"));
     }
 
     #[cfg(unix)]

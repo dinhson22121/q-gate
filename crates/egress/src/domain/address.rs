@@ -28,6 +28,32 @@ pub fn is_public(address: IpAddr) -> bool {
     }
 }
 
+pub fn is_link_local(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V4(v4) => v4.is_link_local(),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.is_link_local(),
+            None => (v6.segments()[0] & 0xffc0) == 0xfe80,
+        },
+    }
+}
+
+pub fn is_metadata_address(address: IpAddr) -> bool {
+    const ALIBABA_METADATA: Ipv4Addr = Ipv4Addr::new(100, 100, 100, 200);
+    const AWS_IMDS_V6: Ipv6Addr = Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+
+    if is_link_local(address) {
+        return true;
+    }
+    match address {
+        IpAddr::V4(v4) => v4 == ALIBABA_METADATA,
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4 == ALIBABA_METADATA,
+            None => v6 == AWS_IMDS_V6,
+        },
+    }
+}
+
 fn is_public_v4(address: Ipv4Addr) -> bool {
     let bits = u32::from(address);
     !INTERNAL_V4.iter().any(|(network, prefix)| (bits ^ u32::from(*network)) >> (32 - prefix) == 0)
@@ -98,6 +124,21 @@ mod tests {
             "::ffff:140.82.121.4",
         ] {
             assert!(public(address), "{address}");
+        }
+    }
+
+    #[test]
+    fn link_local_and_metadata_detect_aws_alibaba_and_fe80() {
+        for addr in ["169.254.169.254", "169.254.0.1", "fe80::1", "::ffff:169.254.169.254"] {
+            assert!(is_link_local(addr.parse().unwrap()), "{addr}");
+            assert!(is_metadata_address(addr.parse().unwrap()), "{addr}");
+        }
+        for addr in ["fd00:ec2::254", "100.100.100.200", "::ffff:100.100.100.200"] {
+            assert!(is_metadata_address(addr.parse().unwrap()), "{addr}");
+        }
+        for addr in ["127.0.0.1", "10.0.0.1", "192.168.1.1", "140.82.121.4", "::1", "2606:4700::1111"] {
+            assert!(!is_link_local(addr.parse().unwrap()), "{addr}");
+            assert!(!is_metadata_address(addr.parse().unwrap()), "{addr}");
         }
     }
 }

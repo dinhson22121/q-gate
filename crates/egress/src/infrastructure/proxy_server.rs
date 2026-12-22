@@ -34,13 +34,15 @@ pub struct ProxyServer {
 struct Head {
     method: String,
     target: String,
+    headers: Vec<(String, String)>,
     rest: Vec<u8>,
 }
 
 impl ProxyServer {
     pub fn new(exchange: ExchangeDir, resolver: Arc<dyn HostResolver>) -> Self {
         Self {
-            authorize: AuthorizeTunnel::new(Arc::new(exchange.clone()), resolver),
+            authorize: AuthorizeTunnel::new(Arc::new(exchange.clone()), resolver)
+                .with_grants(Arc::new(exchange.clone())),
             exchange,
             blocked: Mutex::default(),
             unsaved: AtomicBool::new(false),
@@ -90,8 +92,20 @@ impl ProxyServer {
             Err(_) => return Ok(()),
         };
         if head.method != "CONNECT" {
-            let (host, port) = plain_http_target(&head.target);
-            return self.refuse(&mut client, &host, port, BlockReason::PlainHttp).await;
+            let (host, port, origin_path) = plain_http_target(&head.target);
+            let addresses = match self.authorize.authorize_plain_http(&host, port).await {
+                Ok(addresses) => addresses,
+                Err(Refusal::Blocked { host, port, reason }) => {
+                    return self.refuse(&mut client, &host, port, reason).await;
+                }
+                Err(Refusal::Unresolvable { host }) => {
+                    return respond(&mut client, "502 Bad Gateway", &format!("cannot resolve {host}")).await;
+                }
+            };
+            return match connect(&addresses).await {
+                Some(upstream) => forward_plain_http(client, upstream, &head, &origin_path).await,
+                None => respond(&mut client, "502 Bad Gateway", &format!("cannot connect to {host}:{port}")).await,
+            };
         }
         let addresses = match self.authorize.execute(&head.target).await {
             Ok(addresses) => addresses,
@@ -137,7 +151,7 @@ async fn read_head(client: &mut TcpStream) -> std::io::Result<Option<Head>> {
         buffer.extend_from_slice(&chunk[..read]);
         if let Some(end) = buffer.windows(HEAD_END.len()).position(|w| w == HEAD_END) {
             let rest = buffer[end + HEAD_END.len()..].to_vec();
-            return Ok(parse_request_line(&buffer[..end]).map(|(method, target)| Head { method, target, rest }));
+            return Ok(parse_head(&buffer[..end], rest));
         }
         if buffer.len() > MAX_HEAD_BYTES {
             return Ok(None);
@@ -145,19 +159,78 @@ async fn read_head(client: &mut TcpStream) -> std::io::Result<Option<Head>> {
     }
 }
 
-fn parse_request_line(head: &[u8]) -> Option<(String, String)> {
+fn parse_head(head: &[u8], rest: Vec<u8>) -> Option<Head> {
     let text = std::str::from_utf8(head).ok()?;
-    let mut parts = text.lines().next()?.split(' ');
+    let mut lines = text.split("\r\n");
+    let first = lines.next()?;
+    if first.contains('\r') || first.contains('\n') {
+        return None;
+    }
+    let mut parts = first.split(' ');
     let (method, target, version) = (parts.next()?, parts.next()?, parts.next()?);
     let valid = !method.is_empty() && !target.is_empty() && version.starts_with("HTTP/1.") && parts.next().is_none();
-    valid.then(|| (method.to_string(), target.to_string()))
+    if !valid {
+        return None;
+    }
+    let mut headers = Vec::new();
+    for line in lines {
+        if line.contains('\r') || line.contains('\n') {
+            return None;
+        }
+        let (name, value) = line.split_once(':')?;
+        let name = name.trim();
+        if name.is_empty() || name.bytes().any(|b| b <= 0x20 || b >= 0x7f) {
+            return None;
+        }
+        headers.push((name.to_string(), value.trim().to_string()));
+    }
+    Some(Head { method: method.to_string(), target: target.to_string(), headers, rest })
 }
 
-fn plain_http_target(target: &str) -> (String, u16) {
-    let parsed = url::Url::parse(target).ok();
-    let host = parsed.as_ref().and_then(|u| u.host_str()).and_then(normalize_host);
-    let port = parsed.as_ref().and_then(|u| u.port_or_known_default()).unwrap_or(0);
-    (host.unwrap_or_else(|| INVALID_HOST.into()), port)
+fn plain_http_target(target: &str) -> (String, u16, String) {
+    let Ok(parsed) = url::Url::parse(target) else {
+        return (INVALID_HOST.into(), 0, "/".into());
+    };
+    let raw_host = parsed.host_str().unwrap_or("");
+    let host = crate::application::normalize_grant_host(raw_host)
+        .or_else(|| normalize_host(raw_host))
+        .unwrap_or_else(|| INVALID_HOST.into());
+    let port = parsed.port_or_known_default().unwrap_or(0);
+    let mut origin_path = parsed.path().to_string();
+    if origin_path.is_empty() {
+        origin_path.push('/');
+    }
+    if let Some(query) = parsed.query() {
+        origin_path.push('?');
+        origin_path.push_str(query);
+    }
+    (host, port, origin_path)
+}
+
+async fn forward_plain_http(
+    mut client: TcpStream,
+    mut upstream: TcpStream,
+    head: &Head,
+    origin_path: &str,
+) -> std::io::Result<()> {
+    let mut out = format!("{} {} HTTP/1.1\r\n", head.method, origin_path);
+    for (name, value) in &head.headers {
+        if name.eq_ignore_ascii_case("proxy-connection")
+            || name.eq_ignore_ascii_case("proxy-authorization")
+            || name.eq_ignore_ascii_case("connection")
+        {
+            continue;
+        }
+        out.push_str(name);
+        out.push_str(": ");
+        out.push_str(value);
+        out.push_str("\r\n");
+    }
+    out.push_str("Connection: close\r\n\r\n");
+    upstream.write_all(out.as_bytes()).await?;
+    upstream.write_all(&head.rest).await?;
+    let _ = tokio::time::timeout(TUNNEL_TIMEOUT, copy_bidirectional(&mut client, &mut upstream)).await;
+    Ok(())
 }
 
 async fn connect(addresses: &[SocketAddr]) -> Option<TcpStream> {
@@ -267,8 +340,14 @@ mod tests {
     #[tokio::test]
     async fn malformed_requests_get_a_400() {
         let proxy = start(&[], "127.0.0.1").await;
-        for request in ["nonsense\r\n\r\n", "CONNECT a.com:443 SMTP\r\n\r\n", "CONNECT a b HTTP/1.1\r\n\r\n"] {
-            assert!(proxy.send(request).await.starts_with("HTTP/1.1 400"), "{request}");
+        for request in [
+            "nonsense\r\n\r\n",
+            "CONNECT a.com:443 SMTP\r\n\r\n",
+            "CONNECT a b HTTP/1.1\r\n\r\n",
+            "GET http://a.com/ HTTP/1.1\r\nHost: a.com\nX-Injected: 1\r\n\r\n",
+            "GET http://a.com/ HTTP/1.1\r\nBad\rHeader: 1\r\n\r\n",
+        ] {
+            assert!(proxy.send(request).await.starts_with("HTTP/1.1 400"), "{request:?}");
         }
     }
 
@@ -296,5 +375,68 @@ mod tests {
         assert_eq!(answer, "bye");
         drop(client);
         running.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_grant_allows_plain_http_and_internal_ports_until_cleared() {
+        use crate::application::{GrantGuard, GrantRule, ProxyGrant};
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_port = upstream.local_addr().unwrap().port();
+        let up_task = tokio::spawn(async move {
+            let (mut conn, _) = upstream.accept().await.unwrap();
+            let mut buf = [0u8; 512];
+            let n = conn.read(&mut buf).await.unwrap();
+            let req = String::from_utf8_lossy(&buf[..n]);
+            assert!(req.starts_with("GET /hello?a=1 HTTP/1.1\r\n"), "{req}");
+            assert!(!req.to_ascii_lowercase().contains("proxy-authorization"));
+            conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok").await.unwrap();
+        });
+
+        let proxy = start(&[], "127.0.0.1").await;
+        let req = format!(
+            "GET http://host.docker.internal:{up_port}/hello?a=1 HTTP/1.1\r\nHost: host.docker.internal:{up_port}\r\nProxy-Authorization: secret\r\n\r\n"
+        );
+        assert!(proxy.send(&req).await.starts_with("HTTP/1.1 403"));
+
+        let grant = ProxyGrant {
+            run_id: "ev-1".into(),
+            expires_at: chrono::Utc::now().timestamp() + 60,
+            rules: vec![GrantRule {
+                host: "host.docker.internal".into(),
+                port: up_port,
+                allow_plain_http: true,
+                allow_internal: true,
+            }],
+        };
+        let guard = GrantGuard::acquire(Arc::new(proxy.exchange.clone()), &grant).unwrap();
+        let response = proxy.send(&req).await;
+        assert!(response.starts_with("HTTP/1.1 200 OK") && response.ends_with("ok"), "{response}");
+        up_task.await.unwrap();
+
+        drop(guard);
+        assert!(proxy.send(&req).await.starts_with("HTTP/1.1 403"));
+    }
+
+    #[tokio::test]
+    async fn link_local_and_cloud_metadata_are_blocked_even_with_internal_grant() {
+        use crate::application::{GrantRule, GrantSink, ProxyGrant};
+
+        for metadata_ip in ["169.254.169.254", "fd00:ec2::254", "100.100.100.200"] {
+            let proxy = start(&[], metadata_ip).await;
+            let grant = ProxyGrant {
+                run_id: "ev-2".into(),
+                expires_at: chrono::Utc::now().timestamp() + 60,
+                rules: vec![GrantRule {
+                    host: "host.docker.internal".into(),
+                    port: 80,
+                    allow_plain_http: true,
+                    allow_internal: true,
+                }],
+            };
+            proxy.exchange.set_grant(&grant).unwrap();
+            let resp = proxy.send("CONNECT host.docker.internal:80 HTTP/1.1\r\n\r\n").await;
+            assert!(resp.starts_with("HTTP/1.1 403"), "{metadata_ip}: {resp}");
+        }
     }
 }

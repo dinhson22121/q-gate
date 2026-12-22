@@ -173,6 +173,7 @@ mod tests {
             env: BTreeMap::new(),
             timeout_ms,
             max_output_bytes: 4096,
+            ..ExecRequest::default()
         }
     }
 

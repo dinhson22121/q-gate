@@ -91,6 +91,7 @@ mod tests {
             env: Default::default(),
             timeout_ms: 5_000,
             max_output_bytes: 100,
+            ..ExecRequest::default()
         };
         let remote = backend_from_env(env(&[(ENV_RUNNER_SOCKET, "/nonexistent/qgate-runner.sock")]));
         let result = remote.execute(request.clone()).await;

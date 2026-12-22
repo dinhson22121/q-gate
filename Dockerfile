@@ -72,6 +72,8 @@ RUN if ! getent group "${QGATE_GID}" >/dev/null; then groupadd --gid "${QGATE_GI
 COPY --from=builder /out/qgate /usr/local/bin/qgate
 COPY docker/entrypoint.sh /opt/qgate/entrypoint.sh
 COPY docker/toolchains/ /opt/qgate/toolchains/
+COPY flow-runner/src /opt/qgate/flow-runner/src
+COPY flow-runner/package.json flow-runner/package-lock.json /opt/qgate/flow-runner/
 COPY config/qgate.toml.example /opt/qgate/qgate.toml.example
 COPY eval/cases /usr/share/qgate/eval/cases
 # Strip CRLF in case the repo was checked out on Windows with autocrlf.

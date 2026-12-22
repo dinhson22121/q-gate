@@ -78,6 +78,7 @@ pub struct AppContext {
     pub clis: Arc<CliManager>,
     pub cli_provider: Arc<dyn CliPathProvider>,
     pub probe_memo: Arc<ProbeMemo>,
+    pub runner_gate: Arc<tokio::sync::RwLock<()>>,
     settings: OnceLock<Arc<SettingsDeps>>,
 }
 
@@ -103,6 +104,7 @@ impl AppContext {
             clis,
             cli_provider,
             probe_memo: Arc::default(),
+            runner_gate: Arc::new(tokio::sync::RwLock::new(())),
             settings: OnceLock::new(),
         }
     }
@@ -239,6 +241,10 @@ impl AppContext {
     }
 
     pub fn exec_backend(&self) -> Arc<dyn ExecBackend> {
+        Arc::new(GatedExecBackend { inner: self.raw_exec_backend(), gate: self.runner_gate.clone() })
+    }
+
+    pub fn raw_exec_backend(&self) -> Arc<dyn ExecBackend> {
         backend_from_env(|name| (self.env)(name))
     }
 
@@ -746,6 +752,23 @@ fn repo_name(root: &Path) -> String {
     root.file_name().map_or_else(|| root.display().to_string(), |n| n.to_string_lossy().into_owned())
 }
 
+struct GatedExecBackend {
+    inner: Arc<dyn ExecBackend>,
+    gate: Arc<tokio::sync::RwLock<()>>,
+}
+
+impl ExecBackend for GatedExecBackend {
+    fn execute(
+        &self,
+        request: qgate_sandbox::application::ExecRequest,
+    ) -> futures::future::BoxFuture<'_, qgate_sandbox::application::ExecResult> {
+        Box::pin(async move {
+            let _read = self.gate.read().await;
+            self.inner.execute(request).await
+        })
+    }
+}
+
 #[cfg(test)]
 #[path = "pipeline_tests.rs"]
 mod pipeline_tests;
@@ -920,5 +943,44 @@ mod tests {
         assert!(!ticket_in_progress_from_range(&range, &meta("done")));
         assert!(!ticket_in_progress_from_range(&DiffTarget::WorkingTree, &meta("[WIP] x")));
         assert!(!ticket_in_progress_from_range(&DiffTarget::Base("main".into()), &meta("[WIP] x")));
+    }
+
+    #[tokio::test]
+    async fn gated_exec_backend_waits_while_evidence_holds_write_lock() {
+        use qgate_sandbox::application::{ExecRequest, ExecResult};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct RecordingBackend(Arc<AtomicBool>);
+        impl ExecBackend for RecordingBackend {
+            fn execute(&self, _request: ExecRequest) -> futures::future::BoxFuture<'_, ExecResult> {
+                self.0.store(true, Ordering::SeqCst);
+                Box::pin(async { ExecResult { exit_code: Some(0), ..ExecResult::default() } })
+            }
+        }
+
+        let gate = Arc::new(tokio::sync::RwLock::new(()));
+        let ran = Arc::new(AtomicBool::new(false));
+        let backend = GatedExecBackend { inner: Arc::new(RecordingBackend(ran.clone())), gate: gate.clone() };
+
+        let write_guard = gate.write().await;
+        let review_task = tokio::spawn(async move {
+            backend
+                .execute(ExecRequest {
+                    argv: vec!["true".into()],
+                    cwd: PathBuf::from("/tmp"),
+                    timeout_ms: 1000,
+                    max_output_bytes: 1024,
+                    ..ExecRequest::default()
+                })
+                .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(!ran.load(Ordering::SeqCst), "review exec must block while evidence holds runner_gate");
+
+        drop(write_guard);
+        let result = review_task.await.unwrap();
+        assert!(result.success());
+        assert!(ran.load(Ordering::SeqCst));
     }
 }

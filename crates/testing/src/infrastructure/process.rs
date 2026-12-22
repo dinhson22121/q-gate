@@ -30,6 +30,7 @@ impl TestRunner for ExecTestRunner {
             env: Default::default(),
             timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX).max(1),
             max_output_bytes: TAIL_MAX_BYTES,
+            ..ExecRequest::default()
         };
         raw_run(self.backend.execute(request).await, timeout)
     }

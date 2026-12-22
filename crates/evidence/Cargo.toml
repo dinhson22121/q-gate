@@ -5,9 +5,12 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+qgate-egress.workspace = true
+qgate-sandbox.workspace = true
 qgate-web.workspace = true
 axum.workspace = true
 chrono.workspace = true
+futures.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true

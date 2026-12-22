@@ -1768,6 +1768,9 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "chrono",
+ "futures",
+ "qgate-egress",
+ "qgate-sandbox",
  "qgate-web",
  "reqwest",
  "rusqlite",

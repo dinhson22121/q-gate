@@ -57,6 +57,7 @@ impl GoCli {
             env: BTreeMap::new(),
             timeout_ms,
             max_output_bytes: self.limits.max_output_bytes,
+            ..ExecRequest::default()
         };
         let result = self.backend.execute(request).await;
         match &result.failure {

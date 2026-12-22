@@ -24,6 +24,7 @@ impl ToolRunner {
             env: Default::default(),
             timeout_ms: self.timeout_ms,
             max_output_bytes: MAX_OUTPUT_BYTES,
+            ..ExecRequest::default()
         };
         let result = self.backend.execute(request).await;
         if let Some(failure) = &result.failure {

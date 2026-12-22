@@ -53,8 +53,14 @@ impl SuiteExec {
 
     async fn execute(&self, root: &Path, argv: Vec<String>, timeout_ms: u64) -> Result<ExecResult, ImpactError> {
         let env = BTreeMap::from([("CI".to_string(), "true".to_string())]);
-        let request =
-            ExecRequest { argv, cwd: root.to_path_buf(), env, timeout_ms, max_output_bytes: MAX_OUTPUT_BYTES };
+        let request = ExecRequest {
+            argv,
+            cwd: root.to_path_buf(),
+            env,
+            timeout_ms,
+            max_output_bytes: MAX_OUTPUT_BYTES,
+            ..ExecRequest::default()
+        };
         let result = self.backend.execute(request).await;
         match &result.failure {
             Some(f) if matches!(f.kind, FailureKind::NotFound | FailureKind::Unavailable) => {
