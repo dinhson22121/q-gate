@@ -195,6 +195,33 @@ async fn non_json_output_becomes_an_error_with_stderr() {
 }
 
 #[tokio::test]
+async fn a_silent_exit_names_the_exit_code_or_signal() {
+    let dir = tempfile::tempdir().unwrap();
+    for (body, expected) in [("exit 3", "exit status: 3"), ("kill -9 $$", "signal: 9")] {
+        let bin = script(dir.path(), body);
+        let err = drive(&loop_for(&bin, Duration::from_secs(60)), &Recorder::new("x"), LIMITS).await.unwrap_err();
+        assert!(matches!(&err, LlmError::Unavailable(m) if m.contains(expected)), "{body}: {err:?}");
+    }
+}
+
+#[tokio::test]
+async fn tool_calls_may_last_as_long_as_the_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let body = format!(
+        "{MCP_CLIENT}\ncp \"$cfg\" {dir}/mcp.json\nenv > {dir}/env.txt\necho '{{\"result\":\"ok\"}}'",
+        dir = dir.path().display(),
+    );
+    let cli = loop_for(&script(dir.path(), &body), Duration::from_secs(90));
+
+    drive(&cli, &Recorder::new("report_result"), LIMITS).await.unwrap();
+
+    let config: Value = serde_json::from_slice(&std::fs::read(dir.path().join("mcp.json")).unwrap()).unwrap();
+    assert_eq!(config["mcpServers"][SERVER_NAME]["timeout"], 90_000);
+    let env = std::fs::read_to_string(dir.path().join("env.txt")).unwrap();
+    assert!(env.lines().any(|line| line == "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0"), "{env}");
+}
+
+#[tokio::test]
 async fn output_over_the_cap_is_an_error_instead_of_unbounded_memory() {
     let dir = tempfile::tempdir().unwrap();
     for stream in ["", ">&2"] {

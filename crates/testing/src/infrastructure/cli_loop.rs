@@ -1,5 +1,5 @@
 use std::pin::pin;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -22,6 +22,8 @@ use qgate_llm::{
 const FINISH_GRACE: Duration = Duration::from_secs(20);
 const OUTPUT_DRAIN: Duration = Duration::from_secs(2);
 const CALL_QUEUE: usize = 16;
+const AUTO_BACKGROUND_ENV: &str = "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS";
+const AUTO_BACKGROUND_OFF: &str = "0";
 
 #[derive(Debug, Clone)]
 pub struct CliToolLoop {
@@ -73,6 +75,7 @@ impl CliToolLoop {
         scrub_child_env(&mut command);
         command
             .args(args)
+            .env(AUTO_BACKGROUND_ENV, AUTO_BACKGROUND_OFF)
             .current_dir(cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -87,7 +90,7 @@ enum Ended {
     Finished,
     MaxTurns,
     Timeout,
-    Exited,
+    Exited(Option<ExitStatus>),
 }
 
 impl ToolLoop for CliToolLoop {
@@ -105,7 +108,7 @@ impl ToolLoop for CliToolLoop {
             .map_err(|e| LlmError::Unavailable(format!("cannot start the tool server: {e}")))?;
         let dir = tempfile::tempdir().map_err(|e| LlmError::Unavailable(format!("cannot create a work dir: {e}")))?;
         let config_path = dir.path().join("mcp.json");
-        std::fs::write(&config_path, server.mcp_config().to_string())
+        std::fs::write(&config_path, server.mcp_config(self.config.timeout).to_string())
             .map_err(|e| LlmError::Unavailable(format!("cannot write the MCP config: {e}")))?;
 
         let system_text = system.iter().map(|b| b.text.as_str()).collect::<Vec<_>>().join("\n\n");
@@ -124,7 +127,7 @@ impl ToolLoop for CliToolLoop {
         let stderr = read_all(child.stderr.take());
 
         let (ended, turns) = self.pump(&mut child, &mut calls, handler, limits).await;
-        if !matches!(ended, Ended::Exited) {
+        if !matches!(ended, Ended::Exited(_)) {
             let _ = child.kill().await;
         }
         let (stdout, stderr) = (collect(stdout).await?, collect(stderr).await?);
@@ -138,7 +141,7 @@ impl ToolLoop for CliToolLoop {
             Ended::Timeout => {
                 Err(LlmError::Unavailable(format!("claude did not finish within {:?}", self.config.timeout)))
             }
-            Ended::Exited => result.into_outcome(turns, &stderr),
+            Ended::Exited(status) => result.into_outcome(turns, &stderr, status),
         }
     }
 }
@@ -173,7 +176,7 @@ impl CliToolLoop {
                     });
                 }
                 Some(()) = in_flight.next(), if !in_flight.is_empty() => {}
-                _ = child.wait() => return (Ended::Exited, turns),
+                status = child.wait() => return (Ended::Exited(status.ok()), turns),
                 () = &mut deadline => {
                     let ended = if handler.finished() { Ended::Finished } else { Ended::Timeout };
                     return (ended, turns);
@@ -239,7 +242,11 @@ fn parse_result(stdout: &str) -> CliResult {
 }
 
 impl CliResult {
-    fn into_outcome(self, turns: u32, stderr: &str) -> Result<LoopOutcome, LlmError> {
+    fn into_outcome(self, turns: u32, stderr: &str, status: Option<ExitStatus>) -> Result<LoopOutcome, LlmError> {
+        if !self.parsed && stderr.trim().is_empty() {
+            let status = status.map_or_else(|| "unknown exit status".to_string(), |s| s.to_string());
+            return Err(LlmError::Unavailable(format!("claude ended without a result ({status})")));
+        }
         if !self.parsed {
             return Err(qgate_llm::classify_cli_failure(None, stderr));
         }

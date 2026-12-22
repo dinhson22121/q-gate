@@ -53,7 +53,7 @@ pub fn decide(outcome: ScenarioOutcome<'_>) -> TestResult {
     let language = outcome.language.as_str();
     let id = outcome.scenario.id.as_str();
     let (Some(target), Some(last)) = (outcome.target, outcome.runs.last()) else {
-        let note = with_remarks("the test was never run".into(), &outcome);
+        let note = with_remarks(with_explanation("the test was never run".into(), &outcome), &outcome);
         return inconclusive(id, language, UnverifiableReason::ToolError, note);
     };
     let evidence = assemble_evidence(&outcome, target, last);
@@ -62,9 +62,7 @@ pub fn decide(outcome: ScenarioOutcome<'_>) -> TestResult {
     if let Some(advisory) = outcome.advisory.filter(|a| *a != verdict) {
         note.push_str(&format!("; the agent reported {} (advisory only)", verdict_name(advisory)));
     }
-    if !outcome.explanation.trim().is_empty() {
-        note.push_str(&format!("; agent: {}", outcome.explanation.trim()));
-    }
+    let note = with_explanation(note, &outcome);
     TestResult {
         scenario_id: id.to_string(),
         language: language.to_string(),
@@ -141,6 +139,14 @@ fn setup_failure(run: &RawRun) -> String {
         Some(reason) => format!("the test command could not be started: {reason}"),
         None => "the test command could not be started".to_string(),
     }
+}
+
+fn with_explanation(mut note: String, outcome: &ScenarioOutcome<'_>) -> String {
+    let explanation = outcome.explanation.trim();
+    if !explanation.is_empty() {
+        note.push_str(&format!("; agent: {explanation}"));
+    }
+    note
 }
 
 fn with_remarks(mut note: String, outcome: &ScenarioOutcome<'_>) -> String {
@@ -349,6 +355,15 @@ mod tests {
         assert_eq!(result.language, "go");
         assert!(result.note.contains("never run"));
         assert_eq!(result.reason, Some(UnverifiableReason::ToolError));
+    }
+
+    #[test]
+    fn never_run_keeps_the_agents_explanation() {
+        let (scenario, target) = (scenario(), target());
+        let mut silent = outcome(&scenario, &target, &[]);
+        silent.explanation = " run_test was cut off ".into();
+        silent.remarks = vec!["loop stopped".into()];
+        assert_eq!(decide(silent).note, "the test was never run; agent: run_test was cut off; loop stopped");
     }
 
     #[test]
