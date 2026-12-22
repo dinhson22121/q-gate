@@ -5,10 +5,13 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::application::{Allowlist, AllowlistSink, AllowlistSource, BlockedHostsSource, BlockedLog};
+use crate::application::{
+    Allowlist, AllowlistSink, AllowlistSource, BlockedHostsSource, BlockedLog, GrantSink, GrantSource, ProxyGrant,
+};
 
 const ALLOWLIST_FILE: &str = "allowlist.json";
 const BLOCKED_FILE: &str = "blocked.json";
+const GRANT_FILE: &str = "grant.json";
 const MAX_FILE_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone)]
@@ -58,6 +61,29 @@ impl AllowlistSource for ExchangeDir {
 impl BlockedHostsSource for ExchangeDir {
     fn load(&self) -> BlockedLog {
         self.read(BLOCKED_FILE).unwrap_or_default()
+    }
+}
+
+impl GrantSink for ExchangeDir {
+    fn set_grant(&self, grant: &ProxyGrant) -> std::io::Result<()> {
+        grant.validate().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+        self.write(GRANT_FILE, grant)
+    }
+
+    fn clear_grant(&self) -> std::io::Result<()> {
+        match std::fs::remove_file(self.dir.join(GRANT_FILE)) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl GrantSource for ExchangeDir {
+    fn current_grant(&self) -> Option<ProxyGrant> {
+        let grant = self.read::<ProxyGrant>(GRANT_FILE)?;
+        grant.validate().ok()?;
+        Some(grant)
     }
 }
 

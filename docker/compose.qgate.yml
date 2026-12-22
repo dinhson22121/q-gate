@@ -200,6 +200,8 @@ services:
     networks:
       - runner
       - egress
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     user: "${QGATE_UID:-1000}:${QGATE_GID:-1000}"
     read_only: true
     tmpfs:

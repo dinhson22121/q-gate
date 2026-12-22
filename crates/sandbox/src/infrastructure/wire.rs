@@ -64,6 +64,7 @@ mod tests {
                 env: BTreeMap::new(),
                 timeout_ms: 5,
                 max_output_bytes: 10,
+                ..ExecRequest::default()
             },
         };
         let mut buffer = Vec::new();

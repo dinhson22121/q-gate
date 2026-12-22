@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_TIMEOUT_MS: u64 = 6 * 60 * 60 * 1000;
 pub const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+pub const MAX_STDIN_BYTES: usize = 256 * 1024;
 const MAX_ARGS: usize = 1024;
 const MAX_ENV_VARS: usize = 256;
 const MAX_STRING_BYTES: usize = 64 * 1024;
@@ -53,13 +54,17 @@ pub const INHERITED_ENV_VARS: &[&str] = &[
     "no_proxy",
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExecRequest {
     pub argv: Vec<String>,
     pub cwd: PathBuf,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    #[serde(default)]
+    pub stdin: Option<String>,
+    #[serde(default)]
+    pub capture_stdout: bool,
     pub timeout_ms: u64,
     pub max_output_bytes: usize,
 }
@@ -83,6 +88,8 @@ pub struct ExecFailure {
 pub struct ExecResult {
     pub exit_code: Option<i32>,
     pub output_tail: String,
+    #[serde(default)]
+    pub stdout: String,
     pub timed_out: bool,
     pub duration_ms: u64,
     #[serde(default)]
@@ -129,6 +136,11 @@ pub fn validate(request: &ExecRequest) -> Result<(), String> {
     if request.max_output_bytes == 0 || request.max_output_bytes > MAX_OUTPUT_BYTES {
         return Err(format!("max_output_bytes must be between 1 and {MAX_OUTPUT_BYTES}"));
     }
+    if let Some(stdin) = &request.stdin
+        && (stdin.len() > MAX_STDIN_BYTES || stdin.contains('\0'))
+    {
+        return Err(format!("stdin must not contain NUL bytes or exceed {MAX_STDIN_BYTES} bytes"));
+    }
     Ok(())
 }
 
@@ -151,6 +163,7 @@ mod tests {
             env: BTreeMap::new(),
             timeout_ms: 1000,
             max_output_bytes: 8192,
+            ..ExecRequest::default()
         }
     }
 

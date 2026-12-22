@@ -53,6 +53,7 @@ impl ProcessCheckRunner {
             env: Default::default(),
             timeout_ms: spec.timeout_secs.max(1).saturating_mul(MILLIS_PER_SEC),
             max_output_bytes: TAIL_MAX_BYTES,
+            ..ExecRequest::default()
         };
         outcome_of(self.backend.execute(request).await, spec.timeout_secs)
     }

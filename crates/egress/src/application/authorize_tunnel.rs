@@ -1,10 +1,19 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-use super::{AllowlistSource, HostResolver};
-use crate::domain::{BlockReason, INVALID_HOST, is_public, normalize_host};
+use super::{AllowlistSource, GrantSource, HostResolver};
+use crate::domain::{
+    BlockReason, GrantRule, INVALID_HOST, is_metadata_address, is_public, normalize_grant_host, normalize_host,
+};
 
 const HTTPS_PORT: u16 = 443;
+
+struct NoGrant;
+impl GrantSource for NoGrant {
+    fn current_grant(&self) -> Option<crate::domain::ProxyGrant> {
+        None
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
@@ -14,17 +23,26 @@ pub enum Refusal {
 
 pub struct AuthorizeTunnel {
     allowlist: Arc<dyn AllowlistSource>,
+    grants: Arc<dyn GrantSource>,
     resolver: Arc<dyn HostResolver>,
 }
 
 impl AuthorizeTunnel {
     pub fn new(allowlist: Arc<dyn AllowlistSource>, resolver: Arc<dyn HostResolver>) -> Self {
-        Self { allowlist, resolver }
+        Self { allowlist, grants: Arc::new(NoGrant), resolver }
+    }
+
+    pub fn with_grants(mut self, grants: Arc<dyn GrantSource>) -> Self {
+        self.grants = grants;
+        self
     }
 
     pub async fn execute(&self, authority: &str) -> Result<Vec<SocketAddr>, Refusal> {
-        let (name, port) = authority.rsplit_once(':').unwrap_or((authority, ""));
-        let port: u16 = port.parse().unwrap_or(0);
+        let (name, port) = split_authority(authority);
+        let now = chrono::Utc::now().timestamp();
+        if let Some(rule) = self.grants.current_grant().and_then(|g| g.match_connect(name, port, now).cloned()) {
+            return self.resolve_granted(name, port, &rule).await;
+        }
         let Some(host) = normalize_host(name) else {
             return Err(Refusal::Blocked { host: INVALID_HOST.into(), port, reason: BlockReason::InvalidHost });
         };
@@ -44,6 +62,47 @@ impl AuthorizeTunnel {
         }
         Ok(addresses)
     }
+
+    pub async fn authorize_plain_http(&self, raw_host: &str, port: u16) -> Result<Vec<SocketAddr>, Refusal> {
+        let now = chrono::Utc::now().timestamp();
+        let Some(rule) = self.grants.current_grant().and_then(|g| g.match_plain_http(raw_host, port, now).cloned())
+        else {
+            let host = normalize_grant_host(raw_host).unwrap_or_else(|| INVALID_HOST.into());
+            return Err(Refusal::Blocked { host, port, reason: BlockReason::PlainHttp });
+        };
+        self.resolve_granted(raw_host, port, &rule).await
+    }
+
+    async fn resolve_granted(&self, raw_host: &str, port: u16, rule: &GrantRule) -> Result<Vec<SocketAddr>, Refusal> {
+        let Some(host) = normalize_grant_host(raw_host) else {
+            return Err(Refusal::Blocked { host: INVALID_HOST.into(), port, reason: BlockReason::InvalidHost });
+        };
+        let addresses = if let Ok(ip) = host.parse::<IpAddr>() {
+            vec![SocketAddr::new(ip, port)]
+        } else {
+            self.resolver.resolve(&host, port).await.unwrap_or_default()
+        };
+        if addresses.is_empty() {
+            return Err(Refusal::Unresolvable { host });
+        }
+        if addresses.iter().any(|a| is_metadata_address(a.ip())) {
+            return Err(Refusal::Blocked { host, port, reason: BlockReason::InternalAddress });
+        }
+        if !rule.allow_internal && addresses.iter().any(|a| !is_public(a.ip())) {
+            return Err(Refusal::Blocked { host, port, reason: BlockReason::InternalAddress });
+        }
+        Ok(addresses)
+    }
+}
+
+fn split_authority(authority: &str) -> (&str, u16) {
+    if let Some(rest) = authority.strip_prefix('[')
+        && let Some((host, after)) = rest.split_once("]:")
+    {
+        return (host, after.parse().unwrap_or(0));
+    }
+    let (name, port) = authority.rsplit_once(':').unwrap_or((authority, ""));
+    (name, port.parse().unwrap_or(0))
 }
 
 #[cfg(test)]

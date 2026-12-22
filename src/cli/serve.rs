@@ -24,11 +24,15 @@ use qgate_changeover::application::ChangeoverService;
 use qgate_changeover::infrastructure::SqliteJobStore;
 use qgate_clis::{ClisApiState, router as clis_router};
 use qgate_conventions::{RulebookApiState, router as rulebook_router};
+use qgate_egress::application::GrantSink;
 use qgate_egress::{EgressApiState, router as egress_router};
 use qgate_eval::infrastructure::SqliteEvalStore;
 use qgate_eval::{EvalApiState, router as eval_router};
-use qgate_evidence::application::{ManageEnvironments, RecordRuns};
-use qgate_evidence::infrastructure::{FsEvidenceFolder, SqliteEnvironmentStore, SqliteRunStore};
+use qgate_evidence::application::{EvidenceComponentManager, EvidenceError, ManageEnvironments, RecordRuns, RunFlow};
+use qgate_evidence::infrastructure::component_installer::{DEFAULT_FLOW_RUNNER_DIR, DEFAULT_INSTALLER_SCRIPT};
+use qgate_evidence::infrastructure::{
+    FsEvidenceFolder, SandboxFlowExecutor, ScriptComponentInstaller, SqliteEnvironmentStore, SqliteRunStore,
+};
 use qgate_evidence::{EvidenceApiState, RunsApiState, router as evidence_router, runs_router as evidence_runs_router};
 use qgate_feedback::application::{CriterionVerifications, FeedbackService};
 use qgate_feedback::infrastructure::SqliteFeedbackStore;
@@ -70,6 +74,9 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         .context("another qgate service is already running")?;
     let history = context.open_history()?;
     sweep_stale_snapshots(&context.work_dir());
+    if let Some(egress_dir) = context.egress_dir() {
+        let _ = egress_dir.clear_grant();
+    }
     let server = context.server();
     let addr = server.dashboard.bind_addr()?;
     let dashboard_link = dashboard_url(&context)?;
@@ -104,6 +111,34 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     let evidence_runs = Arc::new(RecordRuns::new(
         Arc::new(SqliteRunStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?),
         Arc::new(FsEvidenceFolder::from_env()),
+    ));
+    let toolchains_dir = std::env::var_os("QGATE_TOOLCHAINS_DIR")
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("/toolchains"), PathBuf::from);
+    let in_container = std::env::var_os("QGATE_RUNNER_SOCKET").is_some();
+    let evidence_component = EvidenceComponentManager::new(Arc::new(ScriptComponentInstaller::new(
+        toolchains_dir,
+        PathBuf::from(DEFAULT_INSTALLER_SCRIPT),
+        PathBuf::from(DEFAULT_FLOW_RUNNER_DIR),
+        in_container,
+    )));
+    let flow_executor = Arc::new(SandboxFlowExecutor::new(
+        context.raw_exec_backend(),
+        {
+            let component = evidence_component.clone();
+            Arc::new(move || {
+                component
+                    .runtime()
+                    .ok_or_else(|| EvidenceError::ComponentUnavailable("enable Evidence in Settings first".into()))
+            })
+        },
+        context.work_dir(),
+    ));
+    let _evidence_flow_runner = Arc::new(RunFlow::new(
+        flow_executor,
+        context.egress_dir().map(|dir| Arc::new(dir) as Arc<dyn GrantSink>),
+        context.runner_gate.clone(),
+        in_container,
     ));
     let feedback = Arc::new(FeedbackService::new(feedback_store.clone()));
     let criteria = Arc::new(CriterionVerifications::new(feedback_store));
@@ -167,7 +202,9 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
                 hosts.clone(),
                 token.clone(),
             )))
-            .merge(evidence_router(EvidenceApiState::new(environments, hosts.clone(), token.clone())))
+            .merge(evidence_router(
+                EvidenceApiState::new(environments, hosts.clone(), token.clone()).with_component(evidence_component),
+            ))
             .merge(evidence_runs_router(RunsApiState::new(evidence_runs)))
             .merge(eval_router(EvalApiState::new(
                 eval_store,

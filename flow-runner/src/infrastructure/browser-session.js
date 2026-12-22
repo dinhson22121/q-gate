@@ -8,7 +8,11 @@ const TRACE_NAME = 'trace.zip';
 const RAW_VIDEO_DIR = '.video-raw';
 
 export async function openBrowserSession(chromium, { outputDir, allowedHosts, timeoutMs, log }) {
-  const browser = await chromium.launch({ headless: true, args: [resolverRules(allowedHosts)] });
+  const args = [resolverRules(allowedHosts), '--disable-dev-shm-usage'];
+  if (process.env.FLOW_RUNNER_IN_CONTAINER === '1') {
+    args.push('--no-sandbox');
+  }
+  const browser = await chromium.launch({ headless: true, args });
   try {
     return await startSession(browser, { outputDir, allowedHosts, timeoutMs, log });
   } catch (error) {
