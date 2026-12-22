@@ -11,7 +11,7 @@
 @media (max-width: 480px) { main { padding-left: 0; padding-right: 0; } }
 .hint { color: var(--muted); font-size: 14px; margin: -2px 0 14px; }
 .search-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 0 0 12px; }
-.search-field { flex: 0 1 33%; min-width: 240px; display: flex; align-items: center; gap: 10px; margin: 0; padding: 0 14px; border: 1.5px solid var(--border); border-radius: 12px; background: var(--input-bg); color: var(--muted); }
+.search-field { flex: 0 1 33%; min-width: 240px; display: flex; flex-direction: row; align-items: center; gap: 10px; margin: 0; padding: 0 14px; border: 1.5px solid var(--border); border-radius: 12px; background: var(--input-bg); color: var(--muted); }
 .search-field:focus-within { border-color: var(--primary); }
 .search-field input { flex: 1; min-width: 0; height: 44px; padding: 0; border: 0; background: none; font-size: 16px; outline: none; color: var(--text); }
 .search-bar button { display: inline-flex; align-items: center; gap: 8px; height: 46px; padding: 0 16px; font-size: 15px; }
@@ -456,7 +456,9 @@
     }, selectedCount ? "Import selected (" + selectedCount + ")" : "Import selected");
 
     const meta = el("div", { class: "discover-meta" },
-      el("span", {}, d.data.total + " match" + (d.data.total === 1 ? "" : "es") + " for \u201c" + d.query + "\u201d"),
+      el("span", {}, d.query
+        ? d.data.total + " match" + (d.data.total === 1 ? "" : "es") + " for \u201c" + d.query + "\u201d"
+        : d.data.total + (d.data.total === 1 ? " repository" : " repositories")),
       el("div", { class: "discover-actions" }, importSelectedBtn));
 
     const rows = repos.map((repo) => {
