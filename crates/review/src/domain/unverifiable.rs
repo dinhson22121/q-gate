@@ -139,6 +139,13 @@ pub fn collect_unverifiable(
             message,
             false,
         )),
+        SkipReason::TooLarge => Some(Unverifiable::new(
+            UnverifiableSubject::File,
+            &s.path,
+            UnverifiableReason::ReviewFailed,
+            "the file is over the size limit for a review",
+            false,
+        )),
         _ => None,
     });
     criteria.chain(tests).chain(files).collect()
