@@ -553,7 +553,7 @@ mod tests {
         assert!(!forwarded.to_ascii_lowercase().contains("x-secret-hop"), "{forwarded}");
         assert!(forwarded.contains("X-Keep: yes\r\n"), "{forwarded}");
 
-        let head80 = parse_head(b"GET http://example.com/a HTTP/1.1\r\nHost: spoof\r\n", Vec::new()).unwrap();
+        let head80 = parse_head(b"GET http://example.com/a HTTP/1.1\r\nHost: spoof", Vec::new()).unwrap();
         let req80 = build_plain_http_request(&head80, "example.com", 80, "/a");
         assert!(req80.contains("Host: example.com\r\n"), "{req80}");
         assert!(!req80.contains("example.com:80"), "{req80}");
@@ -565,12 +565,13 @@ mod tests {
 
         let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let up_port = upstream.local_addr().unwrap().port();
+        let (request_arrived, arrived) = tokio::sync::oneshot::channel();
         let up_task = tokio::spawn(async move {
-            let (mut c1, _) = upstream.accept().await.unwrap();
-            let (mut c2, _) = upstream.accept().await.unwrap();
-            let mut b1 = [0u8; 64];
-            let mut b2 = [0u8; 256];
-            let _ = tokio::join!(c1.read(&mut b1), c2.read(&mut b2));
+            let (_tunnelled, _) = upstream.accept().await.unwrap();
+            let (mut plain, _) = upstream.accept().await.unwrap();
+            let mut request = [0u8; 256];
+            plain.read(&mut request).await.unwrap();
+            request_arrived.send(()).unwrap();
             tokio::time::sleep(Duration::from_secs(5)).await;
         });
 
@@ -604,6 +605,8 @@ mod tests {
             )
             .await
             .unwrap();
+
+        arrived.await.unwrap();
 
         let grant2 = ProxyGrant { run_id: "ev-close-2".into(), ..grant1.clone() };
         proxy.exchange.set_grant(&grant2).unwrap();
