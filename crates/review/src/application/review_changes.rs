@@ -250,7 +250,7 @@ where
         let (reviewable, mut skipped) = self.select(changes.files);
         let human = self.human_inputs(requirements.as_ref()).await;
         if reviewable.is_empty() {
-            let mut report = self.empty_report(skipped, requirements, &human);
+            let mut report = self.empty_report(skipped, requirements, &human).await;
             report.notes = source_notes;
             report.ticket = ticket;
             return Ok(report);
@@ -315,7 +315,7 @@ where
             notes.extend(retry.note);
             requirements_report = Some(apply_human_marks(retry.report, &human));
         }
-        let incomplete = skipped.iter().any(|s| matches!(s.reason, SkipReason::ReviewFailed(_)));
+        let incomplete = skipped.iter().any(|s| s.reason.leaves_review_incomplete());
         let agent_report = agent_report.map(|report| {
             let mut report = verify_agent_report(&change_set, report);
             report.notes.extend(callers.notes.iter().cloned());
@@ -353,7 +353,7 @@ where
         })
     }
 
-    fn empty_report(
+    async fn empty_report(
         &self,
         skipped: Vec<SkippedFile>,
         requirements: Option<Requirements>,
@@ -362,11 +362,12 @@ where
         let requirements_report =
             requirements.map(|r| apply_human_marks(verify_assessments(&ChangeSet::default(), r, Vec::new()), human));
         let unverifiable = collect_unverifiable(requirements_report.as_ref(), None, &skipped);
+        let checks = self.checks.run(&self.settings.checks).await;
         let gate = self.effective_gate().decide(GateInput {
             findings: &[],
             requirements: requirements_report.as_ref(),
-            checks: &[],
-            incomplete: false,
+            checks: &checks,
+            incomplete: skipped.iter().any(|s| s.reason.leaves_review_incomplete()),
             agents: None,
         });
         ReviewReport {
@@ -375,7 +376,7 @@ where
             findings: Vec::new(),
             rejected: Vec::new(),
             requirements: requirements_report,
-            checks: Vec::new(),
+            checks,
             agents: None,
             ticket: None,
             gate,
@@ -866,6 +867,49 @@ mod tests {
         assert!(!report.gate.passed, "an unaddressed acceptance criterion blocks under the strict policy");
         assert_eq!(report.gate.unmet_criteria, vec!["AC-1"]);
         assert_eq!(report.estimated_cost_usd, None);
+    }
+
+    fn failed_check() -> CheckResult {
+        CheckResult {
+            name: "go test".into(),
+            required: true,
+            outcome: CheckOutcome::Failed,
+            exit_code: Some(1),
+            duration_ms: 5,
+            output_tail: "FAIL".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn checks_still_decide_the_gate_when_no_file_is_reviewable() {
+        let mut deleted = go_file("gone.go");
+        deleted.status = ChangeStatus::Deleted;
+        let source = FakeSource(ChangeSet { files: vec![deleted], notes: Vec::new() });
+        let checks = FakeChecks(vec![failed_check()]);
+        let use_case = ReviewChanges::new(source, FakeReviewer::new(vec![]), checks, sequential()).unwrap();
+
+        let report = use_case.execute(None, &NoProgress).await.unwrap();
+
+        assert_eq!(report.checks, vec![failed_check()]);
+        assert!(!report.gate.passed);
+        assert!(!report.gate.incomplete, "a deleted file needs no review");
+    }
+
+    #[tokio::test]
+    async fn a_file_too_large_to_review_keeps_the_gate_from_passing() {
+        let large = || file("big.go", 1, vec![added(1, "x")], Some(&"x".repeat(50)));
+        let settings = || ReviewSettings { max_file_bytes: 25, ..sequential() };
+
+        let alone = use_case(vec![large()], FakeReviewer::new(vec![]), settings());
+        let report = alone.execute(None, &NoProgress).await.unwrap();
+        assert!(report.gate.incomplete && !report.gate.passed);
+
+        let reviewer = FakeReviewer::new(vec![Ok(output(vec![], 0.01))]);
+        let mixed = use_case(vec![go_file("a.go"), large()], reviewer, settings());
+        let report = mixed.execute(None, &NoProgress).await.unwrap();
+        assert_eq!(report.files_reviewed, vec!["a.go"]);
+        assert!(report.gate.incomplete && !report.gate.passed);
+        assert_eq!(report.unverifiable[0].subject, UnverifiableSubject::File);
     }
 
     #[tokio::test]

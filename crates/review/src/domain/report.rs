@@ -39,6 +39,10 @@ pub enum SkipReason {
 }
 
 impl SkipReason {
+    pub fn leaves_review_incomplete(&self) -> bool {
+        matches!(self, Self::TooLarge | Self::ReviewFailed(_))
+    }
+
     pub fn describe(&self) -> String {
         match self {
             Self::Deleted => "deleted".into(),
@@ -99,7 +103,7 @@ pub struct ReviewReport {
 
 impl ReviewReport {
     pub fn is_incomplete(&self) -> bool {
-        self.skipped.iter().any(|s| matches!(s.reason, SkipReason::ReviewFailed(_)))
+        self.skipped.iter().any(|s| s.reason.leaves_review_incomplete())
     }
 }
 
@@ -119,7 +123,7 @@ mod tests {
     }
 
     #[test]
-    fn report_is_incomplete_only_when_a_review_failed() {
+    fn report_is_incomplete_only_when_a_file_was_left_unreviewed() {
         let mut report = ReviewReport {
             files_reviewed: vec![],
             skipped: vec![SkippedFile { path: "a".into(), reason: SkipReason::Binary }],
