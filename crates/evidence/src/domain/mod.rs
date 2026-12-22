@@ -1,3 +1,4 @@
+pub mod artifact;
 pub mod component;
 pub mod environment;
 mod environment_rules;

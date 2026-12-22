@@ -4,6 +4,7 @@ use std::sync::Mutex;
 use chrono::TimeZone;
 
 use super::*;
+use crate::domain::artifact::FileKind;
 use crate::domain::run::{RunError, RunStatus};
 
 #[derive(Default)]
@@ -41,6 +42,9 @@ struct FakeFolder {
     created: Mutex<Vec<String>>,
     parts: Mutex<Vec<(String, String, PathBuf)>>,
     summaries: Mutex<Vec<(String, serde_json::Value)>>,
+    files: Vec<EvidenceFile>,
+    listed: Mutex<Vec<(String, String)>>,
+    opened: Mutex<Vec<(String, String, String)>>,
 }
 
 impl FakeFolder {
@@ -51,6 +55,9 @@ impl FakeFolder {
             created: Mutex::default(),
             parts: Mutex::default(),
             summaries: Mutex::default(),
+            files: vec![EvidenceFile { name: "01-open.png".into(), kind: FileKind::Png, size: 4 }],
+            listed: Mutex::default(),
+            opened: Mutex::default(),
         })
     }
 
@@ -85,6 +92,21 @@ impl EvidenceFolder for FakeFolder {
     fn write_summary(&self, run_dir: &str, summary: &[u8]) -> Result<(), EvidenceError> {
         self.summaries.lock().unwrap().push((run_dir.into(), serde_json::from_slice(summary).unwrap()));
         Ok(())
+    }
+
+    fn list_part_files(&self, run_dir: &str, part: &str) -> Result<Vec<EvidenceFile>, EvidenceError> {
+        self.listed.lock().unwrap().push((run_dir.into(), part.into()));
+        Ok(self.files.clone())
+    }
+
+    fn open_file(&self, run_dir: &str, part: &str, name: &FileName) -> Result<OpenedFile, EvidenceError> {
+        self.opened.lock().unwrap().push((run_dir.into(), part.into(), name.as_str().into()));
+        if self.files.iter().any(|file| file.name == name.as_str()) {
+            let file = tempfile::tempfile().unwrap();
+            Ok(OpenedFile { file, kind: name.kind(), size: 0 })
+        } else {
+            Err(EvidenceError::FileNotFound)
+        }
     }
 }
 
@@ -210,4 +232,37 @@ fn the_storage_report_explains_what_to_do() {
     assert_eq!((report.status, report.ready), ("missing", false));
     assert!(report.message.contains("PLAYWRIGHT_EVIDENCE_PATH"));
     assert!(EvidenceError::StorageUnavailable(StorageStatus::NotWritable).to_string().contains("QGATE_UID"));
+}
+
+#[test]
+fn a_run_lists_each_part_with_its_outcome_and_files() {
+    let folder = FakeFolder::with(StorageStatus::Ready);
+    let (runs, _) = service(folder.clone());
+    let run = runs.start(request(&["SHOP-13", "E2E"]), at(0)).unwrap();
+    runs.record_part(run.id(), 0, PartOutcome::Passed, Path::new("/x")).unwrap();
+
+    let parts = runs.files(run.id()).unwrap();
+
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].label.dir_name(), "SHOP-13");
+    assert_eq!(parts[0].outcome, Some(PartOutcome::Passed));
+    assert_eq!(parts[1].outcome, None);
+    assert_eq!(parts[0].files[0].name, "01-open.png");
+    assert_eq!(folder.listed.lock().unwrap()[0], (run.folder().to_string(), "SHOP-13".to_string()));
+    assert_eq!(runs.files(9), Err(EvidenceError::RunNotFound));
+}
+
+#[test]
+fn a_file_opens_only_for_a_part_of_the_run_with_a_served_name() {
+    let folder = FakeFolder::with(StorageStatus::Ready);
+    let (runs, _) = service(folder.clone());
+    let run = runs.start(request(&["SHOP-13"]), at(0)).unwrap();
+
+    assert!(runs.open_file(run.id(), "SHOP-13", "01-open.png").is_ok());
+    assert_eq!(folder.opened.lock().unwrap()[0].2, "01-open.png");
+    assert!(matches!(runs.open_file(run.id(), "SHOP-13", "01-open.html"), Err(EvidenceError::InvalidFile(_))));
+    assert!(matches!(runs.open_file(run.id(), "../SHOP-13", "01-open.png"), Err(EvidenceError::PartNotFound)));
+    assert!(matches!(runs.open_file(run.id(), "SHOP-13", "missing.png"), Err(EvidenceError::FileNotFound)));
+    assert!(matches!(runs.open_file(9, "SHOP-13", "01-open.png"), Err(EvidenceError::RunNotFound)));
+    assert_eq!(folder.opened.lock().unwrap().len(), 2, "rejected requests never reach the folder");
 }
