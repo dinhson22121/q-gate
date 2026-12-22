@@ -27,9 +27,9 @@ use qgate_conventions::{RulebookApiState, router as rulebook_router};
 use qgate_egress::{EgressApiState, router as egress_router};
 use qgate_eval::infrastructure::SqliteEvalStore;
 use qgate_eval::{EvalApiState, router as eval_router};
-use qgate_evidence::application::ManageEnvironments;
-use qgate_evidence::infrastructure::SqliteEnvironmentStore;
-use qgate_evidence::{EvidenceApiState, router as evidence_router};
+use qgate_evidence::application::{ManageEnvironments, RecordRuns};
+use qgate_evidence::infrastructure::{FsEvidenceFolder, SqliteEnvironmentStore, SqliteRunStore};
+use qgate_evidence::{EvidenceApiState, RunsApiState, router as evidence_router, runs_router as evidence_runs_router};
 use qgate_feedback::application::{CriterionVerifications, FeedbackService};
 use qgate_feedback::infrastructure::SqliteFeedbackStore;
 use qgate_feedback::{FeedbackApiState, router as feedback_router};
@@ -101,6 +101,10 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     let environments = Arc::new(ManageEnvironments::new(Arc::new(SqliteEnvironmentStore::open(
         context.paths.data_dir.join(HISTORY_DB_FILE),
     )?)));
+    let evidence_runs = Arc::new(RecordRuns::new(
+        Arc::new(SqliteRunStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?),
+        Arc::new(FsEvidenceFolder::from_env()),
+    ));
     let feedback = Arc::new(FeedbackService::new(feedback_store.clone()));
     let criteria = Arc::new(CriterionVerifications::new(feedback_store));
     let runtime = WatchRuntime::new(&server, context.paths.config_dir.join(REPOS_FILE));
@@ -164,6 +168,7 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
                 token.clone(),
             )))
             .merge(evidence_router(EvidenceApiState::new(environments, hosts.clone(), token.clone())))
+            .merge(evidence_runs_router(RunsApiState::new(evidence_runs)))
             .merge(eval_router(EvalApiState::new(
                 eval_store,
                 Arc::new(ContextProvenance::new(context.clone())),

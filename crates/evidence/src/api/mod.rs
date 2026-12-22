@@ -1,5 +1,6 @@
 mod guard;
 mod handlers;
+mod runs;
 
 use std::sync::Arc;
 
@@ -12,6 +13,7 @@ use crate::application::ManageEnvironments;
 use qgate_web::{ApiToken, MutationGuard};
 
 pub use guard::{REQUEST_HEADER, REQUEST_HEADER_VALUE};
+pub use runs::{RunsApiState, runs_router};
 
 pub const MAX_BODY_BYTES: usize = 16 * 1024;
 

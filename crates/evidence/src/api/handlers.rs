@@ -23,7 +23,7 @@ impl ApiError {
         Self(Box::new(error_response(status, message)))
     }
 
-    fn bad_request(message: &str) -> Self {
+    pub(super) fn bad_request(message: &str) -> Self {
         Self::new(StatusCode::BAD_REQUEST, message)
     }
 
@@ -44,6 +44,9 @@ impl From<EvidenceError> for ApiError {
             EvidenceError::Invalid(error) => Self::bad_request(&error.to_string()),
             EvidenceError::NotFound => Self::new(StatusCode::NOT_FOUND, "environment not found"),
             EvidenceError::NameTaken => Self::new(StatusCode::CONFLICT, "an environment with this name already exists"),
+            EvidenceError::InvalidRun(error) => Self::bad_request(&error.to_string()),
+            EvidenceError::RunNotFound => Self::new(StatusCode::NOT_FOUND, "evidence run not found"),
+            EvidenceError::StorageUnavailable(status) => Self::new(StatusCode::CONFLICT, status.describe()),
             EvidenceError::Storage(detail) => {
                 eprintln!("qgate evidence: {detail}");
                 Self::internal()
@@ -52,7 +55,7 @@ impl From<EvidenceError> for ApiError {
     }
 }
 
-async fn blocking<T, F>(work: F) -> Result<T, ApiError>
+pub(super) async fn blocking<T, F>(work: F) -> Result<T, ApiError>
 where
     T: Send + 'static,
     F: FnOnce() -> Result<T, EvidenceError> + Send + 'static,

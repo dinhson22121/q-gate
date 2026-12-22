@@ -82,6 +82,7 @@ create_env_file() {
   cp "$QGATE_HOME/qgate.env.example" "$tmp"
   set_env_value "$tmp" REPOS_PATH "$repos"
   set_env_value "$tmp" REVIEWS_PATH "$QGATE_HOME/reviews"
+  set_env_value "$tmp" PLAYWRIGHT_EVIDENCE_PATH "$QGATE_HOME/evidence"
   set_env_value "$tmp" QGATE_UID "$(id -u)"
   set_env_value "$tmp" QGATE_GID "$(id -g)"
   if [ -n "${QGATE_VERSION:-}" ]; then
@@ -104,7 +105,8 @@ prepare_host_dirs() {
   repos=$(env_value REPOS_PATH)
   [ -n "$repos" ] && [ -d "$repos" ] || die "REPOS_PATH in $QGATE_HOME/qgate.env must be an existing folder (got '$repos')."
   reviews=$(env_value REVIEWS_PATH)
-  mkdir -p "${reviews:-$QGATE_HOME/reviews}" "$QGATE_HOME/config"
+  evidence=$(env_value PLAYWRIGHT_EVIDENCE_PATH)
+  mkdir -p "${reviews:-$QGATE_HOME/reviews}" "${evidence:-$QGATE_HOME/evidence}" "$QGATE_HOME/config"
 }
 
 # The first start installs toolchains before the dashboard comes up, so /healthz can take minutes.
