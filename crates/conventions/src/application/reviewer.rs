@@ -5,13 +5,14 @@ use futures::future::BoxFuture;
 use futures::{StreamExt, stream};
 
 use super::changes::plan_batches;
-use super::ports::{CheckRequest, ConventionsError, ViolationDraft};
+use super::ports::{CheckRequest, ConventionsError, RuleModel, ViolationDraft};
 use super::service::RulebookService;
 use crate::domain::evidence::{ChangedFile, quote_in_added_code};
-use crate::domain::rulebook::{Rule, RuleStatus, Rulebook};
+use crate::domain::rulebook::{Rule, RuleStatus};
 use crate::domain::scope::{rule_applies, select_rules};
 use qgate_review::application::agent_ports::{AgentError, AgentInput, ArchitectureReview, ArchitectureReviewer};
 use qgate_review::application::{RuleAssessment, RuleComplianceStatus, RuleViolation, UncheckedFile};
+use qgate_review::domain::change_set::FileChange;
 
 const PARALLEL_BATCHES: usize = 3;
 
@@ -32,14 +33,18 @@ impl RulebookReviewer {
         if paths.is_empty() {
             return Ok(ArchitectureReview::default());
         }
-        let rulebook = self.service.current(input.repo_root, self.refresh_days).await?;
+        let rulebook = self.service.effective(input.repo_root, self.refresh_days).await?;
         let usable: Vec<Rule> =
             rulebook.rules.iter().filter(|r| r.is_usable(self.use_inferred_rules)).cloned().collect();
         let selected = select_rules(&usable, &paths, self.use_inferred_rules);
         if selected.is_empty() {
             return Ok(ArchitectureReview::default());
         }
-        let checks: Vec<_> = plan.batches.iter().map(|batch| self.check_batch(&rulebook, &usable, batch)).collect();
+        let checks: Vec<_> = plan
+            .batches
+            .iter()
+            .map(|batch| check_files(self.service.model(), &usable, self.use_inferred_rules, batch))
+            .collect();
         let results: Vec<_> = stream::iter(checks).buffered(PARALLEL_BATCHES).collect().await;
 
         let mut violations = Vec::new();
@@ -69,23 +74,37 @@ impl RulebookReviewer {
         let assessments = assess_rules(&selected, &violations, &unchecked);
         Ok(ArchitectureReview { violations, assessments, unchecked, notes })
     }
+}
 
-    async fn check_batch(
-        &self,
-        rulebook: &Rulebook,
-        usable: &[Rule],
-        files: &[ChangedFile],
-    ) -> Result<Vec<RuleViolation>, ConventionsError> {
-        let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
-        let rules = select_rules(usable, &paths, self.use_inferred_rules);
-        if rules.is_empty() {
-            return Ok(Vec::new());
+impl RulebookService {
+    pub async fn check_rule(&self, rule: &Rule, files: &[FileChange]) -> Result<Vec<RuleViolation>, ConventionsError> {
+        let rules = [Rule { status: RuleStatus::Approved, ..rule.clone() }];
+        let plan = plan_batches(files);
+        if !plan.unchecked.is_empty() {
+            return Err(ConventionsError::Model(format!("too large to check: {}", plan.unchecked.join(", "))));
         }
-        let selected: Vec<&str> = rules.iter().map(|r| r.id.as_str()).collect();
-        let request = CheckRequest { rules: usable, selected: &selected, files };
-        let drafts = self.service.model().find_violations(request).await?;
-        Ok(ground_violations(rulebook, &selected, files, drafts))
+        let mut violations = Vec::new();
+        for batch in &plan.batches {
+            violations.extend(check_files(self.model(), &rules, false, batch).await?);
+        }
+        Ok(violations)
     }
+}
+
+async fn check_files(
+    model: &dyn RuleModel,
+    usable: &[Rule],
+    use_inferred_rules: bool,
+    files: &[ChangedFile],
+) -> Result<Vec<RuleViolation>, ConventionsError> {
+    let paths: Vec<&str> = files.iter().map(|f| f.path.as_str()).collect();
+    let rules = select_rules(usable, &paths, use_inferred_rules);
+    if rules.is_empty() {
+        return Ok(Vec::new());
+    }
+    let selected: Vec<&str> = rules.iter().map(|r| r.id.as_str()).collect();
+    let drafts = model.find_violations(CheckRequest { rules: usable, selected: &selected, files }).await?;
+    Ok(ground_violations(&rules, files, drafts))
 }
 
 fn unchecked_files(selected: &[&Rule], missed: BTreeSet<&str>) -> Vec<UncheckedFile> {
@@ -119,16 +138,11 @@ fn assess_rules(selected: &[&Rule], violations: &[RuleViolation], unchecked: &[U
         .collect()
 }
 
-fn ground_violations(
-    rulebook: &Rulebook,
-    selected: &[&str],
-    files: &[ChangedFile],
-    drafts: Vec<ViolationDraft>,
-) -> Vec<RuleViolation> {
+fn ground_violations(rules: &[&Rule], files: &[ChangedFile], drafts: Vec<ViolationDraft>) -> Vec<RuleViolation> {
     drafts
         .into_iter()
         .filter_map(|draft| {
-            let rule = rulebook.rule(draft.rule_id.trim()).filter(|r| selected.contains(&r.id.as_str()))?;
+            let rule = rules.iter().find(|rule| rule.id == draft.rule_id.trim())?;
             let path = draft.file.trim().trim_start_matches("./");
             let file = files.iter().find(|f| f.path == path)?;
             if !quote_in_added_code(file, draft.line, &draft.evidence) {

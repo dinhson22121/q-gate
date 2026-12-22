@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, ORIGIN};
@@ -10,8 +10,11 @@ use tokio::sync::oneshot;
 use super::*;
 use crate::application::credentials::fakes::MemoryStore;
 use crate::application::server_settings::fakes::{FixedSeed, env};
-use crate::application::transfer::{ApplyImport, ImportConfirmation};
-use crate::application::{CredentialName, CredentialStore, LoadEffectiveSettings, Secret, ServerConfigStore};
+use crate::application::transfer::{ApplyImport, GlobalRulesPort, ImportConfirmation};
+use crate::application::{
+    CredentialName, CredentialStore, LoadEffectiveSettings, Secret, ServerConfigStore, SettingsError,
+};
+use crate::domain::transfer::GlobalRuleTransfer;
 use crate::infrastructure::{SqliteKeyRing, SqliteServerConfigStore};
 use qgate_changeover::application::{
     AppliedChange, ChangeApplier, ChangeLimits, ChangeNotifier, ChangeoverService, RunActivity,
@@ -25,20 +28,46 @@ use qgate_web::{ApiToken, TOKEN_HEADER};
 const WEBHOOK: &str = "https://hooks.slack.com/services/T0/B0/webhook-token-xyz";
 const SECRET_VALUE: &str = "sk-ant-super-secret-value";
 
+#[derive(Default)]
+struct MemoryRules {
+    rules: Mutex<Vec<GlobalRuleTransfer>>,
+    fail_replace: Mutex<Option<String>>,
+}
+
+impl GlobalRulesPort for MemoryRules {
+    fn list_global_rules(&self) -> futures::future::BoxFuture<'_, Result<Vec<GlobalRuleTransfer>, SettingsError>> {
+        let rules = self.rules.lock().unwrap().clone();
+        Box::pin(async move { Ok(rules) })
+    }
+
+    fn replace_global_rules(
+        &self,
+        rules: Vec<GlobalRuleTransfer>,
+    ) -> futures::future::BoxFuture<'_, Result<(), SettingsError>> {
+        if let Some(err) = self.fail_replace.lock().unwrap().clone() {
+            return Box::pin(async move { Err(SettingsError::Storage(err)) });
+        }
+        *self.rules.lock().unwrap() = rules;
+        Box::pin(async { Ok(()) })
+    }
+}
+
 struct ImportApplier {
     deps: Arc<SettingsDeps>,
     keys: Arc<SqliteKeyRing>,
+    global_rules: Arc<MemoryRules>,
 }
 
 impl ChangeApplier for ImportApplier {
     fn apply<'a>(&'a self, job: &'a Job) -> futures::future::BoxFuture<'a, Result<AppliedChange, String>> {
         Box::pin(async move {
-            ApplyImport::new(&self.deps, self.keys.as_ref())
+            ApplyImport::new(&self.deps, self.keys.as_ref(), self.global_rules.as_ref())
                 .execute(
                     job.payload.as_bytes(),
                     Some(&job.label),
                     ImportConfirmation { loosening: job.confirm_loosening, checks: job.confirm_checks },
                 )
+                .await
                 .map(|applied| AppliedChange { version: applied.version })
                 .map_err(|e| e.to_string())
         })
@@ -60,6 +89,7 @@ struct TestServer {
     credentials: Arc<MemoryStore>,
     token: ApiToken,
     keys: Arc<SqliteKeyRing>,
+    global_rules: Arc<MemoryRules>,
     service: Arc<ChangeoverService>,
     activity: Arc<RunActivity>,
     _stop: oneshot::Sender<()>,
@@ -85,16 +115,20 @@ impl TestServer {
         let deps = Arc::new(SettingsDeps::new(store.clone(), credentials.clone(), shared, environment));
         let token = ApiToken::generate().unwrap();
         let keys = Arc::new(SqliteKeyRing::open(&db).unwrap());
+        let global_rules = Arc::new(MemoryRules::default());
         let activity = RunActivity::new();
         let service = Arc::new(ChangeoverService::new(
             Arc::new(SqliteJobStore::open(&db).unwrap()),
-            Arc::new(ImportApplier { deps: deps.clone(), keys: keys.clone() }),
+            Arc::new(ImportApplier { deps: deps.clone(), keys: keys.clone(), global_rules: global_rules.clone() }),
             Arc::new(Silent),
             activity.clone(),
             Arc::new(|| chrono::Utc::now().timestamp()),
             Arc::new(|| ChangeLimits { drain_timeout_secs: 600, restart_cooldown_secs: 30 }),
         ));
-        let extra = router(SettingsApiState::new(deps, hosts.clone(), token.clone(), keys.clone(), service.clone()));
+        let extra = router(
+            SettingsApiState::new(deps, hosts.clone(), token.clone(), keys.clone(), service.clone())
+                .with_global_rules(global_rules.clone()),
+        );
         let dashboard = DashboardState::with_allowed_hosts(repository, hosts);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -109,6 +143,7 @@ impl TestServer {
             credentials,
             token,
             keys,
+            global_rules,
             service,
             activity,
             _stop: stop,
@@ -573,9 +608,16 @@ async fn quality_and_regression_toggles_default_on_save_over_http_and_lock_to_en
 #[test]
 fn settings_html_has_the_eval_cases_section() {
     let html = include_str!("assets/settings.html");
-    for needle in
-        ["id: \"eval\"", "f(\"eval.auto_import\"", "f(\"eval.local_case_cap\"", "f(\"eval.base_auto_build\"", "\"int\""]
-    {
+    for needle in [
+        "id: \"eval\"",
+        "f(\"eval.auto_import\"",
+        "f(\"eval.local_case_cap\"",
+        "f(\"eval.base_max_parts\"",
+        "id: \"learn\"",
+        "f(\"learn.refresh_days\"",
+        "f(\"learn.auto_cases\"",
+        "\"int\"",
+    ] {
         assert!(html.contains(needle), "settings page must contain {needle}");
     }
 }
@@ -608,7 +650,7 @@ async fn export_needs_the_token_and_carries_no_secrets_or_machine_values() {
         assert!(!text.contains(forbidden), "{forbidden} leaked into the export");
     }
     let body = parse(&text);
-    assert_eq!(body["schema_version"], 1);
+    assert_eq!(body["schema_version"], 2);
     assert_eq!(body["key_id"], json!(server.keys.identity().unwrap().key_id));
     assert!(body["signature"].as_str().unwrap().len() >= 64);
 }
@@ -631,7 +673,7 @@ async fn preview_validates_signature_schema_unknown_fields_and_size() {
     let (status, body) = preview(signed.replace("\"fail_on\":\"critical\"", "\"fail_on\":\"info\"")).await;
     assert_eq!((status, body["code"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("bad_signature")), "{body}");
 
-    let (status, body) = preview(signed.replace("\"schema_version\":1", "\"schema_version\":9")).await;
+    let (status, body) = preview(signed.replace("\"schema_version\":2", "\"schema_version\":9")).await;
     assert_eq!((status, body["code"].as_str()), (StatusCode::UNPROCESSABLE_ENTITY, Some("unsupported_schema")));
 
     let (status, body) = preview("{not json".into()).await;
@@ -794,4 +836,22 @@ async fn trusted_keys_can_be_listed_added_and_removed_without_exposing_the_priva
     assert_eq!(removed.status(), StatusCode::OK);
     let again = server.page(reqwest::Method::DELETE, &path).send().await.unwrap();
     assert_eq!(again.status(), StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn queued_import_fails_job_if_replacing_global_rules_fails() {
+    let server = TestServer::start(&[]).await;
+    let exported: Value = server.token_get("/api/settings/export").send().await.unwrap().json().await.unwrap();
+    assert_eq!(exported["schema_version"], 2);
+
+    *server.global_rules.fail_replace.lock().unwrap() = Some("rules storage offline".into());
+    let queued =
+        server.page(reqwest::Method::POST, "/api/settings/import").body(exported.to_string()).send().await.unwrap();
+    assert_eq!(queued.status(), StatusCode::OK);
+
+    server.service.tick().await.unwrap();
+    let status = server.service.status().unwrap();
+    let job = status.job.unwrap();
+    assert_eq!(job.status, qgate_changeover::domain::JobStatus::Failed);
+    assert!(job.reason.unwrap().contains("rules storage offline"));
 }

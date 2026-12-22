@@ -817,7 +817,7 @@ button.small { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 10
     const assessments = agents.rule_assessments || [];
     const section = el("section", { "aria-label": "Architecture" },
       el("h3", {}, "Architecture conformance (" + agents.violations.length + ")"),
-      el("p", {}, el("a", { href: "/rulebook?repo=" + encodeURIComponent(repoName) }, "Open the rulebook for " + repoName)));
+      el("p", {}, el("a", { href: "/rules?repo=" + encodeURIComponent(repoName) }, "Open the review rules for " + repoName)));
     if (assessments.length) {
       const checklist = el("div", { class: "file-group" },
         el("div", { class: "card-head" }, el("strong", {}, "Rules checked for this change (" + assessments.length + ")")));
@@ -995,7 +995,7 @@ button.small { height: 28px; padding: 0 10px; font-size: 12px; border-radius: 10
     }
     const withPrevent = ({ f, index }) => {
       const card = findingCard(f, index, runId);
-      card.append(el("p", {}, el("a", { href: "/policy?run=" + encodeURIComponent(runId) + "&finding=" + index }, "Prevent this from happening again →")));
+      card.append(el("p", {}, el("a", { href: "/rules?run=" + encodeURIComponent(runId) + "&finding=" + index }, "Prevent this from happening again →")));
       return card;
     };
     const entries = findings.map((f, index) => ({ f, index }));

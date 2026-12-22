@@ -112,7 +112,7 @@ pub fn build_agents(
                 suite.architecture = Some(Arc::new(RulebookReviewer::with_service(
                     service,
                     config.architecture.use_inferred_rules,
-                    config.architecture.rulebook_refresh_days,
+                    server.learn.refresh_days,
                 )));
             }
             Err(e) => notes.push(format!("architecture review disabled: {e}")),
@@ -128,9 +128,17 @@ pub fn build_agents(
 }
 
 pub fn rulebook_service(context: Arc<AppContext>) -> Result<Arc<RulebookService>> {
+    metered_rulebook_service(context, UsageMeter::default())
+}
+
+pub fn metered_rulebook_service(context: Arc<AppContext>, meter: UsageMeter) -> Result<Arc<RulebookService>> {
     let db = context.paths.data_dir.join(HISTORY_DB_FILE);
     let store = SqliteRulebookStore::open(&db).with_context(|| format!("cannot open rulebooks in {}", db.display()))?;
-    Ok(Arc::new(RulebookService::new(Arc::new(LiveRuleModel { context }), Arc::new(FsRepoReader), Arc::new(store))))
+    Ok(Arc::new(RulebookService::new(
+        Arc::new(LiveRuleModel { context, meter }),
+        Arc::new(FsRepoReader),
+        Arc::new(store),
+    )))
 }
 
 pub fn redteam_service(context: Arc<AppContext>) -> Result<Arc<RedteamService>> {
@@ -182,6 +190,7 @@ impl AttackModel for LiveAttackModel {
 
 struct LiveRuleModel {
     context: Arc<AppContext>,
+    meter: UsageMeter,
 }
 
 impl LiveRuleModel {
@@ -191,7 +200,7 @@ impl LiveRuleModel {
             .context
             .structured_model(&server.agents.model, effort_name(&server))
             .map_err(|e| ConventionsError::Model(e.to_string()))?;
-        Ok(ClaudeRuleModel::new(model))
+        Ok(ClaudeRuleModel::new(Arc::new(MeteredModel::new(model, self.meter.clone()))))
     }
 }
 

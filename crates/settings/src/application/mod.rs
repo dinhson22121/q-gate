@@ -4,7 +4,7 @@ pub mod transfer;
 
 pub use crate::domain::{
     AgentEffort, AgentsConfig, CheckConfig, Config, CredentialName, DesignCheck, Effort, FailAction, FigmaConfig,
-    FigmaProvider, JiraConfig, JiraOverride, JiraProvider, LlmProvider, OUTPUT_PLACEHOLDERS, OutputConfig,
+    FigmaProvider, JiraConfig, JiraOverride, JiraProvider, LearnConfig, LlmProvider, OUTPUT_PLACEHOLDERS, OutputConfig,
     OutputFormat, Secret, ServerConfig, ServerLlmConfig, TestLanguage, ValidationError,
 };
 pub use credentials::{CredentialError, CredentialStore, delete_secret, resolve, store_secret};

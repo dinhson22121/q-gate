@@ -11,6 +11,7 @@ pub use gate::GateField;
 pub use preview::{DiffLine, LineKind, PreviewSection, render_preview};
 pub use proposal::{
     ApplyOutcome, ApprovalError, ApprovalPlan, ApprovalRequest, DraftCheck, DraftGate, DraftRule, DraftSetting,
-    ExistingRule, MAX_DESCRIPTION_CHARS, Proposal, ProposalContent, ProposalContext, ProposalDraft, ProposalStatus,
-    RejectedItem, RuleAction, RuleApproval, RuleChange, SettingChange, validate_draft,
+    ExistingRule, MAX_DESCRIPTION_CHARS, PlannedRule, Proposal, ProposalContent, ProposalContext, ProposalDraft,
+    ProposalStatus, RejectedItem, RuleAction, RuleApproval, RuleChange, RuleSelection, RuleTarget, SettingChange,
+    validate_draft,
 };

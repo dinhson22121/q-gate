@@ -2,7 +2,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use reqwest::StatusCode;
-use reqwest::header::{CONTENT_SECURITY_POLICY, CONTENT_TYPE, ORIGIN};
+use reqwest::header::{CONTENT_TYPE, ORIGIN};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -11,7 +11,9 @@ use axum::response::IntoResponse;
 
 use super::handlers::ApiError;
 use super::*;
-use crate::application::fakes::{FakeGates, FakeHistory, FakeModel, FakeRulebooks, FakeSettings, MemoryProposals};
+use crate::application::fakes::{
+    FakeDirectory, FakeGates, FakeHistory, FakeModel, FakeRulebooks, FakeSettings, MemoryProposals,
+};
 use crate::application::{FindingContext, PolicyDeps, PolicyError};
 use crate::domain::{DraftRule, DraftSetting, ExistingRule, ProposalDraft, RuleAction};
 use qgate_history::api::{DashboardState, serve_on_with};
@@ -78,6 +80,7 @@ impl TestServer {
             model: Arc::new(model),
             settings: settings.clone(),
             rulebooks: Arc::new(rulebooks),
+            directory: Arc::new(FakeDirectory::default()),
             history: Arc::new(history),
             gates: Arc::new(FakeGates),
             store: Arc::new(MemoryProposals::default()),
@@ -121,19 +124,6 @@ impl TestServer {
 }
 
 #[tokio::test]
-async fn page_is_served_with_security_headers() {
-    let server = TestServer::start(FakeModel::default()).await;
-    let response = server.client.get(server.url("/policy")).send().await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(response.headers().contains_key(CONTENT_SECURITY_POLICY));
-    let html = response.text().await.unwrap();
-    assert!(html.contains("X-Qgate-Request\": \"policy\""));
-    assert!(html.contains(&format!(r#"<meta name="qgate-token" content="{}">"#, server.token.expose())));
-    assert!(html.contains(r#""X-Qgate-Token": TOKEN"#) && !html.contains("__QGATE_TOKEN__"));
-    assert!(!html.contains("innerHTML"), "the page never parses strings as HTML");
-}
-
-#[tokio::test]
 async fn mutations_need_the_csrf_header_token_json_and_an_allowed_origin() {
     let server = TestServer::start(FakeModel::returning(draft())).await;
     let body = json!({ "description": "x" });
@@ -169,7 +159,7 @@ async fn mutations_need_the_csrf_header_token_json_and_an_allowed_origin() {
     assert_eq!(server.send(wrong_token).await.0, StatusCode::UNAUTHORIZED);
     let approve = server.client.post(server.url("/api/policy/proposals/1/approve")).json(&json!({}));
     assert_eq!(server.send(approve).await.0, StatusCode::FORBIDDEN);
-    let host = server.client.get(server.url("/policy")).header("host", "evil.example");
+    let host = server.client.get(server.url("/api/policy/repos")).header("host", "evil.example");
     assert_eq!(server.send(host).await.0, StatusCode::FORBIDDEN, "dashboard host allow-list applies");
 }
 
@@ -256,7 +246,7 @@ async fn missing_claude_auth_points_to_the_readme_and_model_failures_are_generic
     let (status, body) = server.send(server.post("/api/policy/proposals").json(&json!({ "description": "x" }))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(body["error"].as_str().unwrap().contains("Claude CLI"));
-    assert_eq!(server.get("/policy").await.0, StatusCode::OK, "the page works without the CLI");
+    assert_eq!(server.get("/api/policy/proposals").await.0, StatusCode::OK, "reading works without the CLI");
 
     let failing = FakeModel { error: Some(PolicyError::Model("secret detail".into())), ..FakeModel::default() };
     let server = TestServer::start(failing).await;

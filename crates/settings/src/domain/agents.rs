@@ -9,7 +9,6 @@ const MAX_PARALLEL_AGENTS: usize = 8;
 const MAX_SCENARIOS: u32 = 30;
 const MAX_REPAIR_ROUNDS: u32 = 6;
 const MAX_TEST_TIMEOUT_SECS: u64 = 3600;
-const MAX_REFRESH_DAYS: u32 = 90;
 const MAX_TTL_MINUTES: u32 = 24 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -121,14 +120,20 @@ impl Default for TestAgentConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct ArchitectureConfig {
     pub enabled: bool,
-    pub rulebook_refresh_days: u32,
+    #[serde(default, skip_serializing, rename = "rulebook_refresh_days")]
+    pub(crate) legacy_rulebook_refresh_days: Option<u32>,
     pub use_inferred_rules: bool,
     pub on_violation: FailAction,
 }
 
 impl Default for ArchitectureConfig {
     fn default() -> Self {
-        Self { enabled: true, rulebook_refresh_days: 7, use_inferred_rules: true, on_violation: FailAction::Warn }
+        Self {
+            enabled: true,
+            legacy_rulebook_refresh_days: None,
+            use_inferred_rules: true,
+            on_violation: FailAction::Warn,
+        }
     }
 }
 
@@ -198,12 +203,7 @@ impl AgentsConfig {
                 "pick at least one language or disable test agents",
             ));
         }
-        require_range(
-            "agents.architecture.rulebook_refresh_days",
-            self.architecture.rulebook_refresh_days,
-            1,
-            MAX_REFRESH_DAYS,
-        )
+        Ok(())
     }
 }
 

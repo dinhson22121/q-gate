@@ -3,12 +3,12 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 
-use super::fakes::{FakeGates, FakeHistory, FakeModel, FakeRulebooks, FakeSettings, MemoryProposals};
+use super::fakes::{FakeDirectory, FakeGates, FakeHistory, FakeModel, FakeRulebooks, FakeSettings, MemoryProposals};
 use super::*;
 use crate::domain::dry_run::fixtures::run;
 use crate::domain::{
     ApprovalRequest, DraftGate, DraftRule, DraftSetting, ExistingRule, ProposalDraft, ProposalStatus, RuleAction,
-    RuleApproval, RunFacts, Sensitivity,
+    RuleApproval, RuleSelection, RuleTarget, RunFacts, Sensitivity,
 };
 
 const REPO: &str = "/repos/app";
@@ -67,6 +67,7 @@ fn harness_with(
         model: model.clone(),
         settings: settings.clone(),
         rulebooks: rulebooks.clone(),
+        directory: Arc::new(FakeDirectory(vec!["/repos/imported".into()])),
         history: Arc::new(history),
         gates: Arc::new(FakeGates),
         store: store.clone(),
@@ -151,8 +152,16 @@ async fn combined_settings_that_conflict_are_all_rejected() {
     assert!(view.proposal.content.rejected.iter().all(|r| r.reason.contains("conflicts")));
 }
 
+fn pick(status: RuleApproval, target: Option<RuleTarget>) -> RuleSelection {
+    RuleSelection { index: 0, status, target }
+}
+
 fn approve_all(confirm: bool) -> ApprovalRequest {
-    ApprovalRequest { settings: vec![0, 1], rules: vec![(0, RuleApproval::Approved)], confirm_sensitive: confirm }
+    ApprovalRequest {
+        settings: vec![0, 1],
+        rules: vec![pick(RuleApproval::Approved, None)],
+        confirm_sensitive: confirm,
+    }
 }
 
 #[tokio::test]
@@ -171,7 +180,7 @@ async fn approve_applies_settings_as_a_version_and_rules_then_refuses_a_second_t
     let applied = h.settings.applied.lock().unwrap().clone();
     assert_eq!(applied[0].1, "policy-assistant:p1");
     let writes = h.rulebooks.writes.lock().unwrap().clone();
-    assert_eq!(writes[0].0, REPO);
+    assert_eq!(writes[0].0, RuleTarget::of(Some(REPO)));
     assert_eq!(writes[0].1[0].status, RuleApproval::Approved);
     assert_eq!(h.store.get(id).unwrap().unwrap().status, ProposalStatus::Applied);
     assert!(matches!(h.service.approve(id, approve_all(true)).await, Err(PolicyError::Conflict(_))));
@@ -220,7 +229,7 @@ async fn partial_failures_are_recorded_and_nothing_selected_is_invalid() {
     let id = h.service.propose("x", Some(REPO.into())).await.unwrap().proposal.id;
     let empty = h.service.approve(id, ApprovalRequest::default()).await.unwrap_err();
     assert!(matches!(empty, PolicyError::Invalid(_)));
-    let rules_only = ApprovalRequest { rules: vec![(0, RuleApproval::Proposed)], ..ApprovalRequest::default() };
+    let rules_only = ApprovalRequest { rules: vec![pick(RuleApproval::Proposed, None)], ..ApprovalRequest::default() };
     assert!(matches!(h.service.approve(id, rules_only).await, Err(PolicyError::Conflict(_))));
     let view = h.service.approve(id, approve_all(true)).await.unwrap();
     let outcome = view.proposal.outcome.unwrap();
@@ -272,5 +281,40 @@ async fn prefill_describes_a_stored_finding_and_lists_known_repos() {
     assert!(prefill.description.contains("[major / security] SQL built from user input at src/api/orders.rs:12"));
     assert!(prefill.description.contains("Injection.") && prefill.description.contains("SELECT"));
     assert!(matches!(h.service.prefill(7, 1).await, Err(PolicyError::NotFound(_))));
-    assert_eq!(h.service.repos().await.unwrap(), vec!["/repos/app".to_string(), "/repos/other".to_string()]);
+    assert_eq!(h.service.repos().await.unwrap(), ["/repos/app", "/repos/imported", "/repos/other"]);
+}
+
+#[tokio::test]
+async fn a_proposal_without_a_repository_writes_global_rules() {
+    let h = harness();
+    h.rulebooks.global.lock().unwrap().push(ExistingRule {
+        id: "G1".into(),
+        title: "No comments".into(),
+        description: "d".into(),
+        status: "approved".into(),
+        scope_globs: vec![],
+    });
+    let view = h.service.propose("x", None).await.unwrap();
+    assert_eq!(h.model.prompts.lock().unwrap()[0].rules[0].id, "G1");
+    let request = ApprovalRequest { rules: vec![pick(RuleApproval::Approved, None)], ..ApprovalRequest::default() };
+    h.service.approve(view.proposal.id, request).await.unwrap();
+    assert_eq!(h.rulebooks.writes.lock().unwrap()[0].0, RuleTarget::Global);
+}
+
+#[tokio::test]
+async fn a_rule_can_be_sent_to_another_scope_at_approval() {
+    let h = harness();
+    let id = h.service.propose("x", Some(REPO.into())).await.unwrap().proposal.id;
+    assert!(h.model.prompts.lock().unwrap()[0].inherited.is_empty());
+    let with = |target| ApprovalRequest {
+        rules: vec![pick(RuleApproval::Approved, Some(target))],
+        ..ApprovalRequest::default()
+    };
+    let unknown = h.service.approve(id, with(RuleTarget::of(Some("/etc")))).await;
+    assert!(matches!(unknown, Err(PolicyError::Invalid(m)) if m.contains("unknown repository")));
+    let blank = h.service.approve(id, with(RuleTarget::of(Some(" ")))).await;
+    assert!(matches!(blank, Err(PolicyError::Invalid(_))));
+    assert!(h.rulebooks.writes.lock().unwrap().is_empty());
+    h.service.approve(id, with(RuleTarget::Global)).await.unwrap();
+    assert_eq!(h.rulebooks.writes.lock().unwrap()[0].0, RuleTarget::Global);
 }

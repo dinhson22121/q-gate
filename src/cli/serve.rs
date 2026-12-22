@@ -8,9 +8,10 @@ use tokio::sync::watch;
 
 use super::agents::{redteam_service, rulebook_service};
 use super::dashboard_url::{dashboard_url, exposure_warning};
-use super::eval::bases::{ServerBaseRefreshConfig, base_refresher, eval_base_service};
+use super::eval::ServerEvalExecutor;
 use super::eval::runner::{ContextProvenance, RegisteredRepoModels};
 use super::evidence_flows;
+use super::learn::{LEARN_POLL_INTERVAL, learn_service};
 use super::merge_watch::{MergeWatchDeps, merge_watcher};
 use super::pipeline::{AppContext, ReviewPipeline, ReviewRequest};
 use super::policy::policy_service;
@@ -19,7 +20,7 @@ use super::runtime::{
     ChangeDispatcher, LiveNotifier, LiveRepoSource, WatchRuntime, WebhookChangeNotifier, change_limits, watch_config,
 };
 use super::tickets::pick_testable;
-use crate::adapters::CredentialEvidenceAuthStore;
+use crate::adapters::{CredentialEvidenceAuthStore, RulebookGlobalRules};
 use crate::cli::pipeline::HISTORY_DB_FILE;
 use qgate_changeover::api::{ChangeoverApiState, router as changeover_router};
 use qgate_changeover::application::ChangeoverService;
@@ -28,8 +29,9 @@ use qgate_clis::{ClisApiState, router as clis_router};
 use qgate_conventions::{RulebookApiState, router as rulebook_router};
 use qgate_egress::application::GrantSink;
 use qgate_egress::{EgressApiState, router as egress_router};
+use qgate_eval::application::BackgroundEvalRunner;
 use qgate_eval::infrastructure::SqliteEvalStore;
-use qgate_eval::{EvalApiState, router as eval_router};
+use qgate_eval::{EvalApiState, LearnApiState, learn_router, router as eval_router};
 use qgate_evidence::application::{
     EvidenceComponentManager, EvidenceError, ManageEnvironments, RecordRuns, RetentionService, RunFlow,
     RunTicketEvidence,
@@ -173,17 +175,17 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         runtime.clone(),
         MergeWatchDeps { history: history.clone(), feedback: feedback.clone(), eval_store: eval_store.clone() },
     );
-    let eval_bases = eval_base_service(context.clone());
-    let base_config = Arc::new(ServerBaseRefreshConfig { context: context.clone() });
-    let base_refresh = base_refresher(eval_bases.clone(), base_config.clone());
+    let learning = learn_service(context.clone());
     let db = context.paths.data_dir.join(HISTORY_DB_FILE);
     let keys: Arc<dyn KeyRing> = Arc::new(SqliteKeyRing::open(&db)?);
+    let global_rules = Arc::new(RulebookGlobalRules::new(rulebooks.clone()));
     let changes = Arc::new(ChangeoverService::new(
         Arc::new(SqliteJobStore::open(&db)?),
         Arc::new(ChangeDispatcher {
             context: context.clone(),
             deps: settings_deps.clone(),
             keys: keys.clone(),
+            global_rules: global_rules.clone(),
             runtime: runtime.clone(),
         }),
         Arc::new(WebhookChangeNotifier { context: context.clone() }),
@@ -204,53 +206,51 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     let testable_context = context.clone();
     let testable_store = settings_deps.credential_store();
     let testable = TestableApiState::new(move || pick_testable(&testable_context.server().jira, &testable_store));
-    let settings_page =
-        settings_router(SettingsApiState::new(settings_deps, hosts.clone(), token.clone(), keys, changes.clone()))
-            .merge(jira_oauth_router(jira_oauth))
-            .merge(testable_router(testable))
-            .merge(changeover_router(ChangeoverApiState::new(changes.clone(), hosts.clone(), token.clone())))
-            .merge(rulebook_router(RulebookApiState::new(rulebooks, hosts.clone(), token.clone())))
-            .merge(repos_router(
-                ReposApiState::new(
-                    TomlRepoRegistry::new(context.paths.config_dir.join(REPOS_FILE)),
-                    repos_root_from_env(),
-                    hosts.clone(),
-                    token.clone(),
-                )
-                .with_scanner(scanner),
-            ))
-            .merge(redteam_router(RedteamApiState::new(redteam, hosts.clone(), token.clone())))
-            .merge(feedback_router(FeedbackApiState::new(
-                feedback,
-                criteria,
-                history.clone(),
-                hosts.clone(),
-                token.clone(),
-            )))
-            .merge(evidence_router(
-                EvidenceApiState::new(environments, hosts.clone(), token.clone())
-                    .with_component(evidence_component)
-                    .with_flows(flow_plans)
-                    .with_auth(evidence_auth)
-                    .with_retention(evidence_retention.clone()),
-            ))
-            .merge(evidence_runs_router(RunsApiState::new(evidence_runs).with_runner(
-                evidence_ticket_runner,
-                hosts.clone(),
-                token.clone(),
-            )))
-            .merge(eval_router(EvalApiState::new(
-                eval_store,
-                Arc::new(ContextProvenance::new(context.clone())),
-                Arc::new(RegisteredRepoModels::new(Arc::new(repo_source(&context)), context.clone())),
-                eval_bases,
-                base_config,
-                &hosts,
-                token.clone(),
-            )))
-            .merge(egress_router(EgressApiState::new(context.blocked_hosts())))
-            .merge(clis_router(ClisApiState::new(context.clis.clone(), hosts.clone(), token.clone())))
-            .merge(policy_router(PolicyApiState::new(policy, hosts, token)));
+    let settings_page = settings_router(
+        SettingsApiState::new(settings_deps, hosts.clone(), token.clone(), keys, changes.clone())
+            .with_global_rules(global_rules),
+    )
+    .merge(jira_oauth_router(jira_oauth))
+    .merge(testable_router(testable))
+    .merge(changeover_router(ChangeoverApiState::new(changes.clone(), hosts.clone(), token.clone())))
+    .merge(rulebook_router(RulebookApiState::new(rulebooks, hosts.clone(), token.clone())))
+    .merge(repos_router(
+        ReposApiState::new(
+            TomlRepoRegistry::new(context.paths.config_dir.join(REPOS_FILE)),
+            repos_root_from_env(),
+            hosts.clone(),
+            token.clone(),
+        )
+        .with_scanner(scanner),
+    ))
+    .merge(redteam_router(RedteamApiState::new(redteam, hosts.clone(), token.clone())))
+    .merge(feedback_router(FeedbackApiState::new(feedback, criteria, history.clone(), hosts.clone(), token.clone())))
+    .merge(evidence_router(
+        EvidenceApiState::new(environments, hosts.clone(), token.clone())
+            .with_component(evidence_component)
+            .with_flows(flow_plans)
+            .with_auth(evidence_auth)
+            .with_retention(evidence_retention.clone()),
+    ))
+    .merge(evidence_runs_router(RunsApiState::new(evidence_runs).with_runner(
+        evidence_ticket_runner,
+        hosts.clone(),
+        token.clone(),
+    )))
+    .merge(eval_router(
+        EvalApiState::new(
+            eval_store,
+            Arc::new(ContextProvenance::new(context.clone())),
+            Arc::new(RegisteredRepoModels::new(Arc::new(repo_source(&context)), context.clone())),
+            &hosts,
+            token.clone(),
+        )
+        .with_runner(Arc::new(BackgroundEvalRunner::new(Arc::new(ServerEvalExecutor::new(context.clone()))))),
+    ))
+    .merge(learn_router(LearnApiState::new(learning.clone(), &hosts, token.clone())))
+    .merge(egress_router(EgressApiState::new(context.blocked_hosts())))
+    .merge(clis_router(ClisApiState::new(context.clis.clone(), hosts.clone(), token.clone())))
+    .merge(policy_router(PolicyApiState::new(policy, hosts, token)));
     let cli_updates =
         context.clis.clone().spawn_update_loop(std::time::Duration::from_secs(24 * 60 * 60), stop_rx.clone());
     let retention_sweep = {
@@ -295,7 +295,7 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         dashboard,
         watcher.run(stopped(stop_rx.clone())),
         merges.run(stopped(stop_rx.clone())),
-        base_refresh.run(stopped(stop_rx.clone())),
+        learning.run_automatically(LEARN_POLL_INTERVAL, stopped(stop_rx.clone())),
         allowlist.run(stop_rx.clone()),
         changes.run(stopped(stop_rx))
     );

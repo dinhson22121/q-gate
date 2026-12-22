@@ -114,7 +114,7 @@ Two deterministic checks cover what SonarQube does not. They run in the runner c
 findings and the gate; findings carry prevention rules into `qgate-rules.md` (see "Review files").
 
 - **Quality gate (Go/Java), graded on NEW code only:** dependency CVEs (`govulncheck`, `osv-scanner`), secret leaks
-  (`gitleaks`) and architecture import boundaries (`depguard`, generated from approved Rulebook rules). It
+  (`gitleaks`) and architecture import boundaries (`depguard`, generated from approved review rules). It
   deliberately does **not** duplicate SonarQube: no coverage, complexity, duplication, code smells or generic SAST.
 - **Regression:** re-runs the repository's existing tests on base and on head. A test that passed on base and fails on
   head (reconfirmed by a re-run, so flaky tests are only noted) is a regression; a suite that ran on base but produces
@@ -217,6 +217,27 @@ repositories it reviews, and a reviewed repository cannot change any qgate setti
 | Settings page, stored in the `qgate-data` volume | All repositories | Models, gate policy, checks, base branch, review files, Jira, Figma, watcher, notifications, dashboard, repo scanning |
 | `config/qgate.toml` (from `config/qgate.toml.example`) | First start only | Seeds the database once; never read again |
 
+### Review rules page
+
+<http://localhost:3690/rules> holds everything qgate checks on a review:
+
+- **Rules.** A global rule applies to every repository, including ones imported later. A repository can turn a global
+  rule off for itself and has its own rules on top. When both have a rule with the same title, the global one is used.
+- **Describe how your team reviews.** qgate drafts rules, gate settings and checks from your words. Each rule can go to
+  every repository or to one. "Dry-run on past reviews" shows which reviews would change; nothing changes until you
+  approve.
+- **Learn from repo.** qgate reads one sample of a repository's code, proposes rules and writes a test case for each
+  rule. **This calls Claude and uses your quota.** Learned rules block nothing until you approve them. If writing the
+  test cases fails, the rules are kept and the cases can be written again on their own. The cases contain model-written
+  code in `<data dir>/eval-bases/<repository>/rule-cases` and are never written to your repository.
+- **Rule tests.** Every rule shows how many of its test cases qgate caught in the latest run, or "not tested yet".
+  "Baseline: bugs & security" shows the cases that belong to no rule. "Test all rules" uses your quota, so it asks first.
+- **Gate & checks.** The quality gate and the check commands, for every repository.
+
+Settings → Learn from repositories has `learn.refresh_days` (default 7) and `learn.auto_cases` (off by default, because
+it uses quota): `qgate serve` then learns new repositories and writes missing test cases by itself, one repository at a
+time. A failed attempt is tried again after 6 hours.
+
 ### Settings page and versions
 
 Every save is a new version that records who changed it (`changed_by`) and when. The History section keeps the last
@@ -224,7 +245,7 @@ Every save is a new version that records who changed it (`changed_by`) and when.
 
 Loosening the quality gate asks for a confirmation and is recorded in the history: a higher `fail_on`, fewer
 `categories`, a higher `min_confidence`, turning off a `fail_*` or `require_*` switch, or `unverifiable` from strict
-to advisory. On the Policy page, "Approve" applies a proposal to the global settings the same way (a new version, with
+to advisory. On the Review rules page, "Approve selected" applies a proposal to the global settings the same way (a new version, with
 the same confirmation); "Export settings" stays.
 
 Choosing another reviewer model (`llm.model`) asks for the same confirmation unless the newest full eval of that model
@@ -259,6 +280,9 @@ the `qgate-runner` sandbox.
 - **Import** rejects a bad signature, an untrusted key, an unknown `schema_version`, unknown fields, invalid values and
   files over 256 KiB. The preview shows a diff and flags gate loosening. A confirmed import overwrites the global
   settings as a new version with `changed_by = "import:<file name>"`.
+- The file also holds the global review rules (`schema_version` 2). Importing it replaces your global rules, and the
+  preview lists what is added, changed and removed. A version 1 file still imports and leaves the global rules as they
+  are. Repository rules and test cases are not exported.
 
 ### Import queue
 
@@ -656,7 +680,7 @@ qgate eval --repo NAME [--runs 1..10]             run the eval base of a project
 
 `--with-tests` also runs the test agent (it writes and runs tests for the change in the sandbox), which is
 considerably slower and costlier; by default no agents run. `--json` prints `{ "run": ..., "comparison": ... }`.
-The dashboard shows the runs at `/eval` and exposes them read-only at `GET /api/eval/runs`, `/api/eval/runs/{id}`
+The Review rules page shows the runs under "Rule tests", and qgate exposes them read-only at `GET /api/eval/runs`, `/api/eval/runs/{id}`
 and `/api/eval/status`.
 
 The reviewer model, effort and gate come from the global settings, and `--model` (a pinned model id) and `--effort`
@@ -671,7 +695,7 @@ docker compose exec qgate qgate eval --runs 2 --baseline latest
 
 ### Eval base of a project
 
-`qgate eval build --repo NAME`, or the Build button on the Eval page, reads the source code of a watched project and
+`qgate eval build --repo NAME` reads the source code of a watched project and
 turns it into cases of its own. **It calls Claude and consumes your quota**; `--dry-run` shows what would be read.
 
 * It reads the newest commit of the base branch (`origin/<branch>` first), never uncommitted work. Tests, dependencies,
@@ -690,10 +714,7 @@ turns it into cases of its own. **It calls Claude and consumes your quota**; `--
   parts that use a changed file, plus new files. It is saved after every part, so a stopped build continues where it
   was. When the commit is gone (after a rebase), the build starts over.
 * A case you edited is never overwritten or removed.
-* Settings → Eval cases → Project eval base (like the Rulebook): `eval.base_auto_build` (off by default, because it uses
-  quota) lets `qgate serve` build the base of every watched project that has none and update it once it is
-  `eval.base_refresh_days` old (default 7) and the code changed. `eval.base_max_parts` (default 12) limits the parts.
-  Projects are built one at a time; a failed build is tried again after 6 hours.
+* `eval.base_max_parts` (Settings → Eval cases, default 12) limits the parts.
 
 `qgate eval --repo NAME` runs only these cases. Such a run is recorded as partial, so it does not replace the full eval
 of the shipped cases as the baseline.

@@ -1,0 +1,417 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="qgate-token" content="__QGATE_TOKEN__">
+<title>qgate review rules</title>
+<!--qgate:head-->
+<style>
+main { grid-template-columns: minmax(0, 1fr); }
+.scope { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 14px; }
+.scope select { max-width: 100%; }
+.scope button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent-hover); color: var(--on-accent); }
+.section-head { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+.section-head h2 { margin: 0; font: 600 25px/1.25 var(--serif); }
+.section-head .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.assistant h3 { margin: 0; font-size: 17px; }
+.assistant h4 { margin: 14px 0 6px; font-size: 14px; }
+.assistant textarea { width: 100%; min-height: 96px; }
+.assistant .row label { margin: 0; }
+.assistant .row select { max-width: 100%; }
+#proposal, #dry-run { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
+.item { border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-bottom: 8px; }
+.item p { margin: 4px 0 0; font-size: 14px; overflow-wrap: anywhere; }
+.item .head { display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin: 0; color: var(--text); }
+.item .title { font-weight: 700; }
+.recent-row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 0; font-size: 14px; }
+.recent-row button { height: 28px; padding: 0 10px; }
+.confirm label { flex-direction: row; align-items: center; margin: 0; color: inherit; }
+.rule { padding: 14px 0; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; }
+.rule:first-child { border-top: 0; }
+.rule-head { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; }
+.rule-head .title { flex: 1 1 240px; font-weight: 700; font-size: 16px; }
+.rule-head .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rule-head .actions button, .form .actions button { height: 32px; padding: 0 14px; font-size: 13px; }
+.rule p { margin: 0; font-size: 14px; }
+.rule .meta { font-size: 12.5px; color: var(--muted); }
+.rule.off .title, .rule.off p { color: var(--rule-off-fg); }
+.rule.off .title { text-decoration: line-through; }
+.chip.src-global { background: var(--rule-global-bg); color: var(--rule-global-fg); }
+.chip.src-learned { background: var(--rule-learned-bg); color: var(--rule-learned-fg); }
+.chip.src-team { background: var(--rule-team-bg); color: var(--rule-team-fg); }
+.form { display: flex; flex-direction: column; gap: 4px; padding: 14px 16px; margin-bottom: 12px; border-radius: 14px; background: var(--selected); }
+.form input, .form textarea { width: 100%; }
+.form .actions { display: flex; gap: 8px; }
+.gate-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 6px 18px; }
+fieldset { border: 0; padding: 0; margin: 4px 0 12px; }
+fieldset legend { font-size: 13px; font-weight: 500; color: var(--muted); padding: 0; margin-bottom: 6px; }
+.checks { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.checks label { flex-direction: row; align-items: center; margin: 0; color: var(--text); font-size: 14px; }
+.confirm { margin-top: 12px; }
+.confirm ul { margin: 6px 0 10px; padding-left: 20px; }
+pre.diff { font-family: var(--mono); font-size: 12.5px; background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 6px 0; margin: 4px 0 10px; white-space: pre-wrap; overflow: hidden; }
+pre.diff span { display: block; padding: 0 10px; }
+pre.diff .added { background: var(--ok-bg); color: var(--ok-fg); }
+pre.diff .removed { background: var(--bad-bg); color: var(--bad-fg); }
+pre.diff .note { color: var(--warn-fg); font-style: italic; }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--muted); font-weight: 600; white-space: nowrap; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px; margin: 12px 0; }
+.stat { background: var(--main); border-radius: 12px; padding: 10px 14px; }
+.stat .value { font-size: 22px; font-weight: 700; }
+.stat .name { font-size: 13px; color: var(--muted); }
+.score { font-size: 13px; color: var(--muted); }
+.score.good, .value.good { color: var(--score-good-fg); }
+.score.low, .value.low { color: var(--score-warn-fg); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="app">
+<!--qgate:sidebar-->
+<div class="content">
+<header class="page-head">
+  <h1>Review rules</h1><p class="sub">What qgate checks on every review.</p>
+  <div class="scope" role="group" aria-label="Scope">
+    <button type="button" id="scope-global" aria-pressed="true">Global · all repositories</button>
+    <button type="button" id="scope-repo" aria-pressed="false" disabled>One repository</button>
+    <select id="repo" aria-label="Repository" hidden></select>
+  </div>
+</header>
+<main>
+  <div id="error" class="banner bad" role="alert" hidden></div>
+  <div id="status" class="banner warn" role="status" hidden></div>
+  <section class="panel assistant" id="assistant" aria-labelledby="assistant-title">
+    <div class="section-head"><h2 id="assistant-title">Describe how your team reviews</h2></div>
+    <div id="assistant-error" class="banner bad" role="alert" hidden></div>
+    <label for="description">qgate drafts the rules, gate and checks. Nothing changes until you approve.</label>
+    <textarea id="description" maxlength="8000" placeholder="e.g. Every change to the payment module needs a test. Handlers must not run SQL directly."></textarea>
+    <p class="muted" id="assistant-scope"></p>
+    <div class="row">
+      <button type="button" class="primary" id="propose">Draft a proposal</button>
+      <span class="muted" id="assistant-busy" role="status"></span>
+      <span class="muted" id="description-count"></span>
+    </div>
+    <div id="proposal" hidden></div>
+    <div id="dry-run" hidden></div>
+    <details><summary>Recent proposals</summary><div id="recent"><p class="empty">Loading…</p></div></details>
+  </section>
+  <section class="panel" id="rules-panel" aria-labelledby="rules-title">
+    <div class="section-head">
+      <h2 id="rules-title">Rules</h2>
+      <div class="actions">
+        <button type="button" id="learn" hidden>Learn from repo</button>
+        <button type="button" class="primary" id="new-rule" disabled>New rule</button>
+      </div>
+    </div>
+    <p class="muted" id="rules-hint"></p>
+    <div id="learn-confirm"></div>
+    <div id="learn-status" role="status"></div>
+    <div id="form-slot"></div>
+    <div id="rules"><p class="empty">Loading…</p></div>
+  </section>
+  <section class="panel" id="testing" aria-labelledby="testing-title">
+    <div class="section-head">
+      <h2 id="testing-title">Rule tests</h2>
+      <div class="actions"><button type="button" id="test-all" disabled>Test all rules</button></div>
+    </div>
+    <p class="muted">Test cases show whether qgate really catches what each rule forbids.</p>
+    <div id="test-confirm"></div>
+    <div id="test-status" role="status"></div>
+    <h3>Baseline: bugs &amp; security</h3>
+    <div id="baseline"><p class="empty">Loading…</p></div>
+    <details><summary>Run history</summary><div id="runs"></div><div id="run-detail"></div></details>
+  </section>
+  <section class="panel" id="gate-panel" aria-labelledby="gate-title">
+    <div class="section-head">
+      <h2 id="gate-title">Gate &amp; checks</h2>
+      <span class="chip neutral">global</span>
+    </div>
+    <div id="gate"><p class="empty">Loading…</p></div>
+  </section>
+</main>
+</div>
+</div>
+<script>
+"use strict";
+/*qgate:scripts*/
+(() => {
+  const TOKEN = document.querySelector('meta[name="qgate-token"]').content;
+  const RELOAD_HINT = "qgate restarted or the page is stale: reload the page (your unsaved edits will be lost).";
+  const POLL_MS = 3000;
+  const NEW = "new";
+  const state = { repo: "", repos: [], global: [], view: null, editing: null, timer: null, loadSeq: 0 };
+  const $ = (id) => document.getElementById(id);
+
+  function el(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    for (const [key, value] of Object.entries(attrs || {})) {
+      if (value === null || value === undefined || value === false) continue;
+      if (key === "class") node.className = value;
+      else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
+      else node.setAttribute(key, value === true ? "" : String(value));
+    }
+    append(node, children);
+    return node;
+  }
+  function append(node, children) {
+    node.append(...children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false));
+  }
+  function replace(node, ...children) {
+    node.replaceChildren();
+    append(node, children);
+  }
+  const chip = (text, cls) => el("span", { class: "chip " + cls }, text);
+  const words = (value) => value.replace(/_/g, " ");
+
+  function showError(message) {
+    $("error").hidden = !message;
+    $("error").textContent = message || "";
+  }
+
+  async function call(method, path, body, scope) {
+    const read = method === "GET";
+    const headers = read ? { Accept: "application/json" }
+      : { "Content-Type": "application/json", "X-Qgate-Request": scope || "rulebook", "X-Qgate-Token": TOKEN, Accept: "application/json" };
+    const response = await fetch(path, { method, credentials: "same-origin", headers, body: read ? undefined : JSON.stringify(body || {}) });
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) throw new Error(RELOAD_HINT);
+    if (!response.ok) throw Object.assign(new Error(data.error || ("HTTP " + response.status)), { code: data.code, loosening: data.loosening });
+    return data;
+  }
+
+  const attempt = (work) => async () => {
+    try {
+      showError("");
+      await work();
+    } catch (err) { showError(err.message); }
+  };
+
+  const rulebookPath = () => "/api/rulebook/" + encodeURIComponent(state.repo);
+
+  function showGlobal(data) {
+    state.global = data.rules;
+    state.editing = null;
+    render();
+  }
+
+  function saveRule(body) {
+    return state.repo
+      ? call("POST", rulebookPath() + "/rules", body).then(load)
+      : call("POST", "/api/rules/global", body).then(showGlobal);
+  }
+
+  function ruleForm(rule) {
+    const title = el("input", { type: "text", value: rule ? rule.title : "", autocomplete: "off" });
+    const description = el("textarea", { rows: "3" });
+    description.value = rule ? rule.description : "";
+    const scope = el("input", { type: "text", value: rule ? rule.scope_globs.join(", ") : "", placeholder: "Blank = all files", autocomplete: "off", spellcheck: "false" });
+    const save = attempt(async () => {
+      const body = {
+        title: title.value.trim(),
+        description: description.value.trim(),
+        scope_globs: scope.value.split(",").map((s) => s.trim()).filter(Boolean),
+        status: "approved",
+      };
+      if (rule) body.replaces = { id: rule.id, title: rule.title };
+      await saveRule(body);
+    });
+    return el("div", { class: "form" },
+      el("label", {}, "Title", title),
+      el("label", {}, "What the rule requires", description),
+      el("label", {}, "Files (globs, comma-separated)", scope),
+      el("div", { class: "actions" },
+        el("button", { type: "button", class: "primary", onclick: save }, state.repo ? "Save for this repository" : "Save for all repositories"),
+        el("button", { type: "button", class: "ghost", onclick: () => edit(null) }, "Cancel")));
+  }
+
+  function edit(id) {
+    state.editing = id;
+    render();
+  }
+
+  function ruleRow(rule, source, actions, off) {
+    if (state.editing === rule.id) return ruleForm(rule);
+    const files = rule.scope_globs.length ? rule.scope_globs.join(", ") : "all files";
+    const detail = rule.examples.length || rule.lint_suggestion;
+    return el("article", { class: "rule" + (off ? " off" : "") },
+      el("div", { class: "rule-head" },
+        el("span", { class: "title" }, rule.title),
+        chip(source, "src-" + source),
+        testing.score(rule, source),
+        off ? chip("off here", "neutral") : rule.status !== "approved" && chip(rule.status, rule.status === "proposed" ? "warn" : "neutral"),
+        el("div", { class: "actions" }, actions)),
+      el("p", {}, rule.description),
+      el("p", { class: "meta" }, "Files: ", el("span", { class: "mono" }, files)),
+      detail ? el("details", {},
+        el("summary", {}, "Examples and lint"),
+        rule.examples.map((ex) => [el("div", { class: "mono muted" }, ex.file + ":" + ex.line), el("pre", { class: "quote" }, ex.quote)]),
+        rule.lint_suggestion && el("p", { class: "mono" }, rule.lint_suggestion)) : null);
+  }
+
+  const button = (label, onclick, cls) => el("button", { type: "button", class: cls || "ghost", onclick }, label);
+
+  function globalRow(rule) {
+    let armed = false;
+    const remove = button("Remove", (event) => {
+      if (!armed) {
+        armed = true;
+        event.currentTarget.textContent = "Remove for all repositories?";
+        event.currentTarget.className = "danger";
+        return;
+      }
+      attempt(async () => showGlobal(await call("DELETE", "/api/rules/global/" + encodeURIComponent(rule.id))))();
+    });
+    return ruleRow(rule, "global", [button("Edit", () => edit(rule.id)), remove], false);
+  }
+
+  function inheritedRow(entry) {
+    const path = "/api/rules/repo/" + encodeURIComponent(state.repo) + "/global/" + encodeURIComponent(entry.rule.id);
+    const toggle = attempt(async () => showRepository(await call("POST", path, { enabled: !entry.enabled })));
+    return ruleRow(entry.rule, "global", [button(entry.enabled ? "Turn off here" : "Turn on here", toggle)], !entry.enabled);
+  }
+
+  function ownRow(rule) {
+    const decide = (status) => attempt(async () => {
+      await call("POST", rulebookPath() + "/rules/" + encodeURIComponent(rule.id) + "/decision", { status });
+      await load();
+    });
+    return ruleRow(rule, rule.kind === "team" ? "team" : "learned", [
+      rule.status !== "approved" && button("Approve", decide("approved"), "primary"),
+      button("Edit", () => edit(rule.id)),
+      rule.status !== "rejected" && button("Reject", decide("rejected")),
+    ], false);
+  }
+
+  function renderRepository() {
+    const { view } = state;
+    const own = view.rulebook ? view.rulebook.rules : [];
+    const status = $("status");
+    status.hidden = !view.building && !view.last_error;
+    status.textContent = view.building ? "Learning from the repository… this page refreshes when it is done."
+      : view.last_error ? "The last build failed: " + view.last_error : "";
+    $("rules-hint").textContent = view.rulebook
+      ? "Global rules plus this repository's own. A learned rule blocks a merge only after you approve it."
+      : "Global rules apply already. Learn from the repository now, or qgate does it on the first review.";
+    return [view.global.map(inheritedRow), own.map(ownRow)];
+  }
+
+  function renderGlobal() {
+    $("status").hidden = true;
+    $("rules-hint").textContent = "Applied to every repository, including ones you import later. A repository can turn a rule off for itself.";
+    return state.global.map(globalRow);
+  }
+
+  function render() {
+    const scoped = Boolean(state.repo);
+    $("scope-global").setAttribute("aria-pressed", String(!scoped));
+    $("scope-repo").setAttribute("aria-pressed", String(scoped));
+    $("repo").hidden = !scoped;
+    $("learn").hidden = !scoped;
+    const rows = (scoped ? renderRepository() : renderGlobal()).flat();
+    replace($("form-slot"), state.editing === NEW && ruleForm(null));
+    replace($("rules"), rows.length ? rows : el("div", { class: "empty-state" }, el("div", { class: "art rulebook", "aria-hidden": "true" }),
+      el("p", { class: "title" }, scoped ? "No rules yet" : "No global rules yet"),
+      el("p", { class: "text" }, scoped ? "Learn from the repository or write the first rule." : "Describe how your team reviews, or write the first rule.")));
+    $("new-rule").disabled = false;
+    assistant.setScope();
+  }
+
+  function showRepository(view) {
+    state.view = view;
+    state.editing = null;
+    clearTimeout(state.timer);
+    if (view.building) state.timer = setTimeout(refresh, POLL_MS);
+    render();
+  }
+
+  async function load() {
+    clearTimeout(state.timer);
+    const seq = ++state.loadSeq;
+    const { repo } = state;
+    const data = await call("GET", repo ? "/api/rules/repo?repo=" + encodeURIComponent(repo) : "/api/rules/global");
+    if (seq !== state.loadSeq) return;
+    if (repo) showRepository(data);
+    else showGlobal(data);
+  }
+
+  const refresh = attempt(async () => {
+    if (state.editing) {
+      state.timer = setTimeout(refresh, POLL_MS);
+      return;
+    }
+    await load();
+  });
+
+  function refreshAll() {
+    attempt(load)();
+    attempt(testing.load)();
+    attempt(learning.load)();
+  }
+
+  function pick(repo) {
+    state.repo = repo;
+    state.editing = null;
+    history.replaceState(null, "", repo ? "?repo=" + encodeURIComponent(repo) : location.pathname);
+    refreshAll();
+  }
+
+  const gate = createGate({ $, el, replace, call, words, attempt });
+  const testing = createTesting({ $, el, replace, chip, call, attempt, scope: () => state.repo, scored: () => { if (!state.editing) render(); } });
+  const learning = createLearning({ $, el, replace, call, attempt, scope: () => state.repo, learned: () => Promise.all([load(), testing.load()]) });
+  const assistant = createAssistant({
+    $, el, replace, chip, call, words,
+    scope: () => state.repo,
+    repos: () => state.repos,
+    applied: () => Promise.all([load(), gate.load()]),
+  });
+
+  function enterRepository(repo) {
+    const found = repo && (state.repos.find((r) => r === repo) || state.repos.find((r) => r.endsWith("/" + repo)));
+    if (!found) return;
+    state.repo = found;
+    $("repo").value = found;
+  }
+
+  async function openLinked(params) {
+    if (params.has("run") && params.has("finding")) {
+      const query = new URLSearchParams({ run: params.get("run"), finding: params.get("finding") });
+      const linked = await call("GET", "/api/policy/prefill?" + query);
+      enterRepository(linked.repo);
+      assistant.prefill(linked.description);
+    }
+    if (params.has("proposal")) await assistant.open(params.get("proposal"));
+  }
+
+  async function loadRepos() {
+    const [reviewed, imported] = await Promise.all([
+      call("GET", "/api/rulebook/repos"),
+      call("GET", "/api/repos").catch(() => ({ repos: [] })),
+    ]);
+    state.repos = [...new Set([...imported.repos.map((r) => r.path), ...reviewed.repos])].sort();
+    replace($("repo"), state.repos.map((r) => el("option", { value: r }, r)));
+    $("scope-repo").disabled = !state.repos.length;
+  }
+
+  $("scope-global").addEventListener("click", () => pick(""));
+  $("scope-repo").addEventListener("click", () => pick($("repo").value));
+  $("repo").addEventListener("change", () => pick($("repo").value));
+  $("new-rule").addEventListener("click", () => edit(NEW));
+
+  attempt(async () => {
+    const params = new URLSearchParams(location.search);
+    await loadRepos();
+    enterRepository(params.get("repo"));
+    await attempt(() => openLinked(params))();
+    refreshAll();
+    if (location.hash) $(location.hash.slice(1))?.scrollIntoView();
+  })();
+  gate.load();
+})();
+</script>
+</body>
+</html>

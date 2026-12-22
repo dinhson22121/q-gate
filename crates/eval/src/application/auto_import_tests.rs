@@ -84,6 +84,7 @@ fn older_merged_case() -> LocalCase {
         description: String::new(),
         language: "rust".into(),
         ticket: None,
+        rule: None,
         criteria: Vec::new(),
         expected: vec![ExpectedFinding {
             file: "src/cart.rs".into(),

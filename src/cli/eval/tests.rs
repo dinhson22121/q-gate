@@ -157,6 +157,7 @@ async fn the_runner_reviews_the_case_range_with_its_requirements() {
         head: repo.head.clone(),
         requirements: loaded.case.requirements(),
         ticket: None,
+        rule: None,
         with_tests: false,
     };
 
@@ -178,6 +179,7 @@ async fn the_runner_reports_review_failures_as_errors() {
         head: "deadbeef".into(),
         requirements: None,
         ticket: None,
+        rule: None,
         with_tests: false,
     };
 
@@ -460,6 +462,7 @@ async fn with_tests_takes_the_test_agent_path_without_breaking_the_review() {
         head: repo.head.clone(),
         requirements: loaded.case.requirements(),
         ticket: None,
+        rule: None,
         with_tests: true,
     };
 

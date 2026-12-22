@@ -4,7 +4,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 
-use crate::domain::case::{CaseError, GoldenCase};
+use crate::domain::case::{CaseError, CaseRule, GoldenCase};
 use crate::domain::local_case::{LocalCase, LocalCaseStatus};
 use crate::domain::merge_import::{MergeEvidence, RunFacts};
 use crate::domain::run::EvalRun;
@@ -84,6 +84,7 @@ pub struct ReviewJob {
     pub head: String,
     pub requirements: Option<Requirements>,
     pub ticket: Option<TicketContext>,
+    pub rule: Option<CaseRule>,
     pub with_tests: bool,
 }
 

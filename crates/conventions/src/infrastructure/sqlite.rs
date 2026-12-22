@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -6,11 +6,13 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::application::{ConventionsError, RuleDecision, RulebookStore};
+use crate::domain::global::GlobalRules;
 use crate::domain::rulebook::{RuleStatus, Rulebook};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE rulebooks (
         repo          TEXT    NOT NULL PRIMARY KEY,
         fingerprint   TEXT    NOT NULL,
@@ -24,7 +26,19 @@ const MIGRATIONS: &[&str] = &["
         decided_at       TEXT NOT NULL,
         PRIMARY KEY (repo, normalized_title)
     );
-"];
+",
+    "
+    CREATE TABLE global_rules (
+        id         INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
+        rules_json TEXT    NOT NULL
+    );
+    CREATE TABLE global_rules_turned_off (
+        repo    TEXT NOT NULL,
+        rule_id TEXT NOT NULL,
+        PRIMARY KEY (repo, rule_id)
+    );
+",
+];
 
 fn storage(err: impl std::fmt::Display) -> ConventionsError {
     ConventionsError::Storage(err.to_string())
@@ -90,6 +104,17 @@ fn upsert_rulebook(conn: &Connection, rulebook: &Rulebook) -> Result<(), Convent
     Ok(())
 }
 
+fn read_global_rules(conn: &Connection) -> Result<GlobalRules, ConventionsError> {
+    let json: Option<String> = conn
+        .query_row("SELECT rules_json FROM global_rules WHERE id = 1", [], |r| r.get(0))
+        .optional()
+        .map_err(storage)?;
+    json.map_or_else(
+        || Ok(GlobalRules::default()),
+        |j| serde_json::from_str(&j).map_err(|e| storage(format!("stored global rules are unreadable: {e}"))),
+    )
+}
+
 impl RulebookStore for SqliteRulebookStore {
     fn load(&self, repo: &str) -> Result<Option<Rulebook>, ConventionsError> {
         let conn = self.lock()?;
@@ -141,6 +166,44 @@ impl RulebookStore for SqliteRulebookStore {
         let mut stmt = conn.prepare_cached("SELECT repo FROM rulebooks ORDER BY repo").map_err(storage)?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(storage)?;
         rows.map(|r| r.map_err(storage)).collect()
+    }
+
+    fn global_rules(&self) -> Result<GlobalRules, ConventionsError> {
+        read_global_rules(&*self.lock()?)
+    }
+
+    fn save_global_rules(&self, rules: &GlobalRules) -> Result<(), ConventionsError> {
+        let json = serde_json::to_string(rules).map_err(storage)?;
+        let mut conn = self.lock()?;
+        let tx = conn.transaction().map_err(storage)?;
+        for removed in read_global_rules(&tx)?.rules.iter().filter(|r| rules.rule(&r.id).is_none()) {
+            tx.execute("DELETE FROM global_rules_turned_off WHERE rule_id = ?1", [&removed.id]).map_err(storage)?;
+        }
+        tx.execute(
+            "INSERT INTO global_rules (id, rules_json) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET rules_json = excluded.rules_json",
+            [json],
+        )
+        .map_err(storage)?;
+        tx.commit().map_err(storage)
+    }
+
+    fn turned_off(&self, repo: &str) -> Result<HashSet<String>, ConventionsError> {
+        let conn = self.lock()?;
+        let mut stmt =
+            conn.prepare_cached("SELECT rule_id FROM global_rules_turned_off WHERE repo = ?1").map_err(storage)?;
+        let rows = stmt.query_map([repo], |r| r.get::<_, String>(0)).map_err(storage)?;
+        rows.map(|r| r.map_err(storage)).collect()
+    }
+
+    fn set_turned_off(&self, repo: &str, rule_id: &str, off: bool) -> Result<(), ConventionsError> {
+        let sql = if off {
+            "INSERT OR IGNORE INTO global_rules_turned_off (repo, rule_id) VALUES (?1, ?2)"
+        } else {
+            "DELETE FROM global_rules_turned_off WHERE repo = ?1 AND rule_id = ?2"
+        };
+        self.lock()?.execute(sql, params![repo, rule_id]).map_err(storage)?;
+        Ok(())
     }
 }
 
@@ -197,6 +260,51 @@ mod tests {
         );
         assert!(reopened.decisions("/repos/b").unwrap().is_empty());
         assert_eq!(current_version(&reopened.lock().unwrap()).unwrap(), MIGRATIONS.len());
+    }
+
+    #[test]
+    fn round_trips_global_rules_and_forgets_exceptions_of_removed_rules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qgate.db");
+        let store = SqliteRulebookStore::open(&path).unwrap();
+        assert_eq!(store.global_rules().unwrap(), GlobalRules::default());
+
+        let global = |ids: &[&str]| GlobalRules {
+            rules: ids.iter().map(|id| Rule { id: id.to_string(), ..rulebook("/r").rules.remove(0) }).collect(),
+        };
+        store.save_global_rules(&global(&["G1", "G2"])).unwrap();
+        store.set_turned_off("/repos/a", "G1", true).unwrap();
+        store.set_turned_off("/repos/a", "G1", true).unwrap();
+        store.set_turned_off("/repos/a", "G2", true).unwrap();
+        store.set_turned_off("/repos/b", "G1", true).unwrap();
+        store.set_turned_off("/repos/b", "G1", false).unwrap();
+        drop(store);
+
+        let reopened = SqliteRulebookStore::open(&path).unwrap();
+        assert_eq!(reopened.global_rules().unwrap(), global(&["G1", "G2"]));
+        assert_eq!(reopened.turned_off("/repos/a").unwrap(), HashSet::from(["G1".to_string(), "G2".to_string()]));
+        assert!(reopened.turned_off("/repos/b").unwrap().is_empty());
+        assert!(reopened.repos().unwrap().is_empty());
+
+        reopened.save_global_rules(&global(&["G1"])).unwrap();
+        assert_eq!(reopened.turned_off("/repos/a").unwrap(), HashSet::from(["G1".to_string()]));
+    }
+
+    #[test]
+    fn upgrades_the_first_schema_without_touching_rulebooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("qgate.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("CREATE TABLE conventions_schema_version (version INTEGER NOT NULL PRIMARY KEY)")
+                .unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.execute("INSERT INTO conventions_schema_version VALUES (1)", []).unwrap();
+            upsert_rulebook(&conn, &rulebook("/repos/a")).unwrap();
+        }
+        let store = SqliteRulebookStore::open(&path).unwrap();
+        assert_eq!(store.load("/repos/a").unwrap(), Some(rulebook("/repos/a")));
+        assert_eq!(store.global_rules().unwrap(), GlobalRules::default());
     }
 
     #[test]

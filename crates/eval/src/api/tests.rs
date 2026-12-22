@@ -1,6 +1,4 @@
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures::future::BoxFuture;
 use reqwest::StatusCode;
@@ -9,62 +7,11 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::application::test_support::{MemoryStore, fixed_clock, provenance, sample_run};
-use crate::application::{
-    BaseEnvironment, BaseModel, BaseRefreshConfig, BaseRefreshSettings, BaseRepo, BaseStore, EvalError, FailedBuilds,
-    RefreshEvalBases, RepoModel,
-};
-use crate::infrastructure::{ClaudeBaseModel, FsBaseStore, GitCodebase};
+use crate::application::{EvalError, RepoModel};
 use qgate_history::application::RunProvenance;
-use qgate_llm::{FakeModel, LlmError};
-use qgate_web::{REQUEST_HEADER, TOKEN_HEADER};
 
 fn token() -> ApiToken {
     ApiToken::generate().unwrap()
-}
-
-/// One project in `root`; its model answers come from the given script.
-struct FakeBases {
-    root: PathBuf,
-    model: Arc<FakeModel>,
-}
-
-impl BaseEnvironment for FakeBases {
-    fn repos(&self) -> BoxFuture<'_, Result<Vec<BaseRepo>, EvalError>> {
-        Box::pin(async { Ok(vec![BaseRepo { name: "shop".into(), path: self.root.join("repo") }]) })
-    }
-
-    fn base_branch(&self) -> String {
-        "main".into()
-    }
-
-    fn model(&self) -> Result<Arc<dyn BaseModel>, EvalError> {
-        Ok(Arc::new(ClaudeBaseModel::new(self.model.clone())))
-    }
-
-    fn store(&self, repo_name: &str) -> Arc<dyn BaseStore> {
-        Arc::new(FsBaseStore::new(&self.root.join("bases"), repo_name))
-    }
-}
-
-fn bases(root: PathBuf, replies: Vec<Result<Value, LlmError>>) -> Arc<EvalBaseService> {
-    let model = Arc::new(FakeModel::new(replies));
-    Arc::new(EvalBaseService::new(Arc::new(GitCodebase), Arc::new(FakeBases { root, model }), fixed_clock()))
-}
-
-struct ManualBuilds;
-
-impl BaseRefreshConfig for ManualBuilds {
-    fn current(&self) -> BaseRefreshSettings {
-        BaseRefreshSettings { enabled: false, refresh_days: 7, max_sections: 12 }
-    }
-}
-
-fn manual_builds() -> Arc<dyn BaseRefreshConfig> {
-    Arc::new(ManualBuilds)
-}
-
-fn no_bases() -> Arc<EvalBaseService> {
-    bases(PathBuf::from("/nowhere"), Vec::new())
 }
 
 struct FixedProvenance(RunProvenance);
@@ -92,8 +39,6 @@ async fn serve_with(store: Arc<MemoryStore>, current: RunProvenance, repo_models
         store,
         Arc::new(FixedProvenance(current)),
         Arc::new(FixedRepoModels(repo_models)),
-        no_bases(),
-        manual_builds(),
         &[],
         token(),
     );
@@ -263,8 +208,6 @@ async fn storage_failures_do_not_leak_details() {
         Arc::new(Broken),
         Arc::new(FixedProvenance(provenance())),
         Arc::new(FixedRepoModels(Vec::new())),
-        no_bases(),
-        manual_builds(),
         &[],
         token(),
     );
@@ -272,7 +215,7 @@ async fn storage_failures_do_not_leak_details() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, router(state)).await });
 
-    for path in ["/api/eval/runs", "/api/eval/runs/1", "/api/eval/status"] {
+    for path in ["/api/eval/runs", "/api/eval/runs/1", "/api/eval/rules", "/api/eval/status"] {
         let (status, body) = json(&base, path).await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
         assert_eq!(body["error"], "internal error");
@@ -280,200 +223,152 @@ async fn storage_failures_do_not_leak_details() {
 }
 
 #[tokio::test]
-async fn the_page_is_served_and_has_no_external_resources_or_html_sinks() {
-    let base = serve(two_runs(), provenance()).await;
+async fn rule_results_endpoint_returns_rules_baseline_and_last_run() {
+    use crate::domain::case::{CaseRule, CaseRuleScope};
+    use crate::domain::run::EvalRun;
+    use crate::domain::scoring::{CaseScore, CaseSource, ExpectedOutcome};
+    use qgate_review::application::Category;
 
-    let response = reqwest::get(format!("{base}/eval")).await.unwrap();
+    let store = Arc::new(MemoryStore::default());
+    let run = EvalRun::new(
+        fixed_clock()(),
+        provenance(),
+        1,
+        false,
+        vec![
+            CaseScore {
+                case_id: "g1".into(),
+                repetition: 0,
+                content_hash: String::new(),
+                source: CaseSource::Shipped,
+                expected: vec![ExpectedOutcome {
+                    label: "a.rs:1".into(),
+                    category: Category::Architecture,
+                    caught: true,
+                    matched_line: Some(1),
+                }],
+                forbidden_hits: Vec::new(),
+                unlabeled: Vec::new(),
+                criteria: Vec::new(),
+                duration_ms: 1,
+                cost_usd: 0.0,
+                tests: None,
+                rule: Some(CaseRule { scope: CaseRuleScope::Global, title: "No unwrap".into(), repo: None }),
+            },
+            CaseScore {
+                case_id: "base1".into(),
+                repetition: 0,
+                content_hash: String::new(),
+                source: CaseSource::Shipped,
+                expected: vec![ExpectedOutcome {
+                    label: "b.rs:1".into(),
+                    category: Category::Security,
+                    caught: true,
+                    matched_line: Some(1),
+                }],
+                forbidden_hits: Vec::new(),
+                unlabeled: Vec::new(),
+                criteria: Vec::new(),
+                duration_ms: 1,
+                cost_usd: 0.0,
+                tests: None,
+                rule: None,
+            },
+        ],
+    );
+    store.save(&run).unwrap();
+    let base = serve(store, provenance()).await;
 
-    assert_eq!(response.status(), StatusCode::OK);
-    let html = response.text().await.unwrap();
-    for forbidden in [
-        "://",
-        "@import",
-        "<link",
-        "src=",
-        "innerHTML",
-        "outerHTML",
-        "insertAdjacentHTML",
-        "document.write",
-        "eval(",
-        "new Function",
-        "javascript:",
-        "__QGATE_TOKEN__",
-    ] {
-        assert!(!html.contains(forbidden), "page must not contain {forbidden}");
-    }
-    assert!(html.contains("/api/eval/status") && html.contains("qgate eval"));
+    let (status, body) = json(&base, "/api/eval/rules?repo=/repos/shop").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["rules"][0]["scope"], "global");
+    assert_eq!(body["rules"][0]["title"], "No unwrap");
+    assert_eq!(body["rules"][0]["caught"], 1);
+    assert_eq!(body["rules"][0]["total"], 1);
+    assert_eq!(body["rules"][0]["run_id"], 1);
+    assert_eq!(body["baseline"]["security"]["caught"], 1);
+    assert_eq!(body["baseline"]["security"]["total"], 1);
+    assert_eq!(body["baseline"]["bugs"]["total"], 0);
+    assert_eq!(body["baseline"]["false_alarms"], 0);
+    assert_eq!(body["last_run"]["id"], 1);
+    assert_eq!(body["last_run"]["model"], "m");
 }
 
-fn git(repo: &Path, args: &[&str]) {
-    let identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"];
-    let status = std::process::Command::new("git").args(identity).args(args).current_dir(repo).status().unwrap();
-    assert!(status.success(), "git {args:?}");
-}
+#[tokio::test]
+async fn post_eval_runs_requires_confirm_cost_prevents_overlap_and_updates_status() {
+    use crate::application::EvalExecutor;
+    use tokio::sync::Notify;
 
-fn git_project(root: &Path) {
-    let repo = root.join("repo");
-    std::fs::create_dir(&repo).unwrap();
-    std::fs::write(repo.join("login.go"), "package app\ncheck(password)\n").unwrap();
-    git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-q", "-m", "first"]);
-}
-
-fn one_part_build() -> Vec<Result<Value, LlmError>> {
-    vec![
-        Ok(value!({ "parts": [{ "id": "login", "title": "Login", "files": ["login.go"], "context": [] }] })),
-        Ok(value!({ "criteria": [
-            { "text": "The password is checked", "expect": "met", "file": "login.go", "quote": "check(password)" }
-        ] })),
-        Ok(value!({ "judgments": [{ "number": 1, "reason": "r", "status": "met" }] })),
-    ]
-}
-
-struct BaseServer {
-    base: String,
-    token: ApiToken,
-    _dir: tempfile::TempDir,
-}
-
-impl BaseServer {
-    async fn start(replies: Vec<Result<Value, LlmError>>) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        git_project(dir.path());
-        let token = token();
-        let state = EvalApiState::new(
-            two_runs(),
-            Arc::new(FixedProvenance(provenance())),
-            Arc::new(FixedRepoModels(Vec::new())),
-            bases(dir.path().to_path_buf(), replies),
-            manual_builds(),
-            &["127.0.0.1".to_string()],
-            token.clone(),
-        );
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move { axum::serve(listener, router(state)).await });
-        Self { base: format!("http://{addr}"), token, _dir: dir }
-    }
-
-    fn build(&self, repo: &str, body: &str) -> reqwest::RequestBuilder {
-        reqwest::Client::new()
-            .post(format!("{}/api/eval/bases/{repo}/build", self.base))
-            .header("content-type", "application/json")
-            .header(REQUEST_HEADER, REQUEST_HEADER_VALUE)
-            .header(TOKEN_HEADER, self.token.expose())
-            .body(body.to_string())
+    struct HoldingExecutor {
+        gate: Arc<Notify>,
+        fail: Option<String>,
     }
 
-    async fn finished(&self) -> Value {
-        for _ in 0..200 {
-            let (_, view) = json(&self.base, "/api/eval/bases/shop").await;
-            if view["building"] == false {
-                return view;
-            }
-            tokio::time::sleep(Duration::from_millis(25)).await;
+    impl EvalExecutor for HoldingExecutor {
+        fn run(&self, _repo: Option<String>) -> BoxFuture<'_, Result<(), EvalError>> {
+            let gate = self.gate.clone();
+            let fail = self.fail.clone();
+            Box::pin(async move {
+                gate.notified().await;
+                match fail {
+                    Some(err) => Err(EvalError::Runner(err)),
+                    None => Ok(()),
+                }
+            })
         }
-        panic!("the build did not finish");
     }
-}
 
-#[tokio::test]
-async fn the_button_builds_the_base_in_the_background_and_then_is_up_to_date() {
-    let server = BaseServer::start(one_part_build()).await;
-    let (_, before) = json(&server.base, "/api/eval/bases/shop").await;
+    let gate = Arc::new(Notify::new());
+    let runner = Arc::new(BackgroundEvalRunner::new(Arc::new(HoldingExecutor {
+        gate: gate.clone(),
+        fail: Some("boom".into()),
+    })));
+    let api_token = token();
+    let state = EvalApiState::new(
+        Arc::new(MemoryStore::default()),
+        Arc::new(FixedProvenance(provenance())),
+        Arc::new(FixedRepoModels(Vec::new())),
+        &[],
+        api_token.clone(),
+    )
+    .with_runner(runner);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, router(state)).await });
 
-    let started = server.build("shop", "{}").send().await.unwrap().status();
-    let after = server.finished().await;
+    let client = reqwest::Client::new();
+    let post = |payload: Value| {
+        client
+            .post(format!("{base}/api/eval/runs"))
+            .header(qgate_web::TOKEN_HEADER, api_token.expose())
+            .header("x-qgate-request", REQUEST_HEADER_VALUE)
+            .json(&payload)
+            .send()
+    };
 
-    assert_eq!(json(&server.base, "/api/eval/bases").await.1["repos"], value!(["shop"]));
-    assert_eq!((before["checkpoint"].is_null(), before["source_files"].as_u64()), (true, Some(1)));
-    assert_eq!(started, StatusCode::ACCEPTED);
-    assert!(after["last_error"].is_null(), "{after}");
-    assert_eq!(after["sections"][0]["case_id"], "shop-login");
-    assert_eq!(after["sections"][0]["state"], "built");
-    assert_eq!((after["pending"].as_u64(), after["new_files"].as_u64()), (Some(0), Some(0)));
-    assert_eq!(after["last_summary"]["built"], 1);
-    assert_eq!(after["auto_build"], false);
-}
+    let rejected = post(value!({ "repo": null, "confirm_cost": false })).await.unwrap();
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-#[tokio::test]
-async fn a_failed_build_is_shown_on_the_page() {
-    let server = BaseServer::start(vec![Err(LlmError::Unavailable("down".into()))]).await;
+    let accepted = post(value!({ "repo": "/repos/shop", "confirm_cost": true })).await.unwrap();
+    assert_eq!(accepted.status(), StatusCode::ACCEPTED);
+    assert_eq!(accepted.json::<Value>().await.unwrap(), value!({ "running": true }));
 
-    server.build("shop", "{}").send().await.unwrap();
-    let view = server.finished().await;
+    let conflict = post(value!({ "repo": null, "confirm_cost": true })).await.unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
 
-    assert!(view["last_error"].as_str().unwrap().contains("down"));
-    assert!(view["checkpoint"].is_null());
-}
+    let (_, while_running) = json(&base, "/api/eval/status").await;
+    assert_eq!(while_running["running"], true);
+    assert!(while_running["last_error"].is_null());
 
-#[tokio::test]
-async fn a_build_needs_the_page_token_a_known_project_and_a_valid_body() {
-    let server = BaseServer::start(Vec::new()).await;
-
-    let without_token = reqwest::Client::new()
-        .post(format!("{}/api/eval/bases/shop/build", server.base))
-        .header("content-type", "application/json")
-        .header(REQUEST_HEADER, REQUEST_HEADER_VALUE)
-        .body("{}")
-        .send()
-        .await
-        .unwrap();
-
-    assert_eq!(without_token.status(), StatusCode::UNAUTHORIZED);
-    assert_eq!(server.build("other", "{}").send().await.unwrap().status(), StatusCode::NOT_FOUND);
-    assert_eq!(server.build("shop", "{\"x\":1}").send().await.unwrap().status(), StatusCode::BAD_REQUEST);
-    let page = reqwest::get(format!("{}/eval", server.base)).await.unwrap().text().await.unwrap();
-    assert!(page.contains(server.token.expose()) && page.contains("base-build"));
-}
-
-struct AutomaticBuilds;
-
-impl BaseRefreshConfig for AutomaticBuilds {
-    fn current(&self) -> BaseRefreshSettings {
-        BaseRefreshSettings { enabled: true, refresh_days: 7, max_sections: 12 }
+    gate.notify_one();
+    let mut after = Value::Null;
+    for _ in 0..50 {
+        after = json(&base, "/api/eval/status").await.1;
+        if after["running"] == false {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-}
-
-fn refresher(
-    root: &Path,
-    config: Arc<dyn BaseRefreshConfig>,
-    replies: Vec<Result<Value, LlmError>>,
-) -> RefreshEvalBases {
-    RefreshEvalBases::new(bases(root.to_path_buf(), replies), config, fixed_clock(), Duration::from_secs(60))
-}
-
-#[tokio::test]
-async fn automatic_builds_make_a_missing_base_once() {
-    let dir = tempfile::tempdir().unwrap();
-    git_project(dir.path());
-    let refresher = refresher(dir.path(), Arc::new(AutomaticBuilds), one_part_build());
-    let mut failed = FailedBuilds::new();
-
-    assert_eq!(refresher.poll(&mut failed).await, ["shop"]);
-    assert!(refresher.poll(&mut failed).await.is_empty());
-}
-
-#[tokio::test]
-async fn nothing_is_built_while_automatic_builds_are_off() {
-    let dir = tempfile::tempdir().unwrap();
-    git_project(dir.path());
-
-    let built = refresher(dir.path(), manual_builds(), Vec::new()).poll(&mut FailedBuilds::new()).await;
-
-    assert!(built.is_empty());
-}
-
-#[tokio::test]
-async fn a_failed_automatic_build_is_not_repeated_at_the_next_poll() {
-    let dir = tempfile::tempdir().unwrap();
-    git_project(dir.path());
-    let one_failure = vec![Err(LlmError::Unavailable("limit".into()))];
-    let refresher = refresher(dir.path(), Arc::new(AutomaticBuilds), one_failure);
-    let mut failed = FailedBuilds::new();
-
-    assert!(refresher.poll(&mut failed).await.is_empty());
-    assert!(failed.contains_key("shop"));
-    assert!(refresher.poll(&mut failed).await.is_empty());
+    assert_eq!(after["running"], false);
+    assert_eq!(after["last_error"], "boom");
 }

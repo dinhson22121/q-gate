@@ -6,15 +6,19 @@ use serde_json::Value;
 
 use super::agents::{apply_agent_policy, effort_name};
 use super::pipeline::{AppContext, HISTORY_DB_FILE};
+use super::serve::repo_source;
 use qgate_conventions::application::RulebookService;
 use qgate_history::application::RunRepository;
-use qgate_policy::application::{GatePolicySource, PolicyDeps, PolicyError, PolicyModel, PolicyPrompt, PolicyService};
+use qgate_policy::application::{
+    GatePolicySource, PolicyDeps, PolicyError, PolicyModel, PolicyPrompt, PolicyService, RepoDirectory,
+};
 use qgate_policy::domain::ProposalDraft;
 use qgate_policy::infrastructure::{
     ClaudePolicyModel, HistoryUseCases, RulebookUseCases, SettingsUseCases, SqliteProposalStore,
 };
 use qgate_review::application::GatePolicy;
 use qgate_settings::application::{ServerConfig, SettingsDeps};
+use qgate_watch::application::ports::RepoSource;
 
 pub fn policy_service(
     context: Arc<AppContext>,
@@ -28,6 +32,7 @@ pub fn policy_service(
         model: Arc::new(LivePolicyModel { context: context.clone() }),
         settings: Arc::new(SettingsUseCases::new(settings)),
         rulebooks: Arc::new(RulebookUseCases::new(rulebooks)),
+        directory: Arc::new(ImportedRepos { context: context.clone() }),
         history: Arc::new(HistoryUseCases::new(history)),
         gates: Arc::new(GlobalGates),
         store: Arc::new(store),
@@ -53,6 +58,19 @@ impl LivePolicyModel {
 impl PolicyModel for LivePolicyModel {
     fn propose<'a>(&'a self, prompt: &'a PolicyPrompt) -> BoxFuture<'a, Result<ProposalDraft, PolicyError>> {
         Box::pin(async move { self.model()?.propose(prompt).await })
+    }
+}
+
+struct ImportedRepos {
+    context: Arc<AppContext>,
+}
+
+impl RepoDirectory for ImportedRepos {
+    fn repos(&self) -> BoxFuture<'_, Result<Vec<String>, PolicyError>> {
+        Box::pin(async move {
+            let repos = repo_source(&self.context).list().await.map_err(|e| PolicyError::Storage(e.to_string()))?;
+            Ok(repos.into_iter().map(|repo| repo.path.display().to_string()).collect())
+        })
     }
 }
 

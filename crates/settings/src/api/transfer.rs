@@ -90,9 +90,10 @@ where
 
 pub(super) async fn export(State(state): State<SettingsApiState>, headers: HeaderMap) -> ApiResult {
     require_token(&state, &headers)?;
-    let (deps, keys) = (state.deps.clone(), state.keys.clone());
-    let envelope =
-        offload(move || ExportSettings::new(&deps, keys.as_ref()).execute().map_err(transfer_failure)).await?;
+    let envelope = ExportSettings::new(&state.deps, state.keys.as_ref(), state.global_rules.as_ref())
+        .execute()
+        .await
+        .map_err(transfer_failure)?;
     Ok(Json(envelope))
 }
 
@@ -127,9 +128,10 @@ pub(super) async fn preview(
     body: Bytes,
 ) -> ApiResult {
     drop(query);
-    let (deps, keys) = (state.deps.clone(), state.keys.clone());
-    let preview =
-        offload(move || PreviewImport::new(&deps, keys.as_ref()).execute(&body).map_err(transfer_failure)).await?;
+    let preview = PreviewImport::new(&state.deps, state.keys.as_ref(), state.global_rules.as_ref())
+        .execute(&body)
+        .await
+        .map_err(transfer_failure)?;
     Ok(Json(serde_json::to_value(preview).map_err(|e| {
         eprintln!("qgate settings: cannot serialize preview: {e}");
         ApiError::new(error_response(StatusCode::INTERNAL_SERVER_ERROR, "internal error", None))
@@ -143,11 +145,10 @@ pub(super) async fn queue_import(
 ) -> ApiResult {
     let payload = String::from_utf8(body.to_vec())
         .map_err(|_| transfer_failure(TransferError::Malformed("the file is not valid UTF-8 text".into())))?;
-    let (deps, keys) = (state.deps.clone(), state.keys.clone());
-    let checked = payload.clone();
-    let preview =
-        offload(move || PreviewImport::new(&deps, keys.as_ref()).execute(checked.as_bytes()).map_err(transfer_failure))
-            .await?;
+    let preview = PreviewImport::new(&state.deps, state.keys.as_ref(), state.global_rules.as_ref())
+        .execute(payload.as_bytes())
+        .await
+        .map_err(transfer_failure)?;
     if !preview.loosened.is_empty() && !query.confirm_loosening {
         let error = SettingsError::LooseningUnconfirmed(preview.loosened);
         return Err(ApiError::from(error));

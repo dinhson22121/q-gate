@@ -5,7 +5,7 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::application::{PolicyError, PolicyModel, PolicyPrompt};
-use crate::domain::{GateField, ProposalDraft};
+use crate::domain::{ExistingRule, GateField, ProposalDraft};
 use qgate_llm::{LlmError, StructuredModel};
 
 pub const SYSTEM_PROMPT: &str = r#"You are the policy assistant of qgate, a service that reviews every commit (AI review, acceptance criteria from Jira, generated tests, a rulebook of architecture rules, Figma design checks) and decides with a deterministic gate whether the commit passes.
@@ -14,14 +14,14 @@ A team describes in its own words how it reviews code. Turn that description int
 
 You can propose:
 - `settings_changes`: global review settings (model, quality gate `gate.*`, report, review scope, `checks`, watch, agents and more), only paths listed in `settable_settings`. They apply to every repository qgate reviews. `value_json` is the new value as JSON text with the same type as the current value (for example "\"block\"", "true", "5", "[\"copy\",\"token\"]").
-- `rule_changes`: rules for the selected repository's rulebook. Rules are checked by a model on every commit, so make them concrete and checkable: `title` one short imperative line, `description` 1-3 sentences on what is required and why, `scope_globs` the files it applies to (empty for all files). `action` "add" for a new rule (rule_id ""), or "edit" with the `rule_id` of an existing rule from `current_rules` to replace it.
+- `rule_changes`: rules for the scope named in `scope`: every repository, or one repository. Rules are checked by a model on every commit, so make them concrete and checkable: `title` one short imperative line, `description` 1-3 sentences on what is required and why, `scope_globs` the files it applies to (empty for all files). `action` "add" for a new rule (rule_id ""), or "edit" with the `rule_id` of an existing rule from `current_rules` to replace it. Rules in `inherited_rules` already apply to the repository: never repeat or edit them.
 - `gate_changes`: the global quality gate (the `gate.*` settings): fail_on (info|minor|major|critical: the lowest severity that blocks), categories (security, correctness, concurrency, data_loss, performance, error_handling, maintainability, testing), min_confidence (low|medium|high), fail_on_unmet_criteria, fail_on_incomplete. `value_json` as above.
 - `check_suggestions`: deterministic checks (linters, tests) added to the global `checks`: `command` is the program and its arguments, run without a shell, from the repository root inside qgate's sandbox.
 - `unsupported`: parts of the description qgate cannot automate, in one short sentence each.
 
 Rules for the proposal:
 - Propose only what the description asks for or clearly implies. Prefer few, precise items. Every item gets a short `reason` that quotes or paraphrases the part of the description it comes from.
-- Rules need a selected repository; otherwise list them under `unsupported`. Settings, gate changes and checks are global and need no repository.
+- When the scope is every repository, keep rules free of names and paths that exist in only one repository. Settings, gate changes and checks are always global.
 - Never propose credentials, API keys or tokens. Endpoints, URLs and MCP commands are admin-only (environment variables) and cannot be proposed; webhooks can only be cleared and repository checks only turned off, and only when the description explicitly and specifically asks for that exact change.
 - Do not loosen the gate (blocking on fewer problems, turning checks off, block → warn) unless the description explicitly asks for it.
 - Settings listed in `locked_settings` are set by environment variables and cannot be changed.
@@ -47,6 +47,23 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
+fn write_rules(out: &mut String, tag: &str, rules: &[ExistingRule]) {
+    let _ = writeln!(out, "<{tag}>");
+    for rule in rules {
+        let scope = if rule.scope_globs.is_empty() { "all files".to_string() } else { rule.scope_globs.join(", ") };
+        let _ = writeln!(
+            out,
+            "<rule id=\"{}\" status=\"{}\" scope=\"{}\">{}: {}</rule>",
+            escape(&rule.id),
+            escape(&rule.status),
+            escape(&scope),
+            escape(&rule.title),
+            escape(&rule.description)
+        );
+    }
+    let _ = writeln!(out, "</{tag}>");
+}
+
 pub(crate) fn user_message(prompt: &PolicyPrompt) -> String {
     let mut out = String::from("<settable_settings>\n");
     for (path, value) in &prompt.settings {
@@ -58,27 +75,13 @@ pub(crate) fn user_message(prompt: &PolicyPrompt) -> String {
     }
     out.push_str("</locked_settings>\n");
     match &prompt.repo {
-        None => out.push_str("<repository>none selected</repository>\n"),
+        None => out.push_str("<scope>every repository</scope>\n"),
         Some(repo) => {
-            let _ = writeln!(out, "<repository path=\"{}\">", escape(repo));
-            out.push_str("<current_rules>\n");
-            for rule in &prompt.rules {
-                let scope =
-                    if rule.scope_globs.is_empty() { "all files".to_string() } else { rule.scope_globs.join(", ") };
-                let _ = writeln!(
-                    out,
-                    "<rule id=\"{}\" status=\"{}\" scope=\"{}\">{}: {}</rule>",
-                    escape(&rule.id),
-                    escape(&rule.status),
-                    escape(&scope),
-                    escape(&rule.title),
-                    escape(&rule.description)
-                );
-            }
-            out.push_str("</current_rules>\n");
-            out.push_str("</repository>\n");
+            let _ = writeln!(out, "<scope>repository {}</scope>", escape(repo));
+            write_rules(&mut out, "inherited_rules", &prompt.inherited);
         }
     }
+    write_rules(&mut out, "current_rules", &prompt.rules);
     let _ = write!(
         out,
         "<team_description>\n{}\n</team_description>\nPropose the configuration that implements this description.",
@@ -152,7 +155,7 @@ impl PolicyModel for ClaudePolicyModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{ExistingRule, RuleAction};
+    use crate::domain::RuleAction;
     use qgate_llm::FakeModel;
 
     fn prompt(repo: Option<&str>) -> PolicyPrompt {
@@ -168,6 +171,7 @@ mod tests {
                 status: "approved".into(),
                 scope_globs: vec![],
             }],
+            inherited: Vec::new(),
         }
     }
 
@@ -180,7 +184,9 @@ mod tests {
         );
         assert_eq!(message.matches("</team_description>").count(), 1, "the description cannot close its tag");
         assert!(message.contains("&lt;/team_description&gt;"));
-        assert!(user_message(&prompt(None)).contains("<repository>none selected</repository>"));
+        assert!(user_message(&prompt(None)).contains("<scope>every repository</scope>"));
+        assert!(message.contains("<scope>repository /repos/a</scope>") && message.contains("<inherited_rules>"));
+        assert!(!user_message(&prompt(None)).contains("inherited_rules"));
         let schema = proposal_schema();
         assert_eq!(schema["additionalProperties"], json!(false));
         assert_eq!(schema["properties"]["gate_changes"]["items"]["properties"]["field"]["enum"][0], json!("fail_on"));

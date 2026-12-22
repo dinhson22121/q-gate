@@ -23,12 +23,39 @@ pub struct GoldenCase {
     pub language: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ticket: Option<CaseTicket>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<CaseRule>,
     #[serde(default, rename = "ac", skip_serializing_if = "Vec::is_empty")]
     pub criteria: Vec<CaseCriterion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expected: Vec<ExpectedFinding>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forbidden: Vec<ForbiddenFinding>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CaseRuleScope {
+    Global,
+    Repository,
+}
+
+impl CaseRuleScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Global => "global",
+            Self::Repository => "repository",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaseRule {
+    pub scope: CaseRuleScope,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -158,6 +185,9 @@ pub fn validate_case(case: &GoldenCase) -> Result<(), CaseError> {
         return invalid("language must not be empty");
     }
     validate_ticket(case)?;
+    if let Some(rule) = &case.rule {
+        validate_rule(rule)?;
+    }
     for expected in &case.expected {
         validate_location(&expected.file, expected.line, expected.line_tolerance)?;
     }
@@ -168,6 +198,17 @@ pub fn validate_case(case: &GoldenCase) -> Result<(), CaseError> {
         return invalid("a case needs at least one [[expected]], [[forbidden]] or [[ac]] with an expect value");
     }
     Ok(())
+}
+
+fn validate_rule(rule: &CaseRule) -> Result<(), CaseError> {
+    if rule.title.trim().is_empty() {
+        return invalid("rule.title must not be empty");
+    }
+    match (rule.scope, rule.repo.as_deref().map(str::trim)) {
+        (CaseRuleScope::Repository, None | Some("")) => invalid("rule.repo is required for a repository rule"),
+        (CaseRuleScope::Global, Some(_)) => invalid("rule.repo must be left out for a global rule"),
+        _ => Ok(()),
+    }
 }
 
 fn validate_ticket(case: &GoldenCase) -> Result<(), CaseError> {
@@ -349,5 +390,53 @@ line_tolerance = 5
         assert!(!ExpectedStatus::Met.matches(CriterionStatus::Unclear));
         assert!(ExpectedStatus::NotMet.matches(CriterionStatus::NotMet));
         assert!(!ExpectedStatus::NotMet.matches(CriterionStatus::Met));
+    }
+
+    #[test]
+    fn parses_and_round_trips_rule_section() {
+        let text = r#"
+id = "rule-case"
+language = "go"
+
+[rule]
+scope = "global"
+title = "Always validate input"
+
+[[expected]]
+file = "a.go"
+line = 4
+category = "security"
+"#;
+        let case = parse_case(text).unwrap();
+        assert_eq!(
+            case.rule,
+            Some(CaseRule { scope: CaseRuleScope::Global, title: "Always validate input".into(), repo: None })
+        );
+        assert_eq!(parse_case(&render_case(&case).unwrap()).unwrap(), case);
+
+        let repo_text = text.replace("scope = \"global\"", "scope = \"repository\"\nrepo = \"/repos/a\"");
+        let repo_case = parse_case(&repo_text).unwrap();
+        assert_eq!(repo_case.rule.as_ref().map(|r| r.scope), Some(CaseRuleScope::Repository));
+    }
+
+    #[test]
+    fn rejects_invalid_rule_section() {
+        let blank_title = "id = \"a\"\nlanguage = \"go\"\n[rule]\nscope = \"global\"\ntitle = \"  \"\n[[expected]]\nfile = \"a.go\"\nline = 1\ncategory = \"security\"\n";
+        let err = parse_case(blank_title).unwrap_err();
+        assert!(err.0.contains("rule.title"), "{err}");
+
+        let with_rule = |rule: &str| {
+            format!(
+                "id = \"a\"\nlanguage = \"go\"\n[rule]\n{rule}\n[[expected]]\nfile = \"a.go\"\nline = 1\ncategory = \"security\"\n"
+            )
+        };
+        assert!(parse_case(&with_rule("scope = \"repository\"\ntitle = \"x\"")).is_err());
+        assert!(parse_case(&with_rule("scope = \"global\"\ntitle = \"x\"\nrepo = \"/r\"")).is_err());
+
+        let bad_scope = "id = \"a\"\nlanguage = \"go\"\n[rule]\nscope = \"team\"\ntitle = \"x\"\n[[expected]]\nfile = \"a.go\"\nline = 1\ncategory = \"security\"\n";
+        assert!(parse_case(bad_scope).is_err());
+
+        let extra_field = "id = \"a\"\nlanguage = \"go\"\n[rule]\nscope = \"global\"\ntitle = \"x\"\nextra = 1\n[[expected]]\nfile = \"a.go\"\nline = 1\ncategory = \"security\"\n";
+        assert!(parse_case(extra_field).is_err());
     }
 }

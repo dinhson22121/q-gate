@@ -1,12 +1,13 @@
 mod guard;
 mod handlers;
+mod review_rules;
 
 use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 
 use crate::application::RulebookService;
 use qgate_web::{ApiToken, MutationGuard};
@@ -30,16 +31,24 @@ impl RulebookApiState {
 
 pub fn router(state: RulebookApiState) -> Router {
     Router::new()
-        .route("/rulebook", get(handlers::page))
+        .route("/rulebook", get(review_rules::moved_rulebook))
+        .route("/policy", get(review_rules::moved_policy))
+        .route("/eval", get(review_rules::moved_eval))
         .route("/api/rulebook", get(handlers::get_rulebook))
         .route("/api/rulebook/repos", get(handlers::repos))
         .route("/api/rulebook/{repo}/rules/{id}/decision", post(handlers::decide))
         .route("/api/rulebook/{repo}/rules", post(handlers::team_rule))
-        .route("/api/rulebook/{repo}/rebuild", post(handlers::rebuild))
+        .route("/rules", get(review_rules::page))
+        .route("/api/rules/global", get(review_rules::global).post(review_rules::save_global))
+        .route("/api/rules/global/{id}", delete(review_rules::remove_global))
+        .route("/api/rules/repo", get(review_rules::repository))
+        .route("/api/rules/repo/{repo}/global/{id}", post(review_rules::set_enabled))
         .route_layer(middleware::from_fn_with_state(state.clone(), guard::protect_mutations))
         .route_layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state)
 }
 
+#[cfg(test)]
+mod review_rules_tests;
 #[cfg(test)]
 mod tests;

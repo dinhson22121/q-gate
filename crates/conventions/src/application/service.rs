@@ -1,13 +1,14 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex as StdMutex};
 
 use chrono::Utc;
 use tokio::sync::Mutex as AsyncMutex;
 
-use super::build::{BuildRulebook, blocking, repo_key};
+use super::build::{BuildRulebook, LearnedRules, blocking, repo_key};
 use super::ports::{ConventionsError, RuleDecision, RuleModel, RulebookStore};
 use crate::domain::rulebook::{RuleStatus, Rulebook, TeamRule, normalize_title};
+use crate::domain::sources::SourceFile;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BuildState {
@@ -39,7 +40,7 @@ fn set_state(repo: &str, state: BuildState) {
 pub struct RulebookService {
     build: BuildRulebook,
     model: Arc<dyn RuleModel>,
-    store: Arc<dyn RulebookStore>,
+    pub(super) store: Arc<dyn RulebookStore>,
 }
 
 impl RulebookService {
@@ -65,17 +66,21 @@ impl RulebookService {
                 return Ok(existing);
             }
         }
-        self.build_locked(&repo, root).await
+        self.build_locked(&repo, root).await.map(|learned| learned.rulebook)
     }
 
-    pub async fn rebuild(&self, root: &Path) -> Result<Rulebook, ConventionsError> {
+    pub async fn learn(&self, root: &Path) -> Result<LearnedRules, ConventionsError> {
         let repo = repo_key(root);
         let lock = build_lock(&repo);
         let _guard = lock.lock().await;
         self.build_locked(&repo, root).await
     }
 
-    async fn build_locked(&self, repo: &str, root: &Path) -> Result<Rulebook, ConventionsError> {
+    pub async fn material(&self, root: &Path) -> Result<Vec<SourceFile>, ConventionsError> {
+        self.build.material(root).await
+    }
+
+    async fn build_locked(&self, repo: &str, root: &Path) -> Result<LearnedRules, ConventionsError> {
         set_state(repo, BuildState { building: true, last_error: None });
         let result = self.build.execute(root).await;
         let last_error = result.as_ref().err().map(ToString::to_string);
@@ -84,19 +89,6 @@ impl RulebookService {
         }
         set_state(repo, BuildState { building: false, last_error });
         result
-    }
-
-    pub async fn start_rebuild(self: &Arc<Self>, repo: &str) -> Result<(), ConventionsError> {
-        if self.load(repo).await?.is_none() {
-            return Err(ConventionsError::NotFound(format!("no rulebook for repository {repo}")));
-        }
-        set_state(repo, BuildState { building: true, last_error: None });
-        let service = self.clone();
-        let root = PathBuf::from(repo);
-        tokio::spawn(async move {
-            let _ = service.rebuild(&root).await;
-        });
-        Ok(())
     }
 
     pub fn build_state(&self, repo: &str) -> BuildState {

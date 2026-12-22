@@ -30,8 +30,8 @@ const DEFAULT_MAX_CONCURRENT_REVIEWS: usize = 2;
 const MAX_CONCURRENT_REVIEWS: usize = 16;
 const DEFAULT_LOCAL_CASE_CAP: usize = 20;
 const MAX_LOCAL_CASE_CAP: usize = 500;
-const DEFAULT_BASE_REFRESH_DAYS: u32 = 7;
-const MAX_BASE_REFRESH_DAYS: u32 = 90;
+const DEFAULT_LEARN_REFRESH_DAYS: u32 = 7;
+const MAX_LEARN_REFRESH_DAYS: u32 = 90;
 const DEFAULT_BASE_MAX_PARTS: usize = 12;
 const MAX_BASE_MAX_PARTS: usize = 50;
 const DEFAULT_REMOTE: &str = "origin";
@@ -227,12 +227,32 @@ impl Default for QualityConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct LearnConfig {
+    pub refresh_days: u32,
+    pub auto_cases: bool,
+}
+
+impl Default for LearnConfig {
+    fn default() -> Self {
+        Self { refresh_days: DEFAULT_LEARN_REFRESH_DAYS, auto_cases: false }
+    }
+}
+
+impl LearnConfig {
+    fn validate(&self) -> ValidationResult {
+        require_range("learn.refresh_days", self.refresh_days, 1, MAX_LEARN_REFRESH_DAYS)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct EvalConfig {
     pub auto_import: bool,
     pub local_case_cap: usize,
-    /// Build and refresh the eval base of every watched project; off by default because it uses quota.
-    pub base_auto_build: bool,
-    pub base_refresh_days: u32,
+    #[serde(default, skip_serializing, rename = "base_auto_build")]
+    pub(crate) legacy_base_auto_build: Option<bool>,
+    #[serde(default, skip_serializing, rename = "base_refresh_days")]
+    legacy_base_refresh_days: LegacyField,
     pub base_max_parts: usize,
 }
 
@@ -241,8 +261,8 @@ impl Default for EvalConfig {
         Self {
             auto_import: true,
             local_case_cap: DEFAULT_LOCAL_CASE_CAP,
-            base_auto_build: false,
-            base_refresh_days: DEFAULT_BASE_REFRESH_DAYS,
+            legacy_base_auto_build: None,
+            legacy_base_refresh_days: LegacyField,
             base_max_parts: DEFAULT_BASE_MAX_PARTS,
         }
     }
@@ -251,7 +271,6 @@ impl Default for EvalConfig {
 impl EvalConfig {
     fn validate(&self) -> ValidationResult {
         require_range("eval.local_case_cap", self.local_case_cap, 1, MAX_LOCAL_CASE_CAP)?;
-        require_range("eval.base_refresh_days", self.base_refresh_days, 1, MAX_BASE_REFRESH_DAYS)?;
         require_range("eval.base_max_parts", self.base_max_parts, 1, MAX_BASE_MAX_PARTS)
     }
 }
@@ -432,8 +451,40 @@ impl RedteamConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+struct LearnConfigWire {
+    refresh_days: Option<u32>,
+    auto_cases: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ServerConfigWire {
+    dashboard: DashboardConfig,
+    repos: ReposConfig,
+    notify: NotifyConfig,
+    watch: ServerWatchConfig,
+    quality: QualityConfig,
+    regression: RegressionConfig,
+    llm: ServerLlmConfig,
+    jira: JiraConfig,
+    agents: AgentsConfig,
+    figma: FigmaConfig,
+    output: OutputConfig,
+    redteam: RedteamConfig,
+    runner: RunnerConfig,
+    eval: EvalConfig,
+    learn: LearnConfigWire,
+    changeover: ChangeoverConfig,
+    gate: GateConfig,
+    report: ReportConfig,
+    review: ReviewConfig,
+    checks: Vec<CheckConfig>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "ServerConfigWire")]
 pub struct ServerConfig {
     pub dashboard: DashboardConfig,
     pub repos: ReposConfig,
@@ -449,11 +500,46 @@ pub struct ServerConfig {
     pub redteam: RedteamConfig,
     pub runner: RunnerConfig,
     pub eval: EvalConfig,
+    pub learn: LearnConfig,
     pub changeover: ChangeoverConfig,
     pub gate: GateConfig,
     pub report: ReportConfig,
     pub review: ReviewConfig,
     pub checks: Vec<CheckConfig>,
+}
+
+impl From<ServerConfigWire> for ServerConfig {
+    fn from(mut wire: ServerConfigWire) -> Self {
+        let legacy_refresh = wire.agents.architecture.legacy_rulebook_refresh_days.take();
+        let legacy_auto_cases = wire.eval.legacy_base_auto_build.take();
+        let defaults = LearnConfig::default();
+        let learn = LearnConfig {
+            refresh_days: wire.learn.refresh_days.or(legacy_refresh).unwrap_or(defaults.refresh_days),
+            auto_cases: wire.learn.auto_cases.or(legacy_auto_cases).unwrap_or(defaults.auto_cases),
+        };
+        Self {
+            dashboard: wire.dashboard,
+            repos: wire.repos,
+            notify: wire.notify,
+            watch: wire.watch,
+            quality: wire.quality,
+            regression: wire.regression,
+            llm: wire.llm,
+            jira: wire.jira,
+            agents: wire.agents,
+            figma: wire.figma,
+            output: wire.output,
+            redteam: wire.redteam,
+            runner: wire.runner,
+            eval: wire.eval,
+            learn,
+            changeover: wire.changeover,
+            gate: wire.gate,
+            report: wire.report,
+            review: wire.review,
+            checks: wire.checks,
+        }
+    }
 }
 
 impl ServerConfig {
@@ -500,6 +586,7 @@ impl ServerConfig {
         self.redteam.validate()?;
         self.runner.validate()?;
         self.eval.validate()?;
+        self.learn.validate()?;
         self.changeover.validate()
     }
 
@@ -828,8 +915,11 @@ mod tests {
         c.eval.local_case_cap = MAX_LOCAL_CASE_CAP + 1;
         cases.push((c, "eval.local_case_cap"));
         let mut c = base.clone();
-        c.eval.base_refresh_days = 0;
-        cases.push((c, "eval.base_refresh_days"));
+        c.learn.refresh_days = 0;
+        cases.push((c, "learn.refresh_days"));
+        let mut c = base.clone();
+        c.learn.refresh_days = MAX_LEARN_REFRESH_DAYS + 1;
+        cases.push((c, "learn.refresh_days"));
         let mut c = base.clone();
         c.eval.base_max_parts = MAX_BASE_MAX_PARTS + 1;
         cases.push((c, "eval.base_max_parts"));
@@ -889,5 +979,37 @@ mod tests {
         assert!(config.scanned_roots().is_empty());
         let scanning = ReposConfig { auto_scan: true, ..config };
         assert_eq!(scanning.scanned_roots(), [DEFAULT_REPOS_ROOT.to_string()]);
+    }
+
+    #[test]
+    fn migrates_legacy_build_and_rulebook_refresh_fields_into_learn_config() {
+        let old_json = r#"{
+            "agents": { "architecture": { "rulebook_refresh_days": 14 } },
+            "eval": { "base_auto_build": true, "base_refresh_days": 21, "base_max_parts": 15 }
+        }"#;
+        let migrated: ServerConfig = serde_json::from_str(old_json).unwrap();
+        assert_eq!(migrated.learn.refresh_days, 14);
+        assert!(migrated.learn.auto_cases);
+        assert_eq!(migrated.eval.base_max_parts, 15);
+        let serialized = serde_json::to_string(&migrated).unwrap();
+        assert!(!serialized.contains("rulebook_refresh_days"), "{serialized}");
+        assert!(!serialized.contains("base_auto_build"), "{serialized}");
+        assert!(!serialized.contains("base_refresh_days"), "{serialized}");
+
+        let both_toml = r#"
+[agents.architecture]
+rulebook_refresh_days = 30
+
+[eval]
+base_auto_build = true
+base_refresh_days = 45
+
+[learn]
+refresh_days = 7
+auto_cases = false
+"#;
+        let both: ServerConfig = toml::from_str(both_toml).unwrap();
+        assert_eq!(both.learn.refresh_days, 7);
+        assert!(!both.learn.auto_cases);
     }
 }

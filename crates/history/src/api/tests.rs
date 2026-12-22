@@ -205,7 +205,7 @@ async fn serves_a_self_contained_dashboard() {
     assert!(response.headers()[CONTENT_TYPE].to_str().unwrap().starts_with("text/html"));
     let html = response.text().await.unwrap();
     assert!(html.contains("Acceptance criteria") && html.contains("Recurring issues"));
-    for section in ["Generated tests", "Architecture", "Design", "Agent notes", "/api/tickets/", "/rulebook?repo="] {
+    for section in ["Generated tests", "Architecture", "Design", "Agent notes", "/api/tickets/", "/rules?repo="] {
         assert!(html.contains(section), "dashboard lacks {section}");
     }
 }

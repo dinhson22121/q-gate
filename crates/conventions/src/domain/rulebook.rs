@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_RULES: usize = 40;
 pub const MAX_EXAMPLES: usize = 3;
+const REPOSITORY_ID_PREFIX: char = 'R';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -192,53 +193,65 @@ impl Rulebook {
     }
 
     pub fn with_team_rules(&self, writes: &[TeamRule]) -> Result<(Self, Vec<(String, RuleStatus)>), TeamRuleError> {
-        let mut rules = self.rules.clone();
-        let mut decisions = Vec::new();
-        let mut next_id = rules.iter().filter_map(|r| r.id.strip_prefix('R')?.parse::<usize>().ok()).max().unwrap_or(0);
-        for write in writes {
-            let key = normalize_title(&write.title);
-            let mut slot = None;
-            if let Some(target) = &write.replaces {
-                let index = rules
-                    .iter()
-                    .position(|r| r.id == target.id && normalize_title(&r.title) == normalize_title(&target.title))
-                    .ok_or_else(|| TeamRuleError::StaleReference(target.id.clone()))?;
-                let old = rules.remove(index);
-                let old_key = normalize_title(&old.title);
-                if old_key != key {
-                    decisions.push((old_key, RuleStatus::Rejected));
-                }
-                slot = Some((index, old.id));
-            }
-            let rule = |id: String| Rule {
-                id,
-                title: write.title.clone(),
-                description: write.description.clone(),
-                kind: RuleKind::Team,
-                status: write.status,
-                scope_globs: write.scope_globs.clone(),
-                examples: Vec::new(),
-                lint_suggestion: None,
-            };
-            if let Some(existing) = rules.iter_mut().find(|r| normalize_title(&r.title) == key) {
-                *existing = rule(existing.id.clone());
-            } else if let Some((index, id)) = slot {
-                rules.insert(index, rule(id));
-            } else {
-                next_id += 1;
-                rules.push(rule(format!("R{next_id}")));
-            }
-            decisions.push((key, write.status));
-        }
-        if rules.len() > MAX_RULES {
-            return Err(TeamRuleError::Full);
-        }
+        let (rules, decisions) = apply_team_rules(&self.rules, writes, REPOSITORY_ID_PREFIX)?;
         Ok((Self { rules, ..self.clone() }, decisions))
     }
 
     pub fn is_stale(&self, current_fingerprint: &str, now: DateTime<Utc>, refresh_days: u32) -> bool {
         self.fingerprint != current_fingerprint || now - self.created_at >= Duration::days(i64::from(refresh_days))
     }
+}
+
+pub(crate) type TeamRuleChange = (Vec<Rule>, Vec<(String, RuleStatus)>);
+
+pub(crate) fn apply_team_rules(
+    current: &[Rule],
+    writes: &[TeamRule],
+    id_prefix: char,
+) -> Result<TeamRuleChange, TeamRuleError> {
+    let mut rules = current.to_vec();
+    let mut decisions = Vec::new();
+    let mut next_id =
+        rules.iter().filter_map(|r| r.id.strip_prefix(id_prefix)?.parse::<usize>().ok()).max().unwrap_or(0);
+    for write in writes {
+        let key = normalize_title(&write.title);
+        let mut slot = None;
+        if let Some(target) = &write.replaces {
+            let index = rules
+                .iter()
+                .position(|r| r.id == target.id && normalize_title(&r.title) == normalize_title(&target.title))
+                .ok_or_else(|| TeamRuleError::StaleReference(target.id.clone()))?;
+            let old = rules.remove(index);
+            let old_key = normalize_title(&old.title);
+            if old_key != key {
+                decisions.push((old_key, RuleStatus::Rejected));
+            }
+            slot = Some((index, old.id));
+        }
+        let rule = |id: String| Rule {
+            id,
+            title: write.title.clone(),
+            description: write.description.clone(),
+            kind: RuleKind::Team,
+            status: write.status,
+            scope_globs: write.scope_globs.clone(),
+            examples: Vec::new(),
+            lint_suggestion: None,
+        };
+        if let Some(existing) = rules.iter_mut().find(|r| normalize_title(&r.title) == key) {
+            *existing = rule(existing.id.clone());
+        } else if let Some((index, id)) = slot {
+            rules.insert(index, rule(id));
+        } else {
+            next_id += 1;
+            rules.push(rule(format!("{id_prefix}{next_id}")));
+        }
+        decisions.push((key, write.status));
+    }
+    if rules.len() > MAX_RULES {
+        return Err(TeamRuleError::Full);
+    }
+    Ok((rules, decisions))
 }
 
 pub fn normalize_title(title: &str) -> String {

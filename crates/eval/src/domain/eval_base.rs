@@ -304,6 +304,7 @@ pub fn section_case(repo_name: &str, commit: &str, section: &Section, criteria: 
             title: section.title.clone(),
             description: String::new(),
         }),
+        rule: None,
         criteria: criteria.into_iter().map(|c| CaseCriterion { text: c.text, expect: Some(c.expect) }).collect(),
         expected: Vec::new(),
         forbidden: Vec::new(),

@@ -98,6 +98,7 @@ mod tests {
                     description: String::new(),
                     language: "go".into(),
                     ticket: None,
+                    rule: None,
                     criteria: Vec::new(),
                     expected: vec![ExpectedFinding {
                         file: "a.txt".into(),

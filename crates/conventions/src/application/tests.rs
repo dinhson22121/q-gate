@@ -136,7 +136,7 @@ async fn decisions_survive_a_rebuild() {
     drafts.swap(0, 1);
     drafts[0].title = "errors use THISERROR.".into();
     *h.model.drafts.lock().unwrap() = drafts;
-    let book = h.service.rebuild(&h.root).await.unwrap();
+    let book = h.service.learn(&h.root).await.unwrap().rulebook;
     assert_eq!(book.rules[0].id, "R1");
     assert_eq!(book.rules[0].title, "errors use THISERROR.");
     assert_eq!(book.rules[0].status, RuleStatus::Approved);
@@ -172,7 +172,7 @@ async fn team_rules_create_a_rulebook_and_survive_rebuilds_with_their_status() {
         .await
         .unwrap();
     assert_eq!(edited.rules[2].title, "Errors use thiserror with context");
-    let rebuilt = h.service.rebuild(&h.root).await.unwrap();
+    let rebuilt = h.service.learn(&h.root).await.unwrap().rulebook;
     let status_of = |title: &str| rebuilt.rules.iter().find(|r| r.title == title).map(|r| r.status);
     assert_eq!(status_of("Errors use thiserror"), Some(RuleStatus::Rejected), "the edited rule stays replaced");
     assert_eq!(status_of("Errors use thiserror with context"), Some(RuleStatus::Approved));
@@ -209,25 +209,31 @@ async fn concurrent_reviews_share_one_build() {
 }
 
 #[tokio::test]
-async fn background_rebuild_only_for_known_repos_and_records_failures() {
+async fn a_failed_build_is_recorded() {
     let h = harness("background", FakeModel { fail: true, ..FakeModel::default() });
-    let key = repo_key(&h.root);
-    assert!(matches!(h.service.start_rebuild(&key).await, Err(ConventionsError::NotFound(_))));
-    assert!(h.service.current(&h.root, 7).await.is_err());
-    assert_eq!(h.service.build_state(&key).last_error.as_deref(), Some("rule model failed: model down"));
+    assert!(h.service.learn(&h.root).await.is_err());
+    let state = h.service.build_state(&repo_key(&h.root));
+    assert!(!state.building);
+    assert_eq!(state.last_error.as_deref(), Some("rule model failed: model down"));
+}
 
-    h.store
-        .save(&Rulebook { repo: key.clone(), fingerprint: "x".into(), rules: Vec::new(), created_at: Utc::now() })
-        .unwrap();
-    h.service.start_rebuild(&key).await.unwrap();
-    for _ in 0..100 {
-        if !h.service.build_state(&key).building {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(h.model.draft_calls(), 2);
-    assert!(h.service.build_state(&key).last_error.is_some());
+#[tokio::test]
+async fn learning_returns_the_sampled_files_with_the_rules() {
+    let h = harness("material", FakeModel::default());
+    let learned = h.service.learn(&h.root).await.unwrap();
+    assert!(!learned.material.is_empty());
+    assert_eq!(h.service.material(&h.root).await.unwrap(), learned.material);
+}
+
+#[tokio::test]
+async fn a_rule_is_found_by_its_title_and_checked_alone() {
+    let h = standard("find-rule");
+    let book = h.service.learn(&h.root).await.unwrap().rulebook;
+    let (repo, title) = (repo_key(&h.root), book.rules[0].title.to_uppercase());
+    let rule = h.service.find_rule(Some(&repo), &title).await.unwrap().unwrap();
+    assert_eq!(rule.id, book.rules[0].id);
+    assert!(h.service.find_rule(None, &title).await.unwrap().is_none());
+    assert!(h.service.check_rule(&rule, &[]).await.unwrap().is_empty());
 }
 
 fn change() -> FileChange {
@@ -416,4 +422,57 @@ async fn unchecked_files_only_count_for_the_rules_that_cover_them() {
     let assessed: Vec<(&str, RuleComplianceStatus)> =
         review.assessments.iter().map(|a| (a.rule_id.as_str(), a.status)).collect();
     assert_eq!(assessed, [("R1", RuleComplianceStatus::Compliant)], "R2 covers the unchecked file");
+}
+
+fn global_rule(title: &str) -> TeamRule {
+    TeamRule {
+        replaces: None,
+        title: title.into(),
+        description: format!("{title}."),
+        scope_globs: Vec::new(),
+        status: RuleStatus::Approved,
+    }
+}
+
+#[tokio::test]
+async fn reviews_apply_global_rules_until_the_repository_turns_them_off() {
+    let h = harness("global-review", FakeModel::drafting(standard_drafts()));
+    let reviewer = RulebookReviewer::with_service(h.service.clone(), true, 7);
+    h.service.save_global_rules(vec![global_rule("No comments")]).await.unwrap();
+    *h.model.violations.lock().unwrap() = vec![violation("G1", "use crate::infra::db::Pool;")];
+    let files = [change()];
+
+    let review = reviewer.review(&input(&files, &h.root)).await.unwrap();
+    assert_eq!(review.violations[0].rule_id, "G1");
+    assert!(review.violations[0].approved);
+    assert_eq!(*h.model.last_selected.lock().unwrap(), ["G1", "R1", "R2"]);
+
+    h.service.set_global_rule_enabled(&repo_key(&h.root), "G1", false).await.unwrap();
+    let review = reviewer.review(&input(&files, &h.root)).await.unwrap();
+    assert!(review.violations.is_empty());
+    assert_eq!(*h.model.last_selected.lock().unwrap(), ["R1", "R2"]);
+    assert_eq!(h.model.draft_calls(), 1, "global changes never rebuild the rulebook");
+}
+
+#[tokio::test]
+async fn global_rules_never_end_up_in_the_stored_rulebook() {
+    let h = harness("global-storage", FakeModel::drafting(standard_drafts()));
+    let key = repo_key(&h.root);
+    assert_eq!(effective_rulebook(h.store.as_ref(), &key).unwrap(), None);
+
+    h.service.save_global_rules(vec![global_rule("No comments")]).await.unwrap();
+    let before = effective_rulebook(h.store.as_ref(), &key).unwrap().unwrap();
+    assert_eq!(before.rules.len(), 1, "a repository without a rulebook still gets global rules");
+
+    assert_eq!(h.service.effective(&h.root, 7).await.unwrap().rules.len(), 3);
+    assert_eq!(h.service.load(&key).await.unwrap().unwrap().rules.len(), 2);
+    assert_eq!(h.service.repos().await.unwrap(), [key]);
+}
+
+#[tokio::test]
+async fn unknown_global_rules_are_reported() {
+    let h = harness("global-unknown", FakeModel::default());
+    assert!(matches!(h.service.remove_global_rule("G1").await, Err(ConventionsError::NotFound(_))));
+    let switched = h.service.set_global_rule_enabled("/repos/a", "G1", false).await;
+    assert!(matches!(switched, Err(ConventionsError::NotFound(_))));
 }

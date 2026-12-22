@@ -1,28 +1,25 @@
 use std::collections::HashMap;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::{Html, IntoResponse, Response};
-use serde::Serialize;
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::EvalApiState;
 use super::views::{RunDetailView, RunItem, StatusBody};
-use crate::application::EvalError;
-use qgate_web::ui::{self, Nav};
+use crate::application::{BackgroundEvalState, EvalError};
+use crate::domain::rule_results::RuleResultsSummary;
 
 const DEFAULT_LIMIT: u32 = 30;
-const EVAL_HTML: &str = include_str!("assets/eval.html");
-
-pub(super) async fn page(State(state): State<EvalApiState>) -> Html<String> {
-    Html(state.guard.token().inject(&ui::render(EVAL_HTML, Nav::Eval)))
-}
 
 pub(super) enum ApiError {
     BadRequest(String),
     NotFound(String),
     Conflict(String),
+    Unprocessable(String),
     Internal,
 }
 
@@ -46,6 +43,7 @@ impl IntoResponse for ApiError {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
             Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
             Self::Conflict(message) => (StatusCode::CONFLICT, message),
+            Self::Unprocessable(message) => (StatusCode::UNPROCESSABLE_ENTITY, message),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal error".into()),
         };
         (status, Json(json!({ "error": message }))).into_response()
@@ -92,9 +90,46 @@ pub(super) async fn get_run(
     Ok(Json(detail.into()))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StartRunRequest {
+    repo: Option<String>,
+    #[serde(default)]
+    confirm_cost: bool,
+}
+
+pub(super) async fn start_run(State(state): State<EvalApiState>, body: Bytes) -> Result<Response, ApiError> {
+    let request: StartRunRequest = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::Unprocessable("body must be {\"repo\": string|null, \"confirm_cost\": true}".into()))?;
+    if !request.confirm_cost {
+        return Err(ApiError::Unprocessable("confirm_cost must be true to start an eval run".into()));
+    }
+    let Some(runner) = state.runner.as_ref() else {
+        return Err(ApiError::Internal);
+    };
+    let repo = request.repo.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+    runner.start(repo)?;
+    Ok((StatusCode::ACCEPTED, Json(json!({ "running": true }))).into_response())
+}
+
+#[derive(Deserialize, Default)]
+pub(super) struct RulesQuery {
+    repo: Option<String>,
+}
+
+pub(super) async fn rule_results(
+    State(state): State<EvalApiState>,
+    Query(query): Query<RulesQuery>,
+) -> Result<Json<RuleResultsSummary>, ApiError> {
+    let repo = query.repo.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
+    let summary = blocking(move || state.rules.execute(repo.as_deref())).await?;
+    Ok(Json(summary))
+}
+
 pub(super) async fn status(State(state): State<EvalApiState>) -> Result<Json<StatusBody>, ApiError> {
     let current = state.current.current().await;
     let repo_models = state.repo_models.list().await;
+    let background = state.runner.as_ref().map_or_else(BackgroundEvalState::default, |r| r.state());
     let view = blocking(move || state.status.execute(current, &repo_models)).await?;
-    Ok(Json(view.into()))
+    Ok(Json(StatusBody::from_parts(view, background)))
 }

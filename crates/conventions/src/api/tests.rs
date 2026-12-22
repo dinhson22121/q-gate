@@ -1,6 +1,5 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use chrono::Utc;
 use reqwest::StatusCode;
@@ -19,13 +18,12 @@ use qgate_web::{ApiToken, TOKEN_HEADER};
 
 const REPO: &str = "/repos/api-shop";
 
-struct TestServer {
-    addr: SocketAddr,
-    client: reqwest::Client,
+pub(super) struct TestServer {
+    pub(super) addr: SocketAddr,
+    pub(super) client: reqwest::Client,
     store: Arc<MemoryStore>,
-    model: Arc<FakeModel>,
-    token: ApiToken,
-    repo: String,
+    pub(super) token: ApiToken,
+    pub(super) repo: String,
     _stop: oneshot::Sender<()>,
     _dir: tempfile::TempDir,
 }
@@ -53,7 +51,7 @@ fn rulebook(repo: &str) -> Rulebook {
 }
 
 impl TestServer {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let repo = format!("{REPO}-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let dir = tempfile::tempdir().unwrap();
@@ -61,7 +59,7 @@ impl TestServer {
         let store = Arc::new(MemoryStore::default());
         store.save(&rulebook(&repo)).unwrap();
         let model = Arc::new(FakeModel::default());
-        let service = Arc::new(RulebookService::new(model.clone(), Arc::new(MemoryRepo::default()), store.clone()));
+        let service = Arc::new(RulebookService::new(model, Arc::new(MemoryRepo::default()), store.clone()));
         let hosts = vec!["localhost".to_string(), "127.0.0.1".to_string()];
         let token = ApiToken::generate().unwrap();
         let extra = router(RulebookApiState::new(service, hosts.clone(), token.clone()));
@@ -72,14 +70,14 @@ impl TestServer {
         tokio::spawn(serve_on_with(listener, dashboard, extra, async {
             let _ = stopped.await;
         }));
-        Self { addr, client: reqwest::Client::new(), store, model, token, repo, _stop: stop, _dir: dir }
+        Self { addr, client: reqwest::Client::new(), store, token, repo, _stop: stop, _dir: dir }
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(super) fn url(&self, path: &str) -> String {
         format!("http://{}{path}", self.addr)
     }
 
-    fn post(&self, path: &str) -> reqwest::RequestBuilder {
+    pub(super) fn post(&self, path: &str) -> reqwest::RequestBuilder {
         self.custom(path, "application/json", &format!("http://localhost:{}", self.addr.port()))
     }
 
@@ -95,36 +93,18 @@ impl TestServer {
             .header(ORIGIN, origin)
     }
 
-    async fn get_json(&self, path: &str) -> (StatusCode, Value) {
+    pub(super) async fn get_json(&self, path: &str) -> (StatusCode, Value) {
         let response = self.client.get(self.url(path)).send().await.unwrap();
         (response.status(), response.json().await.unwrap_or(Value::Null))
     }
 }
 
-fn encoded(repo: &str) -> String {
+pub(super) fn encoded(repo: &str) -> String {
     repo.replace('/', "%2F")
 }
 
 fn decision_path(repo: &str, id: &str) -> String {
     format!("/api/rulebook/{}/rules/{id}/decision", encoded(repo))
-}
-
-#[tokio::test]
-async fn page_is_self_contained_and_never_parses_html() {
-    let server = TestServer::start().await;
-    let response = server.client.get(server.url("/rulebook")).send().await.unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    assert!(response.headers().get("content-security-policy").is_some(), "dashboard security headers apply");
-    let html = response.text().await.unwrap();
-    for forbidden in ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "https://", "http://", "eval("]
-    {
-        assert!(!html.contains(forbidden), "page must not contain {forbidden}");
-    }
-    assert!(html.contains("textContent") && html.contains("X-Qgate-Request"));
-    let meta = format!(r#"<meta name="qgate-token" content="{}">"#, server.token.expose());
-    assert!(html.contains(&meta), "the page carries this instance's token");
-    assert!(html.contains(r#""X-Qgate-Token": TOKEN"#) && !html.contains("__QGATE_TOKEN__"));
-    assert!(html.contains("color-scheme: light") && html.contains("prefers-color-scheme: dark"));
 }
 
 #[tokio::test]
@@ -186,8 +166,6 @@ async fn mutations_require_csrf_header_allowed_origin_token_and_json() {
     let origin = format!("http://127.0.0.1:{}", server.addr.port());
     let form = server.custom(&decision_path(&server.repo, "R1"), "text/plain", &origin).body(body.clone());
     assert_eq!(form.send().await.unwrap().status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
-    let rebuild = server.client.post(server.url(&format!("/api/rulebook/{}/rebuild", encoded(&server.repo))));
-    assert_eq!(rebuild.send().await.unwrap().status(), StatusCode::FORBIDDEN);
     let no_token =
         server.without_token(&decision_path(&server.repo, "R1"), "application/json", &origin).body(body.clone());
     assert_eq!(no_token.send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
@@ -198,29 +176,6 @@ async fn mutations_require_csrf_header_allowed_origin_token_and_json() {
     assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
     assert!(wrong.json::<Value>().await.unwrap()["error"].as_str().unwrap().contains("reload the page"));
     assert_eq!(server.store.load(&server.repo).unwrap().unwrap().rules[0].status, RuleStatus::Approved);
-}
-
-#[tokio::test]
-async fn rebuild_runs_in_background_for_known_repos_only() {
-    let server = TestServer::start().await;
-    let response =
-        server.post(&format!("/api/rulebook/{}/rebuild", encoded(&server.repo))).body("{}").send().await.unwrap();
-    assert_eq!(response.status(), StatusCode::ACCEPTED);
-    for _ in 0..100 {
-        if server.model.draft_calls() == 1
-            && !server.get_json(&format!("/api/rulebook?repo={}", encoded(&server.repo))).await.1["building"]
-                .as_bool()
-                .unwrap_or(true)
-        {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(server.model.draft_calls(), 1);
-    assert!(server.store.load(&server.repo).unwrap().unwrap().rules.is_empty());
-
-    let unknown = server.post(&format!("/api/rulebook/{}/rebuild", encoded("/etc"))).body("{}").send().await.unwrap();
-    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
 }
 
 fn team_path(repo: &str) -> String {

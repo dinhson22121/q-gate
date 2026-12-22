@@ -5,11 +5,11 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
 use super::ports::{
-    FindingContext, GatePolicySource, PolicyError, PolicyModel, PolicyPrompt, ProposalStore, RuleWrite,
+    FindingContext, GatePolicySource, PolicyError, PolicyModel, PolicyPrompt, ProposalStore, RepoDirectory, RuleWrite,
     RulebookGateway, RunHistory, SettingsApplied, SettingsGateway, SettingsSnapshot,
 };
 use crate::domain::json::{get, set};
-use crate::domain::{ExistingRule, Proposal, ProposalDraft, ProposalStatus, RunFacts};
+use crate::domain::{ExistingRule, Proposal, ProposalDraft, ProposalStatus, RuleTarget, RunFacts};
 use qgate_review::application::GatePolicy;
 
 #[derive(Default)]
@@ -124,28 +124,47 @@ impl SettingsGateway for FakeSettings {
 #[derive(Default)]
 pub struct FakeRulebooks {
     pub rules: Mutex<HashMap<String, Vec<ExistingRule>>>,
-    pub writes: Mutex<Vec<(String, Vec<RuleWrite>)>>,
+    pub global: Mutex<Vec<ExistingRule>>,
+    pub writes: Mutex<Vec<(RuleTarget, Vec<RuleWrite>)>>,
     pub fail: bool,
 }
 
 impl RulebookGateway for FakeRulebooks {
-    fn rules<'a>(&'a self, repo: &'a str) -> BoxFuture<'a, Result<Vec<ExistingRule>, PolicyError>> {
-        Box::pin(async move { Ok(self.rules.lock().unwrap().get(repo).cloned().unwrap_or_default()) })
+    fn rules<'a>(&'a self, target: &'a RuleTarget) -> BoxFuture<'a, Result<Vec<ExistingRule>, PolicyError>> {
+        Box::pin(async move {
+            Ok(match target {
+                RuleTarget::Global => self.global.lock().unwrap().clone(),
+                RuleTarget::Repository { repo } => self.rules.lock().unwrap().get(repo).cloned().unwrap_or_default(),
+            })
+        })
     }
 
     fn repos(&self) -> BoxFuture<'_, Result<Vec<String>, PolicyError>> {
         Box::pin(async move { Ok(self.rules.lock().unwrap().keys().cloned().collect()) })
     }
 
-    fn write<'a>(&'a self, repo: &'a str, rules: Vec<RuleWrite>) -> BoxFuture<'a, Result<Vec<String>, PolicyError>> {
+    fn write<'a>(
+        &'a self,
+        target: &'a RuleTarget,
+        rules: Vec<RuleWrite>,
+    ) -> BoxFuture<'a, Result<Vec<String>, PolicyError>> {
         Box::pin(async move {
             if self.fail {
                 return Err(PolicyError::Conflict("rule R1 changed".into()));
             }
             let titles = rules.iter().map(|r| r.title.clone()).collect();
-            self.writes.lock().unwrap().push((repo.to_string(), rules));
+            self.writes.lock().unwrap().push((target.clone(), rules));
             Ok(titles)
         })
+    }
+}
+
+#[derive(Default)]
+pub struct FakeDirectory(pub Vec<String>);
+
+impl RepoDirectory for FakeDirectory {
+    fn repos(&self) -> BoxFuture<'_, Result<Vec<String>, PolicyError>> {
+        Box::pin(async move { Ok(self.0.clone()) })
     }
 }
 

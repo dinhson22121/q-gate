@@ -31,8 +31,8 @@ fn setting(path: &str, value: &str) -> DraftSetting {
     DraftSetting { path: path.into(), value_json: value.into(), reason: "because".into() }
 }
 
-fn context<'a>(settings: &'a Value, rules: &'a [ExistingRule], repo: Option<&'a str>) -> ProposalContext<'a> {
-    ProposalContext { settings, locked: LOCKED, restart_required: RESTART, repo, rules }
+fn context<'a>(settings: &'a Value, rules: &'a [ExistingRule]) -> ProposalContext<'a> {
+    ProposalContext { settings, locked: LOCKED, restart_required: RESTART, rules }
 }
 
 const LOCKED: &[String] = &[];
@@ -63,7 +63,7 @@ fn settings_are_allow_listed_typed_and_flagged() {
         ],
         ..ProposalDraft::default()
     };
-    let content = validate_draft(&draft, &context(&settings, &[], None));
+    let content = validate_draft(&draft, &context(&settings, &[]));
     let paths: Vec<&str> = content.settings.iter().map(|c| c.path.as_str()).collect();
     assert_eq!(paths, ["agents.tests.on_fail", "agents.max_parallel", "notify.webhook_url"]);
     assert_eq!(content.settings[0].sensitivity, vec![Sensitivity::GateLoosening]);
@@ -91,10 +91,10 @@ fn repository_checks_can_only_be_turned_off() {
         settings_changes: vec![setting("watch.run_repo_checks", value)],
         ..ProposalDraft::default()
     };
-    let off = validate_draft(&draft("false"), &context(&settings, &[], None));
+    let off = validate_draft(&draft("false"), &context(&settings, &[]));
     assert_eq!(off.settings[0].sensitivity, vec![Sensitivity::RepoChecks, Sensitivity::GateLoosening]);
     settings["watch"]["run_repo_checks"] = json!(false);
-    let on = validate_draft(&draft("true"), &context(&settings, &[], None));
+    let on = validate_draft(&draft("true"), &context(&settings, &[]));
     assert!(on.settings.is_empty());
     assert!(on.rejected[0].reason.starts_with("admin-only"));
 }
@@ -104,7 +104,7 @@ fn locked_and_restart_fields_are_reported() {
     let settings = settings();
     let locked = vec!["output.dir".to_string()];
     let restart = vec!["output.enabled".to_string()];
-    let ctx = ProposalContext { locked: &locked, restart_required: &restart, ..context(&settings, &[], None) };
+    let ctx = ProposalContext { locked: &locked, restart_required: &restart, ..context(&settings, &[]) };
     let draft = ProposalDraft {
         settings_changes: vec![setting("output.dir", "\"/x\""), setting("output.enabled", "true")],
         ..ProposalDraft::default()
@@ -127,7 +127,7 @@ fn rule(action: RuleAction, id: &str, title: &str, globs: &[&str]) -> DraftRule 
 }
 
 #[test]
-fn repository_items_need_a_repository_and_are_validated() {
+fn rules_gate_changes_and_checks_are_validated() {
     let settings = settings();
     let rules = rules();
     let draft = ProposalDraft {
@@ -170,11 +170,7 @@ fn repository_items_need_a_repository_and_are_validated() {
         ],
         ..ProposalDraft::default()
     };
-    let without_repo = validate_draft(&draft, &context(&settings, &rules, None));
-    assert_eq!(without_repo.rules.len(), 0);
-    assert_eq!(without_repo.rejected.iter().filter(|r| r.kind == "rule").count(), 7);
-
-    let content = validate_draft(&draft, &context(&settings, &rules, Some("/repos/app")));
+    let content = validate_draft(&draft, &context(&settings, &rules));
     assert_eq!(content.rules.len(), 2);
     assert_eq!(content.rules[1].replaces, Some(("R1".to_string(), "Domain is pure".to_string())));
     let gate: Vec<(&str, &Value, bool)> = content
@@ -210,10 +206,10 @@ fn checks_are_not_proposed_when_locked_or_nothing_valid_is_left() {
         ..ProposalDraft::default()
     };
     let locked = vec!["checks".to_string()];
-    let ctx = ProposalContext { locked: &locked, ..context(&settings, &[], None) };
+    let ctx = ProposalContext { locked: &locked, ..context(&settings, &[]) };
     assert!(validate_draft(&draft, &ctx).settings.is_empty());
     let none = ProposalDraft { check_suggestions: vec![DraftCheck::default()], ..ProposalDraft::default() };
-    assert!(validate_draft(&none, &context(&settings, &[], None)).settings.is_empty());
+    assert!(validate_draft(&none, &context(&settings, &[])).settings.is_empty());
 }
 
 #[test]
@@ -225,7 +221,7 @@ fn oversized_lists_and_texts_are_capped() {
         unsupported: (0..30).map(|i| format!("u{i}")).collect(),
         ..ProposalDraft::default()
     };
-    let content = validate_draft(&draft, &context(&settings, &[], None));
+    let content = validate_draft(&draft, &context(&settings, &[]));
     assert!(content.summary.chars().count() <= 2001);
     assert_eq!(content.unsupported.len(), MAX_ITEMS);
     assert!(content.rejected.iter().any(|r| r.subject == "5 more"));
@@ -238,8 +234,38 @@ fn proposal() -> Proposal {
         rule_changes: vec![rule(RuleAction::Add, "", "No SQL in handlers", &[])],
         ..ProposalDraft::default()
     };
-    let content = validate_draft(&draft, &context(&settings, &[], Some("/repos/app")));
+    let content = validate_draft(&draft, &context(&settings, &[]));
     Proposal::new("desc".into(), Some("/repos/app".into()), 7, draft, content, now())
+}
+
+fn select(index: usize, status: RuleApproval, target: Option<RuleTarget>) -> RuleSelection {
+    RuleSelection { index, status, target }
+}
+
+#[test]
+fn a_new_rule_can_change_scope_but_an_edit_keeps_it() {
+    let settings = settings();
+    let existing = rules();
+    let draft = ProposalDraft {
+        rule_changes: vec![
+            rule(RuleAction::Add, "", "No SQL in handlers", &[]),
+            rule(RuleAction::Edit, "R1", "Domain stays pure", &[]),
+        ],
+        ..ProposalDraft::default()
+    };
+    let content = validate_draft(&draft, &context(&settings, &existing));
+    let p = Proposal::new("desc".into(), Some("/repos/app".into()), 7, draft, content, now());
+    let plan = |index, target| {
+        let rules = vec![select(index, RuleApproval::Approved, target)];
+        p.plan(&ApprovalRequest { rules, ..ApprovalRequest::default() }, 7, now())
+            .map(|plan| plan.rules[0].target.clone())
+    };
+    let own = RuleTarget::of(Some("/repos/app"));
+    assert_eq!(plan(0, None), Ok(own.clone()));
+    assert_eq!(plan(0, Some(RuleTarget::Global)), Ok(RuleTarget::Global));
+    assert_eq!(plan(1, Some(own.clone())), Ok(own));
+    assert_eq!(plan(1, Some(RuleTarget::Global)), Err(ApprovalError::EditKeepsScope("Domain stays pure".into())));
+    assert_eq!(RuleTarget::of(None), RuleTarget::Global);
 }
 
 #[test]
@@ -247,12 +273,12 @@ fn approval_checks_lifecycle_staleness_selection_and_confirmation() {
     let p = proposal();
     let request = |settings: Vec<usize>, confirm| ApprovalRequest {
         settings,
-        rules: vec![(0, RuleApproval::Approved)],
+        rules: vec![select(0, RuleApproval::Approved, None)],
         confirm_sensitive: confirm,
     };
     let plan = p.plan(&request(vec![1, 1], false), 7, now()).unwrap();
     assert_eq!(plan.settings.len(), 1);
-    assert_eq!(plan.rules[0].1, RuleApproval::Approved);
+    assert_eq!(plan.rules[0].status, RuleApproval::Approved);
     assert_eq!(
         p.plan(&request(vec![0], false), 7, now()).unwrap_err(),
         ApprovalError::NeedsConfirmation("agents.tests.on_fail".into())
@@ -264,7 +290,8 @@ fn approval_checks_lifecycle_staleness_selection_and_confirmation() {
     );
     assert!(p.plan(&request(vec![], false), 8, now()).unwrap_err().to_string().contains("re-preview"));
     assert_eq!(p.plan(&request(vec![5], false), 7, now()).unwrap_err(), ApprovalError::UnknownItem("setting", 5));
-    let bad_rule = ApprovalRequest { rules: vec![(3, RuleApproval::Proposed)], ..ApprovalRequest::default() };
+    let bad_rule =
+        ApprovalRequest { rules: vec![select(3, RuleApproval::Proposed, None)], ..ApprovalRequest::default() };
     assert_eq!(p.plan(&bad_rule, 7, now()).unwrap_err(), ApprovalError::UnknownItem("rule", 3));
     assert_eq!(p.plan(&ApprovalRequest::default(), 7, now()).unwrap_err(), ApprovalError::NothingSelected);
     let later = now() + Duration::hours(25);

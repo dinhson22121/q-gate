@@ -9,7 +9,7 @@ use super::pipeline::AppContext;
 use qgate_changeover::application::{AppliedChange, ChangeApplier, ChangeLimits, ChangeNotifier};
 use qgate_changeover::domain::{Job, JobKind};
 use qgate_settings::application::SettingsDeps;
-use qgate_settings::application::transfer::{ApplyImport, ImportConfirmation, KeyRing};
+use qgate_settings::application::transfer::{ApplyImport, GlobalRulesPort, ImportConfirmation, KeyRing};
 use qgate_settings::domain::{RESTART_REQUIRED_FIELDS, ReposConfig, ServerConfig, ServerWatchConfig};
 use qgate_watch::application::ports::{Notifier, RepoSource, WatchError, WatchedRepo};
 use qgate_watch::application::watch_commits::{LiveWatchConfig, WatchConfig};
@@ -152,20 +152,17 @@ pub struct ChangeDispatcher {
     pub context: Arc<AppContext>,
     pub deps: Arc<SettingsDeps>,
     pub keys: Arc<dyn KeyRing>,
+    pub global_rules: Arc<dyn GlobalRulesPort>,
     pub runtime: Arc<WatchRuntime>,
 }
 
 impl ChangeDispatcher {
     async fn import(&self, job: &Job) -> Result<AppliedChange, String> {
-        let (deps, keys) = (self.deps.clone(), self.keys.clone());
-        let (payload, label) = (job.payload.clone(), job.label.clone());
         let confirmation = ImportConfirmation { loosening: job.confirm_loosening, checks: job.confirm_checks };
-        let applied = tokio::task::spawn_blocking(move || {
-            ApplyImport::new(&deps, keys.as_ref()).execute(payload.as_bytes(), Some(&label), confirmation)
-        })
-        .await
-        .map_err(|e| format!("import worker failed: {e}"))?
-        .map_err(|e| e.to_string())?;
+        let applied = ApplyImport::new(&self.deps, self.keys.as_ref(), self.global_rules.as_ref())
+            .execute(job.payload.as_bytes(), Some(&job.label), confirmation)
+            .await
+            .map_err(|e| e.to_string())?;
         Ok(AppliedChange { version: applied.version })
     }
 
@@ -190,9 +187,23 @@ impl ChangeApplier for ChangeDispatcher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use qgate_settings::application::SettingsError;
     use qgate_settings::application::server_settings::{GetSettings, UpdateSettings, WebhookChange};
-    use qgate_settings::application::transfer::ExportSettings;
+    use qgate_settings::application::transfer::{ExportSettings, NoopGlobalRules};
+    use qgate_settings::domain::transfer::{GlobalRuleStatus, GlobalRuleTransfer};
     use qgate_settings::infrastructure::{AppPaths, FileStore, SqliteKeyRing, SqliteServerConfigStore};
+
+    struct FailingRules;
+
+    impl GlobalRulesPort for FailingRules {
+        fn list_global_rules(&self) -> BoxFuture<'_, Result<Vec<GlobalRuleTransfer>, SettingsError>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn replace_global_rules(&self, _rules: Vec<GlobalRuleTransfer>) -> BoxFuture<'_, Result<(), SettingsError>> {
+            Box::pin(async { Err(SettingsError::Storage("rulebook db locked".into())) })
+        }
+    }
 
     struct Fixture {
         context: Arc<AppContext>,
@@ -214,7 +225,13 @@ mod tests {
         let deps = context.settings_deps();
         let keys = Arc::new(SqliteKeyRing::open(data.join("qgate.db")).unwrap());
         let runtime = WatchRuntime::new(&context.server(), dir.path().join("repos.toml"));
-        let dispatcher = ChangeDispatcher { context: context.clone(), deps, keys: keys.clone(), runtime };
+        let dispatcher = ChangeDispatcher {
+            context: context.clone(),
+            deps,
+            keys: keys.clone(),
+            global_rules: Arc::new(NoopGlobalRules),
+            runtime,
+        };
         Fixture { context, dispatcher, keys, _dir: dir }
     }
 
@@ -276,7 +293,8 @@ mod tests {
     #[tokio::test]
     async fn an_import_job_applies_a_verified_file_and_reports_the_new_version() {
         let f = fixture();
-        let export = ExportSettings::new(&f.dispatcher.deps, f.keys.as_ref()).execute().unwrap();
+        let export =
+            ExportSettings::new(&f.dispatcher.deps, f.keys.as_ref(), &NoopGlobalRules).execute().await.unwrap();
         let mut envelope = serde_json::to_value(export).unwrap();
         envelope["settings"]["report"]["min_severity"] = serde_json::json!("major");
         envelope.as_object_mut().unwrap().remove("signature");
@@ -287,6 +305,28 @@ mod tests {
 
         assert_eq!(applied.version, Some(1), "the first saved version of a fresh database");
         assert_eq!(f.context.server().report.min_severity.as_str(), "major");
+    }
+
+    #[tokio::test]
+    async fn an_import_job_fails_when_replacing_global_rules_fails() {
+        let mut f = fixture();
+        f.dispatcher.global_rules = Arc::new(FailingRules);
+        let export =
+            ExportSettings::new(&f.dispatcher.deps, f.keys.as_ref(), &NoopGlobalRules).execute().await.unwrap();
+        let mut envelope = serde_json::to_value(export).unwrap();
+        envelope["global_rules"] = serde_json::json!([GlobalRuleTransfer {
+            title: "No panics".into(),
+            description: "Return Result instead of panicking.".into(),
+            scope_globs: vec![],
+            status: GlobalRuleStatus::Approved,
+        }]);
+        envelope.as_object_mut().unwrap().remove("signature");
+        let message = qgate_settings::domain::transfer::signing_input(&envelope).unwrap();
+        envelope["signature"] = serde_json::json!(f.keys.sign(message.as_bytes()).unwrap());
+
+        let error = f.dispatcher.apply(&job(JobKind::Import, &envelope.to_string())).await.unwrap_err();
+        assert!(error.contains("replacing global rules failed"), "{error}");
+        assert!(error.contains("rulebook db locked"), "{error}");
     }
 
     #[tokio::test]

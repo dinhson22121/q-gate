@@ -30,7 +30,6 @@ impl PolicyApiState {
 
 pub fn router(state: PolicyApiState) -> Router {
     Router::new()
-        .route("/policy", get(handlers::page))
         .route("/api/policy/repos", get(handlers::repos))
         .route("/api/policy/proposals", get(handlers::recent).post(handlers::propose))
         .route("/api/policy/proposals/{id}", get(handlers::get_proposal))
