@@ -184,6 +184,10 @@ async fn only_passed_results_with_covered_evidence_are_stored() {
         result(TestVerdict::Passed, "other/outside.go"),
         result(TestVerdict::Passed, ""),
         TestResult { evidence: None, ..result(TestVerdict::Passed, "svc/calc/calc.go") },
+        TestResult {
+            note: "the test passed; the check that it depends on the cited code was interrupted; agent: ok".into(),
+            ..result(TestVerdict::Passed, "svc/calc/calc.go")
+        },
     ] {
         let h = harness(res, ids(), tags(), false, Arc::default());
         let files = files();
