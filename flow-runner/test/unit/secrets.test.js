@@ -42,6 +42,11 @@ describe('secrets resolution and scrubbing', () => {
     assert.equal(scrubString('escaped=' + JSON.stringify('p@ss/"word\\1').slice(1, -1), special), 'escaped=***');
     assert.equal(scrubString('url=' + encodeURIComponent('p@ss/"word\\1'), special), 'url=***');
 
+    const spaced = secretValues({ password: 'Pa ss!1(x)+' });
+    assert.equal(scrubString('q=Pa+ss%211%28x%29%2B&next=1', spaced), 'q=***&next=1');
+    assert.equal(scrubString('q=Pa%20ss%211%28x%29%2B', spaced), 'q=***');
+    assert.equal(scrubString(`q=${encodeURIComponent('Pa ss!1(x)+')}`, spaced), 'q=***');
+
     const events = [];
     const written = [];
     const input = JSON.stringify({
