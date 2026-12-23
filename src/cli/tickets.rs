@@ -6,14 +6,12 @@ use qgate_tickets::application::{
     LoadOptions, LoadTicketContext, LoadedTickets, PickTestable, TicketCache, TicketError, TicketKey, TicketSearch,
 };
 use qgate_tickets::domain::{MAX_IMPLEMENTED_KEYS, extract_implemented_keys};
-use qgate_tickets::infrastructure::{ATLASSIAN_MCP_URL, JiraMcpHttpSource, JiraOauthClient};
+use qgate_tickets::infrastructure::{ATLASSIAN_MCP_URL, JiraMcpHttpSource, JiraOauthClient, jira_http_client};
 
 const MCP_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn build_source(_jira: &JiraConfig, store: &Arc<dyn CredentialStore>) -> Result<JiraMcpHttpSource, TicketError> {
-    let http = reqwest::Client::builder()
-        .timeout(MCP_HTTP_TIMEOUT)
-        .build()
+    let http = jira_http_client(MCP_HTTP_TIMEOUT)
         .map_err(|e| TicketError::Config(format!("cannot build the Jira MCP HTTP client: {e}")))?;
     let gateway = Arc::new(JiraOauthClient::atlassian());
     Ok(JiraMcpHttpSource::new(http, ATLASSIAN_MCP_URL, Arc::clone(store), gateway))

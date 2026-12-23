@@ -1,6 +1,7 @@
 pub mod adf;
 pub mod claude_analyst;
 pub mod claude_criteria;
+pub mod http;
 pub mod jira_mcp;
 pub mod jira_mcp_http;
 pub mod jira_oauth;
@@ -16,6 +17,7 @@ pub fn prompt_material() -> Vec<String> {
     material.extend(claude_criteria::prompt_material());
     material
 }
+pub use http::jira_http_client;
 pub use jira_mcp_http::JiraMcpHttpSource;
 pub use jira_oauth::{ATLASSIAN_MCP_URL, JiraOauthClient};
 pub use secret::Secret;

@@ -5,11 +5,13 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 
 use futures::future::BoxFuture;
+use tokio::sync::Mutex;
 
 use crate::application::{JiraOauthGateway, TicketError, TicketSearch, TicketSource, load_bundle, save_bundle};
 use crate::domain::{Ticket, TicketKey, TicketSummary, TokenBundle};
 use qgate_settings::application::CredentialStore;
 
+use super::http::read_body;
 use super::jira_mcp::{classify_failure, classify_tool_error, ticket_from_json, ticket_from_text};
 use super::jira_search::summaries_from_text;
 
@@ -22,7 +24,10 @@ const SEARCH_FIELDS: [&str; 3] = ["summary", "status", "issuetype"];
 const INITIALIZE_ID: u64 = 1;
 const CALL_ID: u64 = 2;
 const EXPIRY_SKEW_SECONDS: i64 = 60;
+const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 const RECONNECT_HINT: &str = "reconnect Jira in Settings";
+
+static REFRESH: Mutex<()> = Mutex::const_new(());
 
 pub struct JiraMcpHttpSource {
     http: reqwest::Client,
@@ -41,11 +46,20 @@ impl JiraMcpHttpSource {
         Self { http, resource_url: resource_url.into(), store, gateway }
     }
 
-    async fn usable_bundle(&self) -> Result<TokenBundle, TicketError> {
-        let bundle = load_bundle(self.store.as_ref())
+    fn stored_bundle(&self) -> Result<TokenBundle, TicketError> {
+        load_bundle(self.store.as_ref())
             .map_err(|e| TicketError::Config(format!("cannot read Jira credentials: {e}")))?
-            .ok_or_else(|| TicketError::Config("Jira is not connected; connect it in Settings".into()))?;
-        if !bundle.is_expired(Utc::now(), Duration::seconds(EXPIRY_SKEW_SECONDS)) {
+            .ok_or_else(|| TicketError::Config("Jira is not connected; connect it in Settings".into()))
+    }
+
+    async fn usable_bundle(&self) -> Result<TokenBundle, TicketError> {
+        let bundle = self.stored_bundle()?;
+        if is_usable(&bundle) {
+            return Ok(bundle);
+        }
+        let _refreshing = REFRESH.lock().await;
+        let bundle = self.stored_bundle()?;
+        if is_usable(&bundle) {
             return Ok(bundle);
         }
         if bundle.refresh_token.is_none() {
@@ -60,6 +74,10 @@ impl JiraMcpHttpSource {
             .map_err(|e| TicketError::Config(format!("cannot store refreshed Jira credentials: {e}")))?;
         Ok(refreshed)
     }
+}
+
+fn is_usable(bundle: &TokenBundle) -> bool {
+    !bundle.is_expired(Utc::now(), Duration::seconds(EXPIRY_SKEW_SECONDS))
 }
 
 impl TicketSource for JiraMcpHttpSource {
@@ -139,11 +157,10 @@ async fn post(
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|v| v.to_ascii_lowercase().contains("text/event-stream"));
-    let body = response
-        .text()
+    let body = read_body(response, MAX_BODY_BYTES)
         .await
-        .map_err(|e| TicketError::Unavailable(format!("Jira MCP response unreadable: {}", e.without_url())))?;
-    Ok(Reply { session, is_event_stream, body })
+        .map_err(|e| TicketError::Unavailable(format!("Jira MCP response unreadable: {e}")))?;
+    Ok(Reply { session, is_event_stream, body: String::from_utf8_lossy(&body).into_owned() })
 }
 
 fn event_payloads(body: &str) -> Vec<String> {
@@ -316,6 +333,7 @@ mod tests {
         fn refresh<'a>(&'a self, bundle: &'a TokenBundle) -> BoxFuture<'a, Result<TokenBundle, OauthError>> {
             *self.calls.lock().unwrap() += 1;
             Box::pin(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
                 if self.fail {
                     return Err(OauthError::Token("denied".into()));
                 }
@@ -522,6 +540,33 @@ mod tests {
         assert_eq!(gateway.calls(), 1);
         assert_eq!(load_bundle(store.as_ref()).unwrap().unwrap().access_token, "new-tok");
         assert!(store.values.lock().unwrap().contains_key(&CredentialName::JiraOauth));
+    }
+
+    #[tokio::test]
+    async fn concurrent_loads_of_an_expired_bundle_refresh_it_once() {
+        let server = MockServer::start().await;
+        let expired = bundle("old-tok", Utc::now() - Duration::minutes(5), Some("r"));
+        let store = store_with(Some(&expired));
+        let gateway = FakeGateway::new("new-tok", false);
+        let first = source(&server, store.clone(), gateway.clone());
+        let second = source(&server, store, gateway.clone());
+
+        let (a, b, c) = tokio::join!(first.usable_bundle(), first.usable_bundle(), second.usable_bundle());
+
+        for loaded in [a, b, c] {
+            assert_eq!(loaded.unwrap().access_token, "new-tok");
+        }
+        assert_eq!(gateway.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_reply_is_refused() {
+        let server = MockServer::start().await;
+        let huge = ResponseTemplate::new(200).set_body_bytes(vec![b'x'; MAX_BODY_BYTES + 1]);
+        Mock::given(method("POST")).respond_with(huge).mount(&server).await;
+        let source = source(&server, store_with(Some(&fresh("tok"))), FakeGateway::new("x", false));
+        let error = source.fetch(&key()).await.unwrap_err();
+        assert!(matches!(error, TicketError::Unavailable(ref m) if m.contains("larger than")), "{error}");
     }
 
     #[tokio::test]

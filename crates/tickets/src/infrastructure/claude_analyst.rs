@@ -4,7 +4,7 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
 use crate::application::{AnalyzeTicket, BriefCache, BriefGenerator, BriefRequest};
-use qgate_llm::StructuredModel;
+use qgate_llm::{StructuredModel, neutralize_closing_tags};
 use qgate_review::application::TicketBrief;
 use qgate_review::application::agent_ports::{AgentError, AgentInput, TicketAnalyst};
 
@@ -82,21 +82,12 @@ fn user_message(request: &BriefRequest) -> String {
     let sections = [criteria, request.description.clone(), links, request.change_view.clone(), request.callers.clone()];
     let mut message = String::new();
     for (tag, body) in SECTION_TAGS.iter().zip(sections) {
-        let body = if body.trim().is_empty() { "(none)".to_string() } else { neutralize_tags(&body) };
+        let body =
+            if body.trim().is_empty() { "(none)".to_string() } else { neutralize_closing_tags(&body, &SECTION_TAGS) };
         message.push_str(&format!("<{tag}>\n{}\n</{tag}>\n\n", body.trim_end()));
     }
     message.push_str(&format!("Write at most {} scenarios.", request.max_scenarios));
     message
-}
-
-fn neutralize_tags(text: &str) -> String {
-    let mut out = text.to_string();
-    for tag in SECTION_TAGS {
-        for variant in [format!("</{tag}"), format!("</{}", tag.to_uppercase())] {
-            out = out.replace(&variant, &format!("<\\/{}", &variant[2..]));
-        }
-    }
-    out
 }
 
 pub fn prompt_material() -> Vec<String> {
@@ -225,8 +216,8 @@ mod tests {
         let schema = brief_schema(&[]);
         let ids = &schema["properties"]["scenarios"]["items"]["properties"]["criterion_ids"]["items"];
         assert_eq!(ids, &json!({"type": "string"}));
-        assert_eq!(neutralize_tags("a </CHANGE> b </change"), "a <\\/CHANGE> b <\\/change");
-        assert_eq!(neutralize_tags("x </possible_callers>"), "x <\\/possible_callers>");
+        assert_eq!(neutralize_closing_tags("a </CHANGE> b </Change", &SECTION_TAGS), "a <\\/CHANGE> b <\\/Change");
+        assert_eq!(neutralize_closing_tags("x </possible_callers>", &SECTION_TAGS), "x <\\/possible_callers>");
     }
 
     #[tokio::test]
