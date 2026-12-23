@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use tokio::process::{Child, Command};
 
-use super::supervisor::{adopt_orphans, children};
+use super::supervisor::{adopt_orphans, children, kill_trees};
 
 const STOP_LIMIT: Duration = Duration::from_secs(5);
 const STOP_PAUSE: Duration = Duration::from_millis(10);
@@ -59,12 +59,10 @@ impl OrphanKeeper {
     fn kill_orphans(&self) -> bool {
         let supervisors = lock(&self.supervisors);
         let orphans: Vec<_> = children().into_iter().filter(|pid| !supervisors.contains(pid)).collect();
+        kill_trees(&orphans);
         for &pid in &orphans {
-            // SAFETY: plain syscalls; an unreaped child keeps its pid, and a null status pointer is allowed.
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-                libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG);
-            }
+            // SAFETY: plain syscall; a null status pointer is allowed.
+            unsafe { libc::waitpid(pid, std::ptr::null_mut(), libc::WNOHANG) };
         }
         !orphans.is_empty()
     }

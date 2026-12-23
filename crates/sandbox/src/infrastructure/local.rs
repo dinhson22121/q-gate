@@ -16,6 +16,7 @@ const READ_CHUNK_BYTES: usize = 4096;
 const DRAIN_GRACE: Duration = Duration::from_secs(2);
 const HOMES_DROPPED_WHEN_MISSING: &[&str] = &["JAVA_HOME", "MAVEN_HOME"];
 pub const SUPERVISE_COMMAND: &str = "supervise-job";
+pub const PROTECT_OPTION: &str = "--protect";
 const SUPERVISOR_STOP_GRACE: Duration = Duration::from_secs(10);
 const SCRATCH_HOME_PREFIX: &str = "qgate-exec-home-";
 
@@ -33,12 +34,18 @@ impl ExecBackend for LocalBackend {
 pub struct SupervisedBackend {
     supervisor: PathBuf,
     orphans: Option<OrphanKeeper>,
+    protected: Option<PathBuf>,
 }
 
 #[cfg(target_os = "linux")]
 impl SupervisedBackend {
     pub fn new(supervisor: PathBuf) -> Self {
-        Self { supervisor, orphans: None }
+        Self { supervisor, orphans: None, protected: None }
+    }
+
+    /// Keeps jobs from changing this folder. The kernel must support it, see `can_protect_folders`.
+    pub fn protecting(self, folder: PathBuf) -> Self {
+        Self { protected: Some(folder), ..self }
     }
 
     /// Turns the calling process into the parent of orphaned processes and stops every child it did not start
@@ -52,7 +59,11 @@ impl SupervisedBackend {
 impl ExecBackend for SupervisedBackend {
     fn execute(&self, request: ExecRequest) -> BoxFuture<'_, ExecResult> {
         Box::pin(async move {
-            let supervision = Supervision { program: &self.supervisor, orphans: self.orphans.as_ref() };
+            let supervision = Supervision {
+                program: &self.supervisor,
+                orphans: self.orphans.as_ref(),
+                protected: self.protected.as_deref(),
+            };
             let Some(orphans) = &self.orphans else { return run(request, Some(&supervision)).await };
             orphans.stop_orphans().await;
             let result = run(request, Some(&supervision)).await;
@@ -67,6 +78,7 @@ struct Supervision<'a> {
     program: &'a Path,
     #[cfg(target_os = "linux")]
     orphans: Option<&'a OrphanKeeper>,
+    protected: Option<&'a Path>,
 }
 
 async fn run(request: ExecRequest, supervisor: Option<&Supervision<'_>>) -> ExecResult {
@@ -92,7 +104,7 @@ async fn run_unmeasured(request: &ExecRequest, supervisor: Option<&Supervision<'
     {
         return ExecResult::failed(kind, format!("failed to start '{program}': not found or not executable"));
     }
-    let mut command = job_command(&path, supervisor.map(|s| s.program));
+    let mut command = job_command(&path, supervisor);
     command
         .args(args)
         .env_clear()
@@ -163,10 +175,14 @@ fn spawn(command: &mut Command, _supervisor: Option<&Supervision<'_>>) -> std::i
     command.spawn().map(|child| (child, ()))
 }
 
-fn job_command(path: &Path, supervisor: Option<&Path>) -> Command {
+fn job_command(path: &Path, supervisor: Option<&Supervision<'_>>) -> Command {
     let Some(supervisor) = supervisor else { return Command::new(path) };
-    let mut command = Command::new(supervisor);
-    command.arg(SUPERVISE_COMMAND).arg(path);
+    let mut command = Command::new(supervisor.program);
+    command.arg(SUPERVISE_COMMAND);
+    if let Some(folder) = supervisor.protected {
+        command.arg(PROTECT_OPTION).arg(folder);
+    }
+    command.arg(path);
     command
 }
 

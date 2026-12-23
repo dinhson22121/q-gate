@@ -24,16 +24,21 @@ pub fn supervise_if_asked() {
 }
 
 #[cfg(target_os = "linux")]
-fn job_backend() -> Result<Arc<dyn ExecBackend>> {
+fn job_backend(socket: &Path) -> Result<Arc<dyn ExecBackend>> {
     let qgate = std::env::current_exe().context("cannot find the qgate program")?;
     let backend = qgate_sandbox::infrastructure::SupervisedBackend::new(qgate)
         .stopping_orphans()
         .context("cannot adopt the processes that jobs leave behind")?;
-    Ok(Arc::new(backend))
+    let folder = socket.parent().filter(|_| qgate_sandbox::infrastructure::can_protect_folders());
+    let Some(folder) = folder else {
+        eprintln!("qgate: warning: this kernel has no Landlock, so jobs can write to the runner socket folder");
+        return Ok(Arc::new(backend));
+    };
+    Ok(Arc::new(backend.protecting(folder.to_path_buf())))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn job_backend() -> Result<Arc<dyn ExecBackend>> {
+fn job_backend(_socket: &Path) -> Result<Arc<dyn ExecBackend>> {
     Ok(Arc::new(qgate_sandbox::infrastructure::LocalBackend))
 }
 
@@ -48,7 +53,7 @@ pub async fn runner(args: &RunnerArgs) -> Result<ExitCode> {
         });
     }
     let root = work_root(args.work_root.as_deref(), |name| std::env::var(name).ok());
-    let use_case = RunConfined::new(job_backend()?, &root)
+    let use_case = RunConfined::new(job_backend(&args.socket)?, &root)
         .with_context(|| format!("work root {} does not exist", root.display()))?;
     ensure!(!has_default_route(), OPEN_NETWORK);
     let listener = bind_socket(&args.socket)?;

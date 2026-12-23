@@ -97,3 +97,20 @@ async fn a_missing_program_is_reported_as_not_found() {
     let result = backend().execute(request).await;
     assert_eq!(result.failure.map(|f| f.kind), Some(FailureKind::NotFound));
 }
+
+#[tokio::test]
+async fn a_long_chain_of_processes_is_stopped_when_the_job_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("chain.sh"),
+        "echo $$ >> pids\n[ $1 -gt 0 ] && { sh chain.sh $(($1 - 1)) & }\n[ $1 -eq 0 ] && : > ready\nexec sleep 300\n",
+    )
+    .unwrap();
+    let script = "sh chain.sh 400 & while [ ! -f ready ]; do sleep 0.05; done; exit 3";
+    let result = backend().execute(shell(dir.path(), script, 60_000)).await;
+    assert_eq!(result.exit_code, Some(3), "{}", result.output_tail);
+    assert!(!result.output_tail.contains("could not be stopped"), "{}", result.output_tail);
+    let pids = std::fs::read_to_string(dir.path().join("pids")).unwrap();
+    assert_eq!(pids.lines().count(), 401);
+    assert!(pids.lines().all(|pid| !Path::new("/proc").join(pid).exists()));
+}
