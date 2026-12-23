@@ -1,3 +1,5 @@
+import { FailedError } from './errors.js';
+import { truncate } from './messages.js';
 import { mapUrl } from './url.js';
 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
@@ -14,6 +16,9 @@ export function nextRedirect(request, response, inContainer, options = {}) {
     return null;
   }
   const prevOrigin = new URL(request.url).origin;
+  if (!URL.canParse(location, request.url)) {
+    throw new FailedError(`the server redirected to an invalid address "${truncate(location, 80)}"`);
+  }
   const nextUrl = mapUrl(new URL(location, request.url), inContainer);
   const crossOrigin = nextUrl.origin !== prevOrigin;
   const headers = crossOrigin

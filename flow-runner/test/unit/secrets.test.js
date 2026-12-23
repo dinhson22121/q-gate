@@ -98,22 +98,22 @@ describe('secrets resolution and scrubbing', () => {
 
   it('types a password only into a password field', async () => {
     const filled = [];
-    const page = (type) => ({
+    const page = (tagName, type) => ({
       getByLabel: () => ({
         first: () => ({ waitFor: async () => {} }),
         count: async () => 1,
-        getAttribute: async () => type,
+        evaluate: async (check) => check({ tagName, type }),
         fill: async (value) => filled.push(value),
       }),
     });
     const guard = { assertContained: () => {}, refusedNote: () => '' };
-    const uiFor = (type) => createUiDriver(page(type), guard, { outputDir: '/tmp', timeoutMs: 1000 });
+    const uiFor = (tagName, type) => createUiDriver(page(tagName, type), guard, { outputDir: '/tmp', timeoutMs: 1000 });
     const target = { kind: 'label', text: 'Password' };
 
-    await uiFor('text').fill(target, 'note');
-    await uiFor('password').fill(target, 'pw123', { masked: true });
-    await assert.rejects(uiFor('text').fill(target, 'pw123', { masked: true }), /not a password field/);
-    await assert.rejects(uiFor(null).fill(target, 'pw123', { masked: true }), /not a password field/);
+    await uiFor('INPUT', 'text').fill(target, 'note');
+    await uiFor('INPUT', 'password').fill(target, 'pw123', { masked: true });
+    await assert.rejects(uiFor('INPUT', 'text').fill(target, 'pw123', { masked: true }), /not a password field/);
+    await assert.rejects(uiFor('TEXTAREA', 'password').fill(target, 'pw123', { masked: true }), /not a password field/);
     assert.deepEqual(filled, ['note', 'pw123']);
   });
 

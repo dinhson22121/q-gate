@@ -70,6 +70,10 @@ describe('redirects', () => {
     assert.deepEqual(next.body, { q: 1 });
   });
 
+  test('an invalid Location fails the step with a clear message', () => {
+    assert.throws(() => redirect(302, 'http://[bad'), { name: 'FailedError', message: /invalid address/ });
+  });
+
   test('a response without Location is not a redirect', () => {
     assert.equal(nextRedirect(request, { status: 302, headers: {} }, false), null);
     assert.equal(nextRedirect(request, { status: 200, headers: { location: '/x' } }, false), null);
