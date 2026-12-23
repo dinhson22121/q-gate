@@ -111,7 +111,7 @@ fn rgb_of(hex: &str) -> Option<[u8; 3]> {
     let digits = hex.strip_prefix('#')?;
     let full: String = match digits.len() {
         3 | 4 => digits.chars().take(3).flat_map(|c| [c, c]).collect(),
-        6 | 8 => digits[..6].to_string(),
+        6 | 8 if digits.is_ascii() => digits[..6].to_string(),
         _ => return None,
     };
     let channel = |i: usize| u8::from_str_radix(full.get(i..i + 2)?, 16).ok();
@@ -229,6 +229,12 @@ mod tests {
         assert_eq!(found[1].design_value, "space/md = 16");
         assert!(found[1].explanation.contains("should use"));
         assert_eq!(found[0].kind, DesignMismatchKind::Token);
+    }
+
+    #[test]
+    fn a_non_ascii_colour_is_not_a_colour() {
+        assert_eq!(rgb_of("#aéééx"), None);
+        assert_eq!(rgb_of("#3366ff80"), Some([0x33, 0x66, 0xff]));
     }
 
     #[test]

@@ -50,7 +50,7 @@ use qgate_history::application::{RunRepository, Trigger};
 use qgate_policy::{PolicyApiState, router as policy_router};
 use qgate_redteam::api::{RedteamApiState, redteam_router};
 use qgate_review::application::{IncludedCommit, NoProgress};
-use qgate_review::infrastructure::local_git::{DiffTarget, ExcludedCommit};
+use qgate_review::infrastructure::local_git::{DiffTarget, ExcludedCommit, GIT_HARDENING_ARGS, GIT_HARDENING_ENV};
 use qgate_review::infrastructure::snapshot::sweep_stale_snapshots;
 use qgate_settings::api::{SettingsApiState, router as settings_router};
 use qgate_settings::application::transfer::KeyRing;
@@ -74,6 +74,7 @@ use qgate_watch::infrastructure::toml_registry::TomlRepoRegistry;
 use qgate_web::ApiToken;
 
 const LOCK_FILE: &str = "watch.lock";
+const GIT_LOOKUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 pub const REPOS_FILE: &str = "repos.toml";
 
 pub async fn serve(context: Arc<AppContext>) -> Result<()> {
@@ -467,13 +468,19 @@ pub(super) async fn resolve_base_target(root: &Path, context: &AppContext) -> Di
 }
 
 async fn git_rev(root: &Path, rev: &str) -> Option<String> {
-    let output = tokio::process::Command::new("git")
+    if rev.starts_with('-') {
+        return None;
+    }
+    let lookup = tokio::process::Command::new("git")
+        .args(GIT_HARDENING_ARGS)
+        .envs(GIT_HARDENING_ENV.iter().copied())
         .arg("-C")
         .arg(root)
         .args(["rev-parse", "--verify", "--quiet", rev])
-        .output()
-        .await
-        .ok()?;
+        .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(GIT_LOOKUP_TIMEOUT, lookup).await.ok()?.ok()?;
     if !output.status.success() {
         return None;
     }

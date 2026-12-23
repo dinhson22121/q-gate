@@ -35,7 +35,7 @@ pub(super) struct DraftBody {
 }
 
 pub(super) async fn page(State(state): State<EvidenceApiState>) -> Html<String> {
-    Html(state.guard.token().inject(&ui::render(FLOWS_HTML, Nav::Dashboard)))
+    Html(state.guard.token().inject(&ui::render(FLOWS_HTML, Nav::Evidence)))
 }
 
 fn plans(state: &EvidenceApiState) -> Result<Arc<FlowPlans>, ApiError> {
