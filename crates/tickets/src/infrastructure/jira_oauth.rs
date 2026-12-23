@@ -3,6 +3,7 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
@@ -10,11 +11,14 @@ use url::Url;
 use crate::application::{Authorization, JiraOauthGateway, OauthError, PendingAuthorization};
 use crate::domain::{TokenBundle, base64url};
 
+use super::http::{jira_http_client, read_body};
+
 pub const ATLASSIAN_MCP_URL: &str = "https://mcp.atlassian.com/v2/mcp";
 pub const OAUTH_SCOPE: &str = "offline_access read:jira:agent-interface search:jira:agent-interface";
 const CLIENT_NAME: &str = "qgate";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 const DEFAULT_EXPIRES_IN_SECONDS: i64 = 3600;
+const MAX_BODY_BYTES: usize = 256 * 1024;
 const PKCE_VERIFIER_BYTES: usize = 32;
 const STATE_BYTES: usize = 16;
 const RESOURCE_METADATA_PATH: &str = "/.well-known/oauth-protected-resource";
@@ -65,7 +69,7 @@ impl JiraOauthClient {
     }
 
     pub fn new(resource_url: impl Into<String>) -> Self {
-        let http = reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build().unwrap_or_default();
+        let http = jira_http_client(REQUEST_TIMEOUT).expect("the TLS backend is compiled in");
         Self { http, resource_url: resource_url.into() }
     }
 }
@@ -112,6 +116,10 @@ fn discovery_error(message: impl Into<String>) -> OauthError {
     OauthError::Discovery(message.into())
 }
 
+async fn read_json<T: DeserializeOwned>(response: reqwest::Response) -> Option<T> {
+    serde_json::from_slice(&read_body(response, MAX_BODY_BYTES).await.ok()?).ok()
+}
+
 fn origin_of(url: &Url) -> String {
     url.origin().ascii_serialization()
 }
@@ -121,7 +129,7 @@ async fn fetch_json(http: &reqwest::Client, url: &str) -> Result<Value, OauthErr
     if !response.status().is_success() {
         return Err(discovery_error(format!("HTTP {} from {url}", response.status())));
     }
-    response.json().await.map_err(|_| discovery_error(format!("invalid metadata from {url}")))
+    read_json(response).await.ok_or_else(|| discovery_error(format!("invalid metadata from {url}")))
 }
 
 fn resource_metadata_url(www_authenticate: &str) -> Option<String> {
@@ -201,7 +209,7 @@ pub async fn register(
     if !response.status().is_success() {
         return Err(registration_error(format!("HTTP {}", response.status())));
     }
-    let registered: Value = response.json().await.map_err(|_| registration_error("invalid response".into()))?;
+    let registered: Value = read_json(response).await.ok_or_else(|| registration_error("invalid response".into()))?;
     registered["client_id"]
         .as_str()
         .map(str::to_string)
@@ -244,10 +252,10 @@ async fn token_request(
         .map_err(|e| token_error(e.without_url().to_string()))?;
     let status = response.status();
     if !status.is_success() {
-        let reason = response.json::<Value>().await.ok().and_then(|v| v["error"].as_str().map(str::to_string));
+        let reason = read_json::<Value>(response).await.and_then(|v| v["error"].as_str().map(str::to_string));
         return Err(token_error(format!("HTTP {status}{}", reason.map(|r| format!(" ({r})")).unwrap_or_default())));
     }
-    response.json().await.map_err(|_| token_error("invalid token response".into()))
+    read_json(response).await.ok_or_else(|| token_error("invalid token response".into()))
 }
 
 fn expiry(now: DateTime<Utc>, expires_in: Option<i64>) -> DateTime<Utc> {
