@@ -175,6 +175,27 @@ fn processes() -> Vec<(libc::pid_t, libc::pid_t)> {
         .collect()
 }
 
+/// True when the runner started this process, directly or through other processes. A process that is already gone
+/// counts as one of its jobs, because nobody can tell where it came from.
+pub(super) fn started_by_me(pid: libc::pid_t) -> bool {
+    descends_from(pid, std::process::id().cast_signed(), |pid| {
+        parent_of(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)
+    })
+}
+
+fn descends_from(pid: libc::pid_t, ancestor: libc::pid_t, parent: impl Fn(libc::pid_t) -> Option<libc::pid_t>) -> bool {
+    let mut current = pid;
+    while current != ancestor {
+        match parent(current) {
+            None => return true,
+            Some(0) => return false,
+            Some(above) if above == ancestor => return true,
+            Some(above) => current = above,
+        }
+    }
+    false
+}
+
 fn with_descendants(roots: &[libc::pid_t], processes: &[(libc::pid_t, libc::pid_t)]) -> Vec<libc::pid_t> {
     let mut children: HashMap<libc::pid_t, Vec<libc::pid_t>> = HashMap::new();
     for &(pid, parent) in processes {
@@ -217,6 +238,16 @@ mod tests {
         found.sort_unstable();
         assert_eq!(found, [10, 11, 12, 13]);
         assert!(with_descendants(&[], &processes).is_empty());
+    }
+
+    #[test]
+    fn jobs_are_recognised_by_their_ancestors() {
+        let parent =
+            |pid| [(1, 0), (5, 1), (10, 5), (11, 10), (20, 0), (30, 29)].iter().find(|p| p.0 == pid).map(|p| p.1);
+        assert!(descends_from(10, 5, parent) && descends_from(11, 5, parent));
+        assert!(!descends_from(5, 5, parent), "the runner itself is not a job");
+        assert!(!descends_from(1, 5, parent) && !descends_from(20, 5, parent));
+        assert!(descends_from(30, 5, parent) && descends_from(99, 5, parent), "a process that is gone counts as a job");
     }
 
     #[test]
