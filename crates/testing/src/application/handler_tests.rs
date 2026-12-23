@@ -174,6 +174,27 @@ async fn a_repeated_run_test_joins_the_run_in_progress() {
 }
 
 #[tokio::test]
+async fn a_cancelled_run_frees_the_waiting_call_and_the_next_run() {
+    let f = fixture();
+    let runner = SlowRunner { release: Notify::new(), calls: Mutex::default() };
+    let h = ScenarioToolHandler::new(&f.workspace, &runner, &f.targets, limits(3));
+    h.call(WRITE_TEST, write("calc/qgate_s1_test.go")).await;
+
+    let mut cancelled = Box::pin(h.call(RUN_TEST, json!({})));
+    let mut waiting = Box::pin(h.call(RUN_TEST, json!({})));
+    assert!(futures::poll!(cancelled.as_mut()).is_pending());
+    assert!(futures::poll!(waiting.as_mut()).is_pending());
+    drop(cancelled);
+    let answer = tokio::time::timeout(Duration::from_secs(5), waiting).await.unwrap();
+    assert!(answer.is_error && answer.content.contains("without a result"), "{}", answer.content);
+
+    runner.release.notify_one();
+    let next = tokio::time::timeout(Duration::from_secs(5), h.call(RUN_TEST, json!({}))).await.unwrap();
+    assert!(!next.is_error, "{}", next.content);
+    assert_eq!(*runner.calls.lock().unwrap(), 2);
+}
+
+#[tokio::test]
 async fn terminal_runs_stop_further_runs() {
     let f = fixture();
     let missing = RawRun { spawn_error: Some("not found".into()), not_found: true, ..RawRun::default() };
