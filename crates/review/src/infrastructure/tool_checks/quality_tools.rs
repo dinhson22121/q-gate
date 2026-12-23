@@ -103,6 +103,7 @@ mod tests {
             path: path.into(),
             status,
             is_binary: false,
+            is_oversized: false,
             hunks: vec![Hunk { header: "@@".into(), new_start: 1, lines }],
             new_content: None,
         }

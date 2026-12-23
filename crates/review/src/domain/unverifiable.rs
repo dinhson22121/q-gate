@@ -146,6 +146,13 @@ pub fn collect_unverifiable(
             "the file is over the size limit for a review",
             false,
         )),
+        SkipReason::UnreadableSource => Some(Unverifiable::new(
+            UnverifiableSubject::File,
+            &s.path,
+            UnverifiableReason::ReviewFailed,
+            "git or qgate reads this source file as binary: remove NUL bytes and save it as UTF-8, or add it to review.ignore",
+            false,
+        )),
         _ => None,
     });
     criteria.chain(tests).chain(files).collect()

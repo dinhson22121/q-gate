@@ -34,13 +34,14 @@ pub enum SkipReason {
     Binary,
     Ignored,
     TooLarge,
+    UnreadableSource,
     NoContentChange,
     ReviewFailed(String),
 }
 
 impl SkipReason {
     pub fn leaves_review_incomplete(&self) -> bool {
-        matches!(self, Self::TooLarge | Self::ReviewFailed(_))
+        matches!(self, Self::TooLarge | Self::UnreadableSource | Self::ReviewFailed(_))
     }
 
     pub fn describe(&self) -> String {
@@ -49,6 +50,7 @@ impl SkipReason {
             Self::Binary => "binary".into(),
             Self::Ignored => "ignored by config".into(),
             Self::TooLarge => "too large".into(),
+            Self::UnreadableSource => "source file that is not plain UTF-8 text".into(),
             Self::NoContentChange => "no content change".into(),
             Self::ReviewFailed(reason) => format!("review failed: {reason}"),
         }
@@ -150,6 +152,8 @@ mod tests {
             included_commits: Vec::new(),
         };
         assert!(!report.is_incomplete());
+        assert!(SkipReason::UnreadableSource.leaves_review_incomplete());
+        assert!(SkipReason::UnreadableSource.describe().contains("UTF-8"));
         report.skipped.push(SkippedFile { path: "b".into(), reason: SkipReason::ReviewFailed("x".into()) });
         assert!(report.is_incomplete());
         assert_eq!(report.skipped[1].reason.describe(), "review failed: x");

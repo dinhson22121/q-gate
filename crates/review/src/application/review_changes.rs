@@ -435,11 +435,14 @@ where
     fn skip_reason(&self, file: &FileChange) -> Option<SkipReason> {
         if file.status == ChangeStatus::Deleted {
             Some(SkipReason::Deleted)
-        } else if file.is_binary {
+        } else if file.is_binary && !file.is_unreadable_source() {
             Some(SkipReason::Binary)
         } else if self.ignore.is_match(&file.path) {
             Some(SkipReason::Ignored)
-        } else if file.new_content.as_ref().is_some_and(|c| c.len() > self.settings.max_file_bytes) {
+        } else if file.is_binary {
+            Some(SkipReason::UnreadableSource)
+        } else if file.is_oversized || file.new_content.as_ref().is_some_and(|c| c.len() > self.settings.max_file_bytes)
+        {
             Some(SkipReason::TooLarge)
         } else if !file.has_content_change() {
             Some(SkipReason::NoContentChange)
@@ -910,6 +913,27 @@ mod tests {
         assert_eq!(report.files_reviewed, vec!["a.go"]);
         assert!(report.gate.incomplete && !report.gate.passed);
         assert_eq!(report.unverifiable[0].subject, UnverifiableSubject::File);
+    }
+
+    #[tokio::test]
+    async fn a_source_file_read_as_binary_or_over_the_read_limit_keeps_the_gate_from_passing() {
+        let binary = |path: &str| FileChange { is_binary: true, hunks: vec![], new_content: None, ..go_file(path) };
+        let oversized = FileChange { is_oversized: true, hunks: vec![], new_content: None, ..go_file("huge.sql") };
+        for (hidden, expected) in [(binary("app.js"), SkipReason::UnreadableSource), (oversized, SkipReason::TooLarge)]
+        {
+            let use_case = use_case(vec![hidden], FakeReviewer::new(vec![]), sequential());
+            let report = use_case.execute(None, &NoProgress).await.unwrap();
+            assert_eq!(report.skipped[0].reason, expected);
+            assert!(report.gate.incomplete && !report.gate.passed);
+            assert_eq!(report.unverifiable.len(), 1);
+        }
+
+        let settings = ReviewSettings { ignore_patterns: vec!["legacy/**".into()], ..sequential() };
+        let files = vec![binary("legacy/old.js"), binary("logo.png")];
+        let report = use_case(files, FakeReviewer::new(vec![]), settings).execute(None, &NoProgress).await.unwrap();
+        let reasons: Vec<_> = report.skipped.iter().map(|s| s.reason.clone()).collect();
+        assert_eq!(reasons, [SkipReason::Ignored, SkipReason::Binary]);
+        assert!(!report.gate.incomplete);
     }
 
     #[tokio::test]

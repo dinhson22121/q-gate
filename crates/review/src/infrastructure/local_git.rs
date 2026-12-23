@@ -41,6 +41,7 @@ const NAME_ONLY_ARGS: &[&str] = &["diff", "--no-ext-diff", "--no-textconv", "--f
 const GIT_QUIET_MISS: i32 = 1;
 const CONTENT_CONCURRENCY: usize = 8;
 pub const MAX_WORKING_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const BINARY_PROBE_BYTES: u64 = 8000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiffTarget {
@@ -64,7 +65,7 @@ enum ContentOrigin<'a> {
 
 enum WorkingFile {
     Absent,
-    Oversized,
+    Oversized { is_binary: bool },
     Content(Vec<u8>),
 }
 
@@ -295,16 +296,17 @@ impl LocalGit {
     }
 
     async fn untracked_file(&self, root: &Path, path: &str) -> Result<Option<FileChange>, SourceError> {
-        let content = match self.read_working_file(root, path).await? {
+        let (content, is_oversized) = match self.read_working_file(root, path).await? {
             WorkingFile::Absent => return Ok(None),
-            WorkingFile::Oversized => None,
-            WorkingFile::Content(bytes) => decode_text(bytes),
+            WorkingFile::Oversized { is_binary } => (None, !is_binary),
+            WorkingFile::Content(bytes) => (decode_text(bytes), false),
         };
         let hunks = content.as_deref().map(all_added_hunk).into_iter().flatten().collect();
         Ok(Some(FileChange {
             path: path.to_string(),
             status: ChangeStatus::Added,
-            is_binary: content.is_none(),
+            is_binary: content.is_none() && !is_oversized,
+            is_oversized,
             hunks,
             new_content: content,
         }))
@@ -326,7 +328,8 @@ impl LocalGit {
         let bytes = match origin {
             ContentOrigin::WorkingTree(root) => match self.read_working_file(root, &file.path).await? {
                 WorkingFile::Content(bytes) => bytes,
-                WorkingFile::Absent | WorkingFile::Oversized => return Ok(file),
+                WorkingFile::Absent => return Ok(file),
+                WorkingFile::Oversized { .. } => return Ok(FileChange { is_oversized: true, ..file }),
             },
             ContentOrigin::Commit(commit) => self.read_committed_file(commit, &file.path).await?,
         };
@@ -346,9 +349,6 @@ impl LocalGit {
         if !metadata.file_type().is_file() {
             return Ok(WorkingFile::Absent);
         }
-        if metadata.len() > MAX_WORKING_FILE_BYTES {
-            return Ok(WorkingFile::Oversized);
-        }
         let canonical = match tokio::fs::canonicalize(&full).await {
             Ok(canonical) => canonical,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(WorkingFile::Absent),
@@ -357,11 +357,15 @@ impl LocalGit {
         if !canonical.starts_with(root) {
             return Ok(WorkingFile::Absent);
         }
-        let file = tokio::fs::File::open(&canonical).await?;
+        let mut file = tokio::fs::File::open(&canonical).await?;
         let mut bytes = Vec::new();
+        if metadata.len() > MAX_WORKING_FILE_BYTES {
+            (&mut file).take(BINARY_PROBE_BYTES).read_to_end(&mut bytes).await?;
+            return Ok(WorkingFile::Oversized { is_binary: bytes.contains(&0) });
+        }
         file.take(MAX_WORKING_FILE_BYTES + 1).read_to_end(&mut bytes).await?;
         if bytes.len() as u64 > MAX_WORKING_FILE_BYTES {
-            return Ok(WorkingFile::Oversized);
+            return Ok(WorkingFile::Oversized { is_binary: bytes.contains(&0) });
         }
         Ok(WorkingFile::Content(bytes))
     }
@@ -682,6 +686,33 @@ mod tests {
         assert!(tracked.hunks.is_empty());
     }
 
+    #[tokio::test]
+    async fn a_nul_byte_in_a_source_file_is_reported_as_unreadable_source() {
+        let dir = init_repo();
+        write(&dir, "app.js", b"run();\n");
+        commit_all(&dir, "init");
+        write(&dir, "app.js", b"evil();\n// \x00\n");
+        commit_all(&dir, "hide");
+
+        let set = load(&dir, DiffTarget::Commit("HEAD".into())).await;
+
+        let hidden = set.find("app.js").expect("listed");
+        assert!(hidden.is_unreadable_source());
+    }
+
+    #[tokio::test]
+    async fn a_tracked_file_over_the_read_limit_is_oversized() {
+        let dir = init_repo();
+        write(&dir, "data.sql", b"select 1;\n");
+        commit_all(&dir, "init");
+        let size = usize::try_from(MAX_WORKING_FILE_BYTES).expect("fits") + 1;
+        write(&dir, "data.sql", &vec![b'x'; size]);
+
+        let set = load(&dir, DiffTarget::WorkingTree).await;
+
+        assert!(set.find("data.sql").expect("listed").is_oversized);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn symlinks_are_not_followed() {
@@ -734,6 +765,7 @@ mod tests {
             path: path.into(),
             status,
             is_binary: false,
+            is_oversized: false,
             hunks: Vec::new(),
             new_content: None,
         };
@@ -821,6 +853,7 @@ mod tests {
             path: path.into(),
             status: ChangeStatus::Modified,
             is_binary: false,
+            is_oversized: false,
             hunks: Vec::new(),
             new_content: None,
         };
@@ -835,10 +868,13 @@ mod tests {
         commit_all(&dir, "init");
         let size = usize::try_from(MAX_WORKING_FILE_BYTES).expect("fits") + 1;
         write(&dir, "huge.txt", &vec![b'x'; size]);
+        write(&dir, "video.bin", &vec![0u8; size]);
 
         let set = load(&dir, DiffTarget::WorkingTree).await;
         let huge = set.find("huge.txt").expect("listed");
-        assert!(huge.is_binary);
+        assert!(huge.is_oversized && !huge.is_binary);
+        let video = set.find("video.bin").expect("listed");
+        assert!(video.is_binary && !video.is_oversized);
         assert!(huge.hunks.is_empty());
         assert_eq!(huge.new_content, None);
     }

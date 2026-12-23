@@ -140,6 +140,7 @@ impl FileBuilder {
             path: path.ok_or(DiffParseError::MissingPath { line: self.line })?,
             status,
             is_binary: self.is_binary,
+            is_oversized: false,
             hunks: self.hunks,
             new_content: None,
         })

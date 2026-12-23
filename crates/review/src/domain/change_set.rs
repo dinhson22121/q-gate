@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::language::Language;
+use super::language::{Language, is_source_path};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangeStatus {
@@ -37,6 +37,7 @@ pub struct FileChange {
     pub path: String,
     pub status: ChangeStatus,
     pub is_binary: bool,
+    pub is_oversized: bool,
     pub hunks: Vec<Hunk>,
     pub new_content: Option<String>,
 }
@@ -44,6 +45,10 @@ pub struct FileChange {
 impl FileChange {
     pub fn language(&self) -> Language {
         Language::from_path(&self.path)
+    }
+
+    pub fn is_unreadable_source(&self) -> bool {
+        self.is_binary && is_source_path(&self.path)
     }
 
     pub fn has_content_change(&self) -> bool {
@@ -167,6 +172,7 @@ pub mod fixtures {
             path: path.to_string(),
             status: ChangeStatus::Modified,
             is_binary: false,
+            is_oversized: false,
             hunks: vec![Hunk { header: "@@".into(), new_start, lines }],
             new_content: content.map(str::to_string),
         }
