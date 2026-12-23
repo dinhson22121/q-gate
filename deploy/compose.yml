@@ -115,7 +115,7 @@ services:
       COREPACK_HOME: /cache/corepack
       UV_CACHE_DIR: /cache/uv
       PIP_CACHE_DIR: /cache/pip
-      PATH: /toolchains/go/current/bin:/cache/go/bin:/toolchains/java/current/bin:/toolchains/maven/current/bin:/toolchains/gradle/current/bin:/toolchains/node/current/bin:/toolchains/python/current/bin:/toolchains/uv/current:/toolchains/rust/cargo/bin:/cache/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      PATH: /toolchains/go/current/bin:/toolchains/java/current/bin:/toolchains/maven/current/bin:/toolchains/gradle/current/bin:/toolchains/node/current/bin:/toolchains/python/current/bin:/toolchains/uv/current:/toolchains/rust/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/cache/go/bin:/cache/cargo/bin
     volumes:
       - qgate-work:/work
       - qgate-toolchains:/toolchains:ro

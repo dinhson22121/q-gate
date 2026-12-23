@@ -7,6 +7,8 @@ use futures::future::BoxFuture;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
+#[cfg(target_os = "linux")]
+use super::orphans::{OrphanKeeper, Registration};
 use crate::application::ExecBackend;
 use crate::domain::{ExecRequest, ExecResult, FailureKind, INHERITED_ENV_VARS, OutputTail, validate};
 
@@ -30,30 +32,51 @@ impl ExecBackend for LocalBackend {
 #[derive(Debug, Clone)]
 pub struct SupervisedBackend {
     supervisor: PathBuf,
+    orphans: Option<OrphanKeeper>,
 }
 
 #[cfg(target_os = "linux")]
 impl SupervisedBackend {
     pub fn new(supervisor: PathBuf) -> Self {
-        Self { supervisor }
+        Self { supervisor, orphans: None }
+    }
+
+    /// Turns the calling process into the parent of orphaned processes and stops every child it did not start
+    /// here. Only for a process that runs nothing but jobs.
+    pub fn stopping_orphans(self) -> std::io::Result<Self> {
+        Ok(Self { orphans: Some(OrphanKeeper::new()?), ..self })
     }
 }
 
 #[cfg(target_os = "linux")]
 impl ExecBackend for SupervisedBackend {
     fn execute(&self, request: ExecRequest) -> BoxFuture<'_, ExecResult> {
-        Box::pin(run(request, Some(&self.supervisor)))
+        Box::pin(async move {
+            let supervision = Supervision { program: &self.supervisor, orphans: self.orphans.as_ref() };
+            let Some(orphans) = &self.orphans else { return run(request, Some(&supervision)).await };
+            orphans.stop_orphans().await;
+            let result = run(request, Some(&supervision)).await;
+            orphans.stop_orphans().await;
+            result
+        })
     }
 }
 
-async fn run(request: ExecRequest, supervisor: Option<&Path>) -> ExecResult {
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+struct Supervision<'a> {
+    program: &'a Path,
+    #[cfg(target_os = "linux")]
+    orphans: Option<&'a OrphanKeeper>,
+}
+
+async fn run(request: ExecRequest, supervisor: Option<&Supervision<'_>>) -> ExecResult {
     let started = Instant::now();
     let mut result = run_unmeasured(&request, supervisor).await;
     result.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     result
 }
 
-async fn run_unmeasured(request: &ExecRequest, supervisor: Option<&Path>) -> ExecResult {
+async fn run_unmeasured(request: &ExecRequest, supervisor: Option<&Supervision<'_>>) -> ExecResult {
     if let Err(reason) = validate(request) {
         return ExecResult::failed(FailureKind::Rejected, reason);
     }
@@ -69,7 +92,7 @@ async fn run_unmeasured(request: &ExecRequest, supervisor: Option<&Path>) -> Exe
     {
         return ExecResult::failed(kind, format!("failed to start '{program}': not found or not executable"));
     }
-    let mut command = job_command(&path, supervisor);
+    let mut command = job_command(&path, supervisor.map(|s| s.program));
     command
         .args(args)
         .env_clear()
@@ -84,8 +107,8 @@ async fn run_unmeasured(request: &ExecRequest, supervisor: Option<&Path>) -> Exe
     }
     #[cfg(unix)]
     command.process_group(0);
-    let mut child = match command.spawn() {
-        Ok(child) => child,
+    let (mut child, _registration) = match spawn(&mut command, supervisor) {
+        Ok(started) => started,
         Err(e) => {
             let kind =
                 if e.kind() == std::io::ErrorKind::NotFound { FailureKind::NotFound } else { FailureKind::SpawnFailed };
@@ -122,6 +145,22 @@ async fn run_unmeasured(request: &ExecRequest, supervisor: Option<&Path>) -> Exe
             ExecResult { timed_out: true, output_tail: tail.render(), stdout, ..ExecResult::default() }
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn spawn(
+    command: &mut Command,
+    supervisor: Option<&Supervision<'_>>,
+) -> std::io::Result<(Child, Option<Registration>)> {
+    match supervisor.and_then(|s| s.orphans) {
+        Some(orphans) => orphans.spawn(command).map(|(child, registration)| (child, Some(registration))),
+        None => command.spawn().map(|child| (child, None)),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn spawn(command: &mut Command, _supervisor: Option<&Supervision<'_>>) -> std::io::Result<(Child, ())> {
+    command.spawn().map(|child| (child, ()))
 }
 
 fn job_command(path: &Path, supervisor: Option<&Path>) -> Command {

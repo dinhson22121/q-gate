@@ -58,7 +58,7 @@ fn prepare_job() -> std::io::Result<()> {
     if failed { Err(std::io::Error::last_os_error()) } else { Ok(()) }
 }
 
-fn adopt_orphans() -> std::io::Result<()> {
+pub(super) fn adopt_orphans() -> std::io::Result<()> {
     // SAFETY: plain syscall without memory arguments.
     match unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) } {
         0 => Ok(()),
@@ -141,7 +141,7 @@ fn stop_children() -> bool {
     false
 }
 
-fn children() -> Vec<libc::pid_t> {
+pub(super) fn children() -> Vec<libc::pid_t> {
     let me = std::process::id().cast_signed();
     let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
     entries
