@@ -23,6 +23,7 @@ const AGY_MANIFEST_BASE_URL: &str = "https://antigravity-cli-auto-updater-974169
 const MAX_REDIRECTS: usize = 5;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const MANIFEST_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 const DEFAULT_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone)]
@@ -115,17 +116,8 @@ impl VendorManifestClient {
             VersionPolicy::Auto => {
                 let stable_url = format!("{base}/stable");
                 self.check_url(CliKind::Claude, &stable_url)?;
-                let text = client
-                    .get(&stable_url)
-                    .send()
-                    .await
-                    .map_err(|e| CliError::DownloadFailed(e.to_string()))?
-                    .error_for_status()
-                    .map_err(|e| CliError::DownloadFailed(e.to_string()))?
-                    .text()
-                    .await
-                    .map_err(|e| CliError::DownloadFailed(e.to_string()))?;
-                let v = text.trim().to_string();
+                let body = fetch_capped(&client, &stable_url).await?;
+                let v = String::from_utf8_lossy(&body).trim().to_string();
                 if !is_valid_semver(&v) {
                     return Err(CliError::InvalidManifest(format!("invalid claude version '{v}'")));
                 }
@@ -138,16 +130,7 @@ impl VendorManifestClient {
 
         let manifest_url = format!("{base}/{version}/manifest.json");
         self.check_url(CliKind::Claude, &manifest_url)?;
-        let parsed: ClaudeManifestDoc = client
-            .get(&manifest_url)
-            .send()
-            .await
-            .map_err(|e| CliError::DownloadFailed(e.to_string()))?
-            .error_for_status()
-            .map_err(|e| CliError::DownloadFailed(e.to_string()))?
-            .json()
-            .await
-            .map_err(|e| CliError::InvalidManifest(e.to_string()))?;
+        let parsed: ClaudeManifestDoc = parse_manifest(&fetch_capped(&client, &manifest_url).await?)?;
 
         let key = platform.claude_platform_key();
         let entry = parsed
@@ -173,16 +156,7 @@ impl VendorManifestClient {
         let manifest_url = format!("{base}/{}", platform.agy_manifest_filename());
         self.check_url(CliKind::Agy, &manifest_url)?;
 
-        let parsed: AgyManifestDoc = client
-            .get(&manifest_url)
-            .send()
-            .await
-            .map_err(|e| CliError::DownloadFailed(e.to_string()))?
-            .error_for_status()
-            .map_err(|e| CliError::DownloadFailed(e.to_string()))?
-            .json()
-            .await
-            .map_err(|e| CliError::InvalidManifest(e.to_string()))?;
+        let parsed: AgyManifestDoc = parse_manifest(&fetch_capped(&client, &manifest_url).await?)?;
 
         if parsed.version.trim().is_empty()
             || parsed.version.contains('/')
@@ -206,6 +180,23 @@ impl VendorManifestClient {
             format: ArtifactFormat::TarGzEntry { entry_name: "antigravity".to_string() },
         })
     }
+}
+
+async fn fetch_capped(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, CliError> {
+    let failed = |e: reqwest::Error| CliError::DownloadFailed(e.to_string());
+    let mut response = client.get(url).send().await.map_err(failed)?.error_for_status().map_err(failed)?;
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        if body.len() + chunk.len() > MAX_MANIFEST_BYTES {
+            return Err(CliError::InvalidManifest(format!("larger than {MAX_MANIFEST_BYTES} bytes")));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn parse_manifest<T: serde::de::DeserializeOwned>(body: &[u8]) -> Result<T, CliError> {
+    serde_json::from_slice(body).map_err(|e| CliError::InvalidManifest(e.to_string()))
 }
 
 #[derive(Deserialize)]
@@ -564,6 +555,19 @@ mod tests {
         let outcome = client.download(&manifest, staging.path(), Arc::new(|_| {}), CancelSignal::new()).await.unwrap();
         assert_eq!(std::fs::read(&outcome.staged_binary).unwrap(), payload);
         assert_eq!(outcome.bytes_downloaded, payload.len() as u64);
+    }
+
+    #[tokio::test]
+    async fn an_oversized_manifest_is_refused() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/stable"))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'1'; MAX_MANIFEST_BYTES + 1]))
+            .mount(&server)
+            .await;
+        let client = reqwest::Client::new();
+        let refused = fetch_capped(&client, &format!("{}/stable", server.uri())).await;
+        assert!(matches!(refused, Err(CliError::InvalidManifest(_))), "{refused:?}");
     }
 
     #[tokio::test]

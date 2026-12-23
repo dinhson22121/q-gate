@@ -1,48 +1,38 @@
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use anyhow::{Context, Result, bail};
 
-use crate::infrastructure::local_git::{GIT_HARDENING_ARGS, GIT_HARDENING_ENV};
+use crate::infrastructure::local_git::{git_output, hardened_git};
 use crate::infrastructure::snapshot::{Snapshot, export_commit, neutralised_filters, resolve_commit};
-
-const GIT: &str = "git";
 
 pub async fn export_working_tree(repo: &Path, parent: &Path) -> Result<Snapshot> {
     let head = resolve_commit(repo, "HEAD").await?;
     let snapshot = export_commit(repo, &head, parent).await?;
     let (repo, target) = (repo.to_path_buf(), snapshot.path().to_path_buf());
-    tokio::task::spawn_blocking(move || {
-        let changed = working_tree_changes(&repo)?;
-        overlay(&repo, &target, &changed)
-    })
-    .await??;
+    let changed = working_tree_changes(&repo).await?;
+    tokio::task::spawn_blocking(move || overlay(&repo, &target, &changed)).await??;
     Ok(snapshot)
 }
 
-fn working_tree_changes(repo: &Path) -> Result<Vec<PathBuf>> {
-    let filters = neutralised_filters(repo)?;
-    let list = |args: &[&str]| -> Result<Vec<PathBuf>> {
-        let output = Command::new(GIT)
-            .args(GIT_HARDENING_ARGS)
-            .args(&filters)
-            .args(args)
-            .envs(GIT_HARDENING_ENV.iter().copied())
-            .current_dir(repo)
-            .stdin(Stdio::null())
-            .output()
-            .context("failed to run git")?;
-        if !output.status.success() {
-            bail!("git {} failed: {}", args[0], String::from_utf8_lossy(&output.stderr).trim());
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).split('\0').filter(|p| !p.is_empty()).map(PathBuf::from).collect())
-    };
-    let mut paths = list(&["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "HEAD", "--"])?;
-    paths.extend(list(&["ls-files", "-z", "--others", "--exclude-standard"])?);
+async fn working_tree_changes(repo: &Path) -> Result<Vec<PathBuf>> {
+    let filters = neutralised_filters(repo).await?;
+    let changed = ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", "HEAD", "--"];
+    let mut paths = listed_paths(repo, &filters, &changed).await?;
+    paths.extend(listed_paths(repo, &filters, &["ls-files", "-z", "--others", "--exclude-standard"]).await?);
     paths.sort();
     paths.dedup();
     Ok(paths)
+}
+
+async fn listed_paths(repo: &Path, filters: &[String], args: &[&str]) -> Result<Vec<PathBuf>> {
+    let mut command = hardened_git(repo);
+    command.args(filters).args(args);
+    let output = git_output(command).await.context("failed to run git")?;
+    if !output.status.success() {
+        bail!("git {} failed: {}", args[0], String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).split('\0').filter(|p| !p.is_empty()).map(PathBuf::from).collect())
 }
 
 fn overlay(repo: &Path, target: &Path, paths: &[PathBuf]) -> Result<()> {

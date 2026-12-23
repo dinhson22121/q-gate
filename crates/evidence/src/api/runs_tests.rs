@@ -13,6 +13,7 @@ use crate::infrastructure::{FsEvidenceFolder, SqliteRunStore};
 struct Server {
     base: String,
     runs: Arc<RecordRuns>,
+    token: ApiToken,
     _dir: tempfile::TempDir,
 }
 
@@ -24,9 +25,10 @@ async fn start(evidence: Option<PathBuf>) -> Server {
     let runs = Arc::new(RecordRuns::new(store, folder));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let app = runs_router(RunsApiState::new(runs.clone()));
+    let token = ApiToken::generate().unwrap();
+    let app = runs_router(RunsApiState::new(runs.clone(), &["127.0.0.1".to_string()], token.clone()));
     tokio::spawn(async move { axum::serve(listener, app).await });
-    Server { base, runs, _dir: dir }
+    Server { base, runs, token, _dir: dir }
 }
 
 async fn get_json(server: &Server, path: &str) -> (StatusCode, Value) {
@@ -60,6 +62,23 @@ async fn runs_are_listed_and_shown() {
     let (status, shown) = get_json(&server, &format!("/api/evidence/runs/{}", run.id())).await;
     assert_eq!((status, shown["status"].as_str()), (StatusCode::OK, Some("running")));
     assert!(evidence.path().join(run.folder()).join("summary.json").is_file());
+}
+
+#[tokio::test]
+async fn starting_a_run_needs_the_token_and_a_small_body() {
+    let server = start(None).await;
+    let post = |body: String| {
+        reqwest::Client::new()
+            .post(format!("{}/api/evidence/runs", server.base))
+            .header("content-type", "application/json")
+            .header(qgate_web::REQUEST_HEADER, REQUEST_HEADER_VALUE)
+            .body(body)
+    };
+    let without_token = post("{}".into()).send().await.unwrap();
+    assert_eq!(without_token.status(), StatusCode::UNAUTHORIZED);
+    let large = post(" ".repeat(MAX_BODY_BYTES + 1));
+    let too_large = large.header(qgate_web::TOKEN_HEADER, server.token.expose()).send().await.unwrap();
+    assert_eq!(too_large.status(), StatusCode::PAYLOAD_TOO_LARGE);
 }
 
 #[tokio::test]

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use url::Url;
 
-use crate::application::{Authorization, JiraOauthGateway, OauthError, PendingAuthorization};
+use crate::application::{Authorization, JiraOauthGateway, OauthError, PendingAuthorization, TicketError};
 use crate::domain::{TokenBundle, base64url};
 
 use super::http::{jira_http_client, read_body};
@@ -64,13 +64,14 @@ pub struct JiraOauthClient {
 }
 
 impl JiraOauthClient {
-    pub fn atlassian() -> Self {
+    pub fn atlassian() -> Result<Self, TicketError> {
         Self::new(ATLASSIAN_MCP_URL)
     }
 
-    pub fn new(resource_url: impl Into<String>) -> Self {
-        let http = jira_http_client(REQUEST_TIMEOUT).expect("the TLS backend is compiled in");
-        Self { http, resource_url: resource_url.into() }
+    pub fn new(resource_url: impl Into<String>) -> Result<Self, TicketError> {
+        let http = jira_http_client(REQUEST_TIMEOUT)
+            .map_err(|e| TicketError::Config(format!("cannot build the Jira sign-in client: {e}")))?;
+        Ok(Self { http, resource_url: resource_url.into() })
     }
 }
 
@@ -543,7 +544,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(201).set_body_json(json!({ "client_id": "dcr-client" })))
             .mount(&server)
             .await;
-        let client = JiraOauthClient::new(format!("{}/v2/mcp", server.uri()));
+        let client = JiraOauthClient::new(format!("{}/v2/mcp", server.uri())).unwrap();
         let authorization = client.begin("acme.atlassian.net", REDIRECT).await.unwrap();
         assert!(authorization.authorize_url.starts_with(&format!("{}/authorize?", server.uri())));
         assert!(authorization.authorize_url.contains(&format!("state={}", authorization.pending.state)));

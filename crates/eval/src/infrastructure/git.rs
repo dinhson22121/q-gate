@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -7,6 +8,7 @@ use tokio::process::Command;
 use crate::application::EvalError;
 
 const GIT: &str = "git";
+const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 const IDENTITY_ARGS: &[&str] = &[
     "-c",
     "user.name=qgate-eval",
@@ -22,6 +24,8 @@ const IDENTITY_ARGS: &[&str] = &[
     "core.fsmonitor=false",
     "-c",
     "protocol.allow=never",
+    "-c",
+    "core.sshCommand=false",
 ];
 const ISOLATION_ENV: &[(&str, &str)] = &[
     ("GIT_TERMINAL_PROMPT", "0"),
@@ -82,7 +86,10 @@ async fn run_git_with_input(
         }
         _ => None,
     };
-    let output = child.wait_with_output().await.map_err(|e| EvalError::Workspace(format!("cannot run git: {e}")))?;
+    let output = tokio::time::timeout(GIT_TIMEOUT, child.wait_with_output())
+        .await
+        .map_err(|_| EvalError::Workspace(format!("git {} timed out", args.join(" "))))?
+        .map_err(|e| EvalError::Workspace(format!("cannot run git: {e}")))?;
     let written = match writer {
         Some(writer) => writer.await.map_err(|e| EvalError::Workspace(format!("cannot feed git: {e}")))?,
         None => Ok(()),

@@ -32,7 +32,7 @@ impl TestServer {
         let credentials = Arc::new(MemoryStore::default());
         let token = ApiToken::generate().unwrap();
         let app = router(JiraOauthApiState::new(
-            Arc::new(JiraOauthClient::new("http://127.0.0.1:1/mcp")),
+            Arc::new(JiraOauthClient::new("http://127.0.0.1:1/mcp").unwrap()),
             credentials.clone(),
             &["localhost".to_string()],
             token.clone(),
