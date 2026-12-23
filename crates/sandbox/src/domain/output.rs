@@ -12,10 +12,9 @@ impl OutputTail {
 
     pub fn push(&mut self, chunk: &[u8]) {
         self.bytes.extend_from_slice(chunk);
-        if self.bytes.len() > self.max_bytes {
-            let excess = self.bytes.len() - self.max_bytes;
-            self.bytes.drain(..excess);
-            self.truncated = true;
+        self.truncated |= self.bytes.len() > self.max_bytes;
+        if self.bytes.len() > self.max_bytes * 2 {
+            self.bytes.drain(..self.bytes.len() - self.max_bytes);
         }
     }
 
@@ -24,7 +23,7 @@ impl OutputTail {
     }
 
     pub fn render(&self) -> String {
-        let text = String::from_utf8_lossy(&self.bytes);
+        let text = String::from_utf8_lossy(&self.bytes[self.bytes.len().saturating_sub(self.max_bytes)..]);
         if !self.truncated {
             return text.into_owned();
         }
@@ -52,7 +51,7 @@ mod tests {
         tail.push(b"\nlast line\n");
         assert!(tail.is_truncated());
         assert_eq!(tail.render(), "last line\n");
-        assert!(tail.bytes.len() <= 16);
+        assert!(tail.bytes.len() <= 32);
     }
 
     #[test]

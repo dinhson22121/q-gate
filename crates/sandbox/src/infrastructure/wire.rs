@@ -2,10 +2,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::domain::{ExecRequest, ExecResult, MAX_OUTPUT_BYTES};
+use crate::domain::{ExecRequest, ExecResult, MAX_REPORT_BYTES};
 
 pub const MAX_REQUEST_BYTES: usize = 1024 * 1024;
-pub const MAX_RESPONSE_BYTES: usize = MAX_OUTPUT_BYTES * 6 + 64 * 1024;
+pub const MAX_RESPONSE_BYTES: usize = MAX_REPORT_BYTES * 6 + 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]

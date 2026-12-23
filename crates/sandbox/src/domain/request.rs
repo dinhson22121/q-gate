@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_TIMEOUT_MS: u64 = 6 * 60 * 60 * 1000;
 pub const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+pub const MAX_REPORT_BYTES: usize = 8 * MAX_OUTPUT_BYTES;
 pub const MAX_STDIN_BYTES: usize = 256 * 1024;
 const MAX_ARGS: usize = 1024;
 const MAX_ENV_VARS: usize = 256;
@@ -133,8 +134,8 @@ pub fn validate(request: &ExecRequest) -> Result<(), String> {
     if request.timeout_ms == 0 || request.timeout_ms > MAX_TIMEOUT_MS {
         return Err(format!("timeout must be between 1 ms and {MAX_TIMEOUT_MS} ms"));
     }
-    if request.max_output_bytes == 0 || request.max_output_bytes > MAX_OUTPUT_BYTES {
-        return Err(format!("max_output_bytes must be between 1 and {MAX_OUTPUT_BYTES}"));
+    if request.max_output_bytes == 0 || request.max_output_bytes > MAX_REPORT_BYTES {
+        return Err(format!("max_output_bytes must be between 1 and {MAX_REPORT_BYTES}"));
     }
     if let Some(stdin) = &request.stdin
         && (stdin.len() > MAX_STDIN_BYTES || stdin.contains('\0'))
@@ -185,7 +186,7 @@ mod tests {
             (|r| r.timeout_ms = 0, "timeout"),
             (|r| r.timeout_ms = MAX_TIMEOUT_MS + 1, "timeout"),
             (|r| r.max_output_bytes = 0, "max_output_bytes"),
-            (|r| r.max_output_bytes = MAX_OUTPUT_BYTES + 1, "max_output_bytes"),
+            (|r| r.max_output_bytes = MAX_REPORT_BYTES + 1, "max_output_bytes"),
             (|r| _ = r.env.insert("A=B".into(), "x".into()), "invalid environment"),
             (|r| _ = r.env.insert(String::new(), "x".into()), "invalid environment"),
             (|r| _ = r.env.insert("A".into(), "x\0".into()), "invalid environment"),
