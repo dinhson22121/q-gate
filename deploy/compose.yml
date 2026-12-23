@@ -173,7 +173,7 @@ services:
       - qgate-evidence-work:/evidence-work
       - qgate-toolchains:/toolchains:ro
     networks:
-      - ${QGATE_RUNNER_NETWORK:-evidence}
+      - evidence-${QGATE_RUNNER_NETWORK:-runner}
     user: "${QGATE_UID:-1000}:${QGATE_GID:-1000}"
     read_only: true
     tmpfs:
@@ -210,7 +210,7 @@ services:
       - qgate-egress:/egress
     networks:
       - runner
-      - evidence
+      - evidence-runner
       - egress
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -246,10 +246,12 @@ networks:
   runner:
     internal: true
   # Evidence runner and proxy only, so reviewed code cannot reach a running Evidence flow.
-  evidence:
+  evidence-runner:
     internal: true
-  # Empty on purpose: the runner joins it when QGATE_RUNNER_NETWORK=none.
+  # Empty on purpose: each runner joins its own when QGATE_RUNNER_NETWORK=none, so they never share a network.
   none:
+    internal: true
+  evidence-none:
     internal: true
   # The proxy's way out.
   egress:

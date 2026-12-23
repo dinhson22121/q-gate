@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fails when the security-relevant settings of deploy/compose.yml (published) and docker/compose.qgate.yml
 # (local build) differ: networks, per-service isolation, commands, environment, volumes, published ports and resource limits.
-# Also fails when the review runner can see the Evidence work folder.
+# Also fails when the review runner can see the Evidence work folder or shares a network with the Evidence runner.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -60,4 +60,13 @@ if ! jq -e '[.services["qgate-runner"].volumes[].target] | index("/evidence-work
   echo "qgate-runner must not mount /evidence-work: reviewed code would see Evidence runs." >&2
   exit 1
 fi
+for network in "" runner none; do
+  shared="$(QGATE_RUNNER_NETWORK="$network" docker compose -f "$root/deploy/compose.yml" --project-directory "$work" \
+    --env-file "$work/qgate.env" config --no-env-resolution --format json |
+    jq -c '[.services["qgate-runner", "qgate-evidence-runner"].networks | keys] | .[0] - (.[0] - .[1])')"
+  if [ "$shared" != "[]" ]; then
+    echo "QGATE_RUNNER_NETWORK='$network' puts both runners on $shared: reviewed code could reach Evidence flows." >&2
+    exit 1
+  fi
+done
 echo "compose security settings match"
