@@ -39,9 +39,36 @@ impl Language {
     }
 }
 
+const SOURCE_EXTENSIONS: &[&str] = &[
+    "sh", "bash", "zsh", "ps1", "bat", "kt", "kts", "scala", "groovy", "gradle", "c", "h", "cc", "cpp", "hpp", "cs",
+    "php", "rb", "swift", "m", "mm", "dart", "lua", "pl", "sql", "vue", "svelte", "html", "css", "scss", "yml", "yaml",
+    "toml", "tf",
+];
+
+const SOURCE_FILE_NAMES: &[&str] = &["dockerfile", "makefile", "jenkinsfile"];
+
+pub fn is_source_path(path: &str) -> bool {
+    if Language::from_path(path) != Language::Other {
+        return true;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    SOURCE_FILE_NAMES.contains(&name.as_str())
+        || name.rsplit_once('.').is_some_and(|(_, extension)| SOURCE_EXTENSIONS.contains(&extension))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn source_paths_cover_code_scripts_and_build_files_but_not_assets() {
+        for path in ["a.js", "src/Main.KT", "run.sh", "q.sql", "docker/Dockerfile", "Makefile", ".github/ci.yml"] {
+            assert!(is_source_path(path), "{path}");
+        }
+        for path in ["logo.png", "font.woff2", "notes.txt", "data.bin", "sh", "dir.sh/blob"] {
+            assert!(!is_source_path(path), "{path}");
+        }
+    }
 
     #[test]
     fn detects_supported_languages_from_extension() {

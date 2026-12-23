@@ -31,6 +31,7 @@ pub fn file_with(path: &str, context: &[&str], added: &[&str]) -> FileChange {
         path: path.into(),
         status: ChangeStatus::Modified,
         is_binary: false,
+        is_oversized: false,
         hunks: vec![Hunk { header: "@@".into(), new_start: 1, lines: diff }],
         new_content: Some(content.join("\n")),
     }
