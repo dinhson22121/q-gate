@@ -23,6 +23,8 @@ pub enum PickError {
     EmptyRange { key: String, base_ref: String },
     #[error("no merge-base for commit {0}")]
     NoMergeBase(String),
+    #[error("a scan of this repository is already running")]
+    AlreadyRunning,
     #[error("{0}")]
     Git(String),
 }

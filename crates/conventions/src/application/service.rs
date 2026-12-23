@@ -43,6 +43,33 @@ fn set_state(repo: &str, state: BuildState) {
     with_registry(|r| r.states.insert(repo.to_string(), state));
 }
 
+const BUILD_INTERRUPTED: &str = "the build was interrupted; start it again";
+
+struct Building<'a> {
+    repo: &'a str,
+}
+
+impl<'a> Building<'a> {
+    fn start(repo: &'a str) -> Self {
+        set_state(repo, BuildState { building: true, last_error: None });
+        Self { repo }
+    }
+
+    fn finish(self, last_error: Option<String>) {
+        set_state(self.repo, BuildState { building: false, last_error });
+    }
+}
+
+impl Drop for Building<'_> {
+    fn drop(&mut self) {
+        with_registry(|r| {
+            if let Some(state) = r.states.get_mut(self.repo).filter(|state| state.building) {
+                *state = BuildState { building: false, last_error: Some(BUILD_INTERRUPTED.into()) };
+            }
+        });
+    }
+}
+
 pub struct RulebookService {
     build: BuildRulebook,
     model: Arc<dyn RuleModel>,
@@ -87,13 +114,13 @@ impl RulebookService {
     }
 
     async fn build_locked(&self, repo: &str, root: &Path) -> Result<LearnedRules, ConventionsError> {
-        set_state(repo, BuildState { building: true, last_error: None });
+        let building = Building::start(repo);
         let result = self.build.execute(root).await;
         let last_error = result.as_ref().err().map(ToString::to_string);
         if let Some(error) = &last_error {
             eprintln!("qgate conventions: rulebook build for {repo} failed: {error}");
         }
-        set_state(repo, BuildState { building: false, last_error });
+        building.finish(last_error);
         result
     }
 

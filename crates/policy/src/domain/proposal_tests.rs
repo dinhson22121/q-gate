@@ -194,6 +194,24 @@ fn rules_gate_changes_and_checks_are_validated() {
 }
 
 #[test]
+fn checks_are_changed_once_per_proposal() {
+    let settings = settings();
+    let draft = ProposalDraft {
+        settings_changes: vec![setting("checks", "[]")],
+        check_suggestions: vec![DraftCheck {
+            name: "lint".into(),
+            command: vec!["x".into()],
+            timeout_secs: 1,
+            ..Default::default()
+        }],
+        ..ProposalDraft::default()
+    };
+    let content = validate_draft(&draft, &context(&settings, &[]));
+    assert_eq!(content.settings.iter().filter(|c| c.path == "checks").count(), 1);
+    assert!(content.rejected.iter().any(|r| r.kind == "check" && r.reason.contains("changed twice")));
+}
+
+#[test]
 fn checks_are_not_proposed_when_locked_or_nothing_valid_is_left() {
     let settings = settings();
     let draft = ProposalDraft {

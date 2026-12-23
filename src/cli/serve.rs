@@ -1,5 +1,6 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::{Context, Result};
 use futures::future::BoxFuture;
@@ -107,8 +108,11 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     let rulebooks = rulebook_service(context.clone())?;
     let policy = policy_service(context.clone(), settings_deps.clone(), rulebooks.clone(), history.clone())?;
     let redteam = redteam_service(context.clone())?;
-    let scanner: Arc<dyn ManualScanner> =
-        Arc::new(PipelineScanner { context: context.clone(), history: history.clone() });
+    let scanner: Arc<dyn ManualScanner> = Arc::new(PipelineScanner {
+        context: context.clone(),
+        history: history.clone(),
+        running: RunningScans::default(),
+    });
     let token = ApiToken::generate().context("cannot generate the dashboard API token")?;
     let state = DashboardState::with_allowed_hosts(history.clone(), server.dashboard.allowed_hosts.clone())
         .with_token(token.clone());
@@ -365,9 +369,35 @@ impl CommitReviewer for PipelineReviewer {
     }
 }
 
+#[derive(Clone, Default)]
+struct RunningScans(Arc<Mutex<HashSet<PathBuf>>>);
+
+struct RunningScan {
+    scans: RunningScans,
+    repo: PathBuf,
+}
+
+impl RunningScans {
+    fn repos(&self) -> MutexGuard<'_, HashSet<PathBuf>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn claim(&self, repo: &Path) -> Option<RunningScan> {
+        let is_free = self.repos().insert(repo.to_path_buf());
+        is_free.then(|| RunningScan { scans: self.clone(), repo: repo.to_path_buf() })
+    }
+}
+
+impl Drop for RunningScan {
+    fn drop(&mut self) {
+        self.scans.repos().remove(&self.repo);
+    }
+}
+
 struct PipelineScanner {
     context: Arc<AppContext>,
     history: Arc<dyn RunRepository>,
+    running: RunningScans,
 }
 
 impl PipelineScanner {
@@ -428,6 +458,7 @@ impl ManualScanner for PipelineScanner {
         open_branch: Option<&'a str>,
     ) -> BoxFuture<'a, Result<TicketScan, PickError>> {
         Box::pin(async move {
+            let running = self.running.claim(repo).ok_or(PickError::AlreadyRunning)?;
             let (history, projects) = self.main_history();
             let resolver = ResolveTicketScan::new(history, projects);
             let resolved = match open_branch {
@@ -439,6 +470,7 @@ impl ManualScanner for PipelineScanner {
             let history = self.history.clone();
             let ticket = resolved.key.clone();
             tokio::spawn(async move {
+                let _running = running;
                 if let Err(e) = ReviewPipeline::new(context, Some(history)).run(&request, &NoProgress).await {
                     eprintln!("qgate: manual scan of {ticket} failed: {e:#}");
                 }
@@ -562,6 +594,16 @@ mod tests {
         let waiter = tokio::spawn(stopped(rx));
         tx.send(true).unwrap();
         tokio::time::timeout(Duration::from_secs(2), waiter).await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_repository_has_one_manual_scan_at_a_time() {
+        let scans = RunningScans::default();
+        let first = scans.claim(Path::new("/repos/a")).unwrap();
+        assert!(scans.claim(Path::new("/repos/a")).is_none());
+        assert!(scans.claim(Path::new("/repos/b")).is_some());
+        drop(first);
+        assert!(scans.claim(Path::new("/repos/a")).is_some());
     }
 
     #[test]
