@@ -63,6 +63,14 @@ jobs:
       - uses: actions/checkout@v4.2.2
       - run: scripts/check-compose-drift.sh
 
+  code-guards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4.2.2
+      - run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - run: scripts/check-code-guards.py
+
   flow-runner:
     runs-on: ubuntu-latest
     timeout-minutes: 30

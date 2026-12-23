@@ -18,6 +18,7 @@ const TAKE_SOCKET: &str = "
 #[tokio::test]
 async fn a_job_cannot_change_the_socket_folder_but_works_everywhere_else() {
     if !can_protect_folders() {
+        assert!(std::env::var_os("CI").is_none(), "CI must run this test on a kernel with Landlock");
         eprintln!("skipped: this kernel has no Landlock");
         return;
     }
