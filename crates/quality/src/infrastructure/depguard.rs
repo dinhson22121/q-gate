@@ -9,6 +9,7 @@ use crate::domain::parsers::golangci;
 use crate::domain::{ImportBoundary, Language, QualityTool};
 
 const GO_MOD: &str = "go.mod";
+const MAX_GO_MOD_BYTES: u64 = 2 * 1024 * 1024;
 const CONFIG_FILE: &str = ".qgate-depguard.yml";
 const MODULE_PLACEHOLDER: &str = "{module}";
 
@@ -95,12 +96,13 @@ fn no_follow(options: &mut std::fs::OpenOptions) -> &mut std::fs::OpenOptions {
 }
 
 fn read_regular_file(path: &Path) -> std::io::Result<String> {
-    let mut file = no_follow(std::fs::OpenOptions::new().read(true)).open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("not a regular file"));
+    let file = no_follow(std::fs::OpenOptions::new().read(true)).open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.len() > MAX_GO_MOD_BYTES {
+        return Err(std::io::Error::other("not a regular file of a reasonable size"));
     }
     let mut text = String::new();
-    file.read_to_string(&mut text)?;
+    file.take(MAX_GO_MOD_BYTES).read_to_string(&mut text)?;
     Ok(text)
 }
 

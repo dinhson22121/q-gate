@@ -1,13 +1,15 @@
 use std::path::{Component, Path};
 
+use tokio::io::AsyncReadExt;
+
 const TRUNCATED_NOTE: &str = "[truncated]";
 const SECTION_SEPARATOR: &str = "\n\n";
 
 pub async fn load_guidelines(root: &Path, files: &[String], extra: &str, max_bytes_per_file: usize) -> String {
     let mut sections = Vec::new();
     for file in files.iter().filter(|f| is_safe_relative(f)) {
-        if let Some(content) = read_guideline(root, file).await {
-            sections.push(section(file, &content, max_bytes_per_file));
+        if let Some((content, is_cut)) = read_guideline(root, file, max_bytes_per_file).await {
+            sections.push(section(file, &content, is_cut));
         }
     }
     let extra = extra.trim();
@@ -22,7 +24,7 @@ fn is_safe_relative(path: &str) -> bool {
     !path.as_os_str().is_empty() && path.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
 }
 
-async fn read_guideline(root: &Path, file: &str) -> Option<String> {
+async fn read_guideline(root: &Path, file: &str, max_bytes: usize) -> Option<(String, bool)> {
     let path = root.join(file);
     let metadata = tokio::fs::symlink_metadata(&path).await.ok()?;
     if !metadata.file_type().is_file() {
@@ -32,29 +34,25 @@ async fn read_guideline(root: &Path, file: &str) -> Option<String> {
     if !tokio::fs::canonicalize(&path).await.ok()?.starts_with(real_root) {
         return None;
     }
-    let content = tokio::fs::read_to_string(&path).await.ok()?;
-    let content = content.trim();
-    (!content.is_empty()).then(|| content.to_string())
+    let mut bytes = Vec::new();
+    tokio::fs::File::open(&path).await.ok()?.take(max_bytes as u64 + 1).read_to_end(&mut bytes).await.ok()?;
+    let is_cut = bytes.len() > max_bytes;
+    bytes.truncate(max_bytes);
+    let content = valid_text(&bytes, is_cut)?.trim();
+    (!content.is_empty()).then(|| (content.to_string(), is_cut))
 }
 
-fn section(path: &str, content: &str, max_bytes: usize) -> String {
-    let kept = truncate_on_char_boundary(content, max_bytes);
-    if kept.len() < content.len() {
-        format!("## {path}\n\n{kept}\n{TRUNCATED_NOTE}")
-    } else {
-        format!("## {path}\n\n{content}")
+fn valid_text(bytes: &[u8], is_cut: bool) -> Option<&str> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Some(text),
+        Err(e) if is_cut && e.error_len().is_none() => std::str::from_utf8(&bytes[..e.valid_up_to()]).ok(),
+        Err(_) => None,
     }
 }
 
-fn truncate_on_char_boundary(text: &str, max_bytes: usize) -> &str {
-    if text.len() <= max_bytes {
-        return text;
-    }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
+fn section(path: &str, content: &str, is_cut: bool) -> String {
+    let note = if is_cut { format!("\n{TRUNCATED_NOTE}") } else { String::new() };
+    format!("## {path}\n\n{content}{note}")
 }
 
 #[cfg(test)]
@@ -125,8 +123,10 @@ mod tests {
     }
 
     #[test]
-    fn truncate_keeps_short_text_intact() {
-        assert_eq!(truncate_on_char_boundary("abc", 3), "abc");
-        assert_eq!(truncate_on_char_boundary("\u{e9}", 1), "");
+    fn only_a_character_split_by_the_limit_is_dropped() {
+        assert_eq!(valid_text(b"abc", false), Some("abc"));
+        assert_eq!(valid_text(b"ab\xc3", true), Some("ab"));
+        assert_eq!(valid_text(b"ab\xc3", false), None);
+        assert_eq!(valid_text(b"a\xffb", true), None);
     }
 }

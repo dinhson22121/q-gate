@@ -8,6 +8,7 @@ mod rust;
 use std::sync::Arc;
 
 use crate::application::TestSuite;
+pub(super) use common::read_source;
 pub use jvm::{JvmBuild, JvmSuite};
 pub use node::{NodeRunner, NodeSuite};
 pub use python::PytestSuite;

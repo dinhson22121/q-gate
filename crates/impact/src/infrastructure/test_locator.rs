@@ -1,7 +1,9 @@
 use std::path::Path;
 
+use super::suites::read_source;
+
 pub fn package_rel_dir(snapshot: &Path, package: &str) -> Option<String> {
-    let go_mod = std::fs::read_to_string(snapshot.join("go.mod")).ok()?;
+    let go_mod = read_source(&snapshot.join("go.mod"))?;
     let module = go_mod.lines().find_map(|line| line.trim().strip_prefix("module "))?.trim().trim_matches('"');
     let rest = package.strip_prefix(module)?;
     (rest.is_empty() || rest.starts_with('/')).then(|| rest.trim_start_matches('/').to_string())
@@ -19,7 +21,7 @@ pub fn locate_test(snapshot: &Path, package: &str, test: &str) -> Option<(String
     files.sort();
     let signature = format!("func {name}(");
     files.into_iter().find_map(|file| {
-        let text = std::fs::read_to_string(snapshot.join(&rel_dir).join(&file)).ok()?;
+        let text = read_source(&snapshot.join(&rel_dir).join(&file))?;
         let line = text.lines().position(|l| l.starts_with(&signature))?;
         let path = if rel_dir.is_empty() { file } else { format!("{rel_dir}/{file}") };
         Some((path, u32::try_from(line + 1).ok()?))

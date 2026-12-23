@@ -4,7 +4,7 @@ use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use futures::{StreamExt, TryStreamExt, stream};
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 pub use super::effective_base::ExcludedCommit;
@@ -28,6 +28,7 @@ pub const GIT_HARDENING_ARGS: &[&str] = &[
 pub const GIT_HARDENING_ENV: &[(&str, &str)] =
     &[("GIT_TERMINAL_PROMPT", "0"), ("GIT_OPTIONAL_LOCKS", "0"), ("GIT_PAGER", "cat")];
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_GIT_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 const GLOBAL_ARGS: &[&str] = &["-c", "core.quotepath=off"];
 const DIFF_ARGS: &[&str] = &[
     "diff",
@@ -65,7 +66,7 @@ enum ContentOrigin<'a> {
     Commit(&'a str),
 }
 
-enum WorkingFile {
+enum FileRead {
     Absent,
     Oversized { is_binary: bool },
     Content(Vec<u8>),
@@ -172,13 +173,7 @@ impl LocalGit {
         if self.git(&["cat-file", "-t", &object]).await?.trim() != "blob" {
             return Ok(None);
         }
-        let size: u64 = self
-            .git(&["cat-file", "-s", &object])
-            .await?
-            .trim()
-            .parse()
-            .map_err(|e| SourceError::Git(format!("unexpected object size: {e}")))?;
-        if size > MAX_WORKING_FILE_BYTES {
+        if self.object_size(&object).await? > MAX_WORKING_FILE_BYTES {
             return Err(SourceError::InvalidInput(format!(
                 "{path} at {rev} is larger than {MAX_WORKING_FILE_BYTES} bytes"
             )));
@@ -188,6 +183,11 @@ impl LocalGit {
             return Err(git_error(&output));
         }
         Ok(decode_text(output.stdout))
+    }
+
+    async fn object_size(&self, object: &str) -> Result<u64, SourceError> {
+        let size = self.git(&["cat-file", "-s", object]).await?;
+        size.trim().parse().map_err(|e| SourceError::Git(format!("unexpected object size: {e}")))
     }
 
     async fn quiet_query(&self, args: &[&str]) -> Result<Option<String>, SourceError> {
@@ -299,9 +299,9 @@ impl LocalGit {
 
     async fn untracked_file(&self, root: &Path, path: &str) -> Result<Option<FileChange>, SourceError> {
         let (content, is_oversized) = match self.read_working_file(root, path).await? {
-            WorkingFile::Absent => return Ok(None),
-            WorkingFile::Oversized { is_binary } => (None, !is_binary),
-            WorkingFile::Content(bytes) => (decode_text(bytes), false),
+            FileRead::Absent => return Ok(None),
+            FileRead::Oversized { is_binary } => (None, !is_binary),
+            FileRead::Content(bytes) => (decode_text(bytes), false),
         };
         let hunks = content.as_deref().map(all_added_hunk).into_iter().flatten().collect();
         Ok(Some(FileChange {
@@ -327,13 +327,14 @@ impl LocalGit {
         if file.is_binary || file.status == ChangeStatus::Deleted {
             return Ok(file);
         }
-        let bytes = match origin {
-            ContentOrigin::WorkingTree(root) => match self.read_working_file(root, &file.path).await? {
-                WorkingFile::Content(bytes) => bytes,
-                WorkingFile::Absent => return Ok(file),
-                WorkingFile::Oversized { .. } => return Ok(FileChange { is_oversized: true, ..file }),
-            },
+        let read = match origin {
+            ContentOrigin::WorkingTree(root) => self.read_working_file(root, &file.path).await?,
             ContentOrigin::Commit(commit) => self.read_committed_file(commit, &file.path).await?,
+        };
+        let bytes = match read {
+            FileRead::Content(bytes) => bytes,
+            FileRead::Absent => return Ok(file),
+            FileRead::Oversized { .. } => return Ok(FileChange { is_oversized: true, ..file }),
         };
         match decode_text(bytes) {
             Some(text) => Ok(FileChange { new_content: Some(text), ..file }),
@@ -341,43 +342,47 @@ impl LocalGit {
         }
     }
 
-    async fn read_working_file(&self, root: &Path, path: &str) -> Result<WorkingFile, SourceError> {
+    async fn read_working_file(&self, root: &Path, path: &str) -> Result<FileRead, SourceError> {
         let full = self.root.join(path);
         let metadata = match tokio::fs::symlink_metadata(&full).await {
             Ok(metadata) => metadata,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(WorkingFile::Absent),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(FileRead::Absent),
             Err(e) => return Err(e.into()),
         };
         if !metadata.file_type().is_file() {
-            return Ok(WorkingFile::Absent);
+            return Ok(FileRead::Absent);
         }
         let canonical = match tokio::fs::canonicalize(&full).await {
             Ok(canonical) => canonical,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(WorkingFile::Absent),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(FileRead::Absent),
             Err(e) => return Err(e.into()),
         };
         if !canonical.starts_with(root) {
-            return Ok(WorkingFile::Absent);
+            return Ok(FileRead::Absent);
         }
         let mut file = tokio::fs::File::open(&canonical).await?;
         let mut bytes = Vec::new();
         if metadata.len() > MAX_WORKING_FILE_BYTES {
             (&mut file).take(BINARY_PROBE_BYTES).read_to_end(&mut bytes).await?;
-            return Ok(WorkingFile::Oversized { is_binary: bytes.contains(&0) });
+            return Ok(FileRead::Oversized { is_binary: bytes.contains(&0) });
         }
         file.take(MAX_WORKING_FILE_BYTES + 1).read_to_end(&mut bytes).await?;
         if bytes.len() as u64 > MAX_WORKING_FILE_BYTES {
-            return Ok(WorkingFile::Oversized { is_binary: bytes.contains(&0) });
+            return Ok(FileRead::Oversized { is_binary: bytes.contains(&0) });
         }
-        Ok(WorkingFile::Content(bytes))
+        Ok(FileRead::Content(bytes))
     }
 
-    async fn read_committed_file(&self, commit: &str, path: &str) -> Result<Vec<u8>, SourceError> {
-        let output = run_git(&self.root, &["show", "--no-textconv", &format!("{commit}:{path}")]).await?;
+    async fn read_committed_file(&self, commit: &str, path: &str) -> Result<FileRead, SourceError> {
+        let object = format!("{commit}:{path}");
+        if self.object_size(&object).await? > MAX_WORKING_FILE_BYTES {
+            return Ok(FileRead::Oversized { is_binary: false });
+        }
+        let output = run_git(&self.root, &["show", "--no-textconv", &object]).await?;
         if !output.status.success() {
             return Err(git_error(&output));
         }
-        Ok(output.stdout)
+        Ok(FileRead::Content(output.stdout))
     }
 }
 
@@ -488,13 +493,31 @@ pub(super) fn hardened_git(repo: &Path) -> Command {
 }
 
 pub(super) async fn git_output(command: Command) -> std::io::Result<Output> {
-    output_within(command, GIT_TIMEOUT).await
+    output_within(command, GIT_TIMEOUT, MAX_GIT_OUTPUT_BYTES).await
 }
 
-async fn output_within(mut command: Command, limit: Duration) -> std::io::Result<Output> {
-    tokio::time::timeout(limit, command.output()).await.map_err(|_| {
+async fn output_within(mut command: Command, limit: Duration, max_bytes: u64) -> std::io::Result<Output> {
+    let mut child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).spawn()?;
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let finished = async {
+        let (stdout, stderr) = tokio::try_join!(read_up_to(stdout, max_bytes), read_up_to(stderr, max_bytes))?;
+        Ok::<_, std::io::Error>(Output { status: child.wait().await?, stdout, stderr })
+    };
+    tokio::time::timeout(limit, finished).await.map_err(|_| {
         std::io::Error::new(std::io::ErrorKind::TimedOut, format!("git did not finish within {}s", limit.as_secs()))
     })?
+}
+
+async fn read_up_to(stream: Option<impl AsyncRead + Unpin>, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(stream) = stream {
+        stream.take(max_bytes + 1).read_to_end(&mut bytes).await?;
+    }
+    if bytes.len() as u64 > max_bytes {
+        let message = format!("git printed more than {max_bytes} bytes");
+        return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, message));
+    }
+    Ok(bytes)
 }
 
 async fn git_stdout(cwd: &Path, args: &[&str]) -> Result<String, SourceError> {
@@ -525,8 +548,25 @@ mod tests {
     async fn a_command_that_hangs_is_stopped() {
         let mut command = Command::new("sleep");
         command.arg("30").kill_on_drop(true);
-        let error = output_within(command, Duration::from_millis(50)).await.unwrap_err();
+        let error = output_within(command, Duration::from_millis(50), 10).await.unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn output_over_the_limit_is_refused_without_reading_it_all() {
+        let print = |script: &str| {
+            let mut command = Command::new("sh");
+            command.args(["-c", script]);
+            command
+        };
+        let limit = Duration::from_secs(20);
+        let output = output_within(print("printf 12345; printf err >&2; exit 3"), limit, 5).await.unwrap();
+        assert_eq!(
+            (output.status.code(), &output.stdout[..], &output.stderr[..]),
+            (Some(3), &b"12345"[..], &b"err"[..])
+        );
+        let error = output_within(print("yes"), limit, 5).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::FileTooLarge);
     }
     use std::process::Command as StdCommand;
     use tempfile::TempDir;
@@ -735,6 +775,11 @@ mod tests {
         let set = load(&dir, DiffTarget::WorkingTree).await;
 
         assert!(set.find("data.sql").expect("listed").is_oversized);
+
+        commit_all(&dir, "grow");
+        let committed = load(&dir, DiffTarget::Commit("HEAD".into())).await;
+        let file = committed.find("data.sql").expect("listed");
+        assert!(file.is_oversized && file.new_content.is_none());
     }
 
     #[cfg(unix)]
@@ -917,7 +962,7 @@ mod tests {
         let root = std::fs::canonicalize(dir.path()).expect("canonical");
 
         let read = git.read_working_file(&root, "linked/secret.txt").await.expect("read");
-        assert!(matches!(read, WorkingFile::Absent));
+        assert!(matches!(read, FileRead::Absent));
         let set = git.load().await.expect("load succeeds");
         assert!(set.files.iter().all(|f| f.new_content.as_deref() != Some("top secret\n")));
     }
