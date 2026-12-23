@@ -181,7 +181,7 @@ impl<'a, W: Workspace, R: TestRunner> ScenarioToolHandler<'a, W, R> {
         let text = self.workspace.read_text(&input.path)?;
         let lines: Vec<&str> = text.lines().collect();
         let start = input.start_line.unwrap_or(1).max(1);
-        let end = input.end_line.unwrap_or(lines.len()).min(lines.len()).min(start + MAX_READ_LINES - 1);
+        let end = input.end_line.unwrap_or(lines.len()).min(lines.len()).min(start.saturating_add(MAX_READ_LINES - 1));
         let mut out = format!("{} (lines {start}-{end} of {})\n", input.path, lines.len());
         for (index, line) in lines.iter().enumerate().take(end).skip(start - 1) {
             let numbered = format!("{}\t{line}\n", index + 1);

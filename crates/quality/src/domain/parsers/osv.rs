@@ -60,7 +60,7 @@ fn package_findings(package: &Value, manifest: Option<&str>) -> Vec<QualityFindi
 }
 
 fn severity(group: &Value, advisory: Option<&Value>) -> QualitySeverity {
-    let score = group["max_severity"].as_str().and_then(|s| s.trim().parse::<f64>().ok());
+    let score = group["max_severity"].as_str().and_then(|s| s.trim().parse::<f64>().ok()).filter(|s| s.is_finite());
     if let Some(score) = score {
         return QualitySeverity::from_cvss(score);
     }
@@ -82,6 +82,14 @@ mod tests {
     use super::*;
 
     const REPORT: &str = include_str!("../../fixtures/osv.json");
+
+    #[test]
+    fn a_score_that_is_no_number_falls_back_to_the_advisory() {
+        let group = serde_json::json!({ "max_severity": "NaN" });
+        let advisory = serde_json::json!({ "database_specific": { "severity": "CRITICAL" } });
+        assert_eq!(severity(&group, Some(&advisory)), QualitySeverity::Critical);
+        assert_eq!(severity(&group, None), QualitySeverity::Medium);
+    }
 
     #[test]
     fn parses_a_real_report() {

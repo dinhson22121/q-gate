@@ -251,6 +251,15 @@ async fn team_rule_validates_input_and_stale_references() {
         .unwrap();
     assert_eq!(bad_status.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
+    let bad_glob = server
+        .post(&team_path(&server.repo))
+        .json(&json!({ "title": "t", "description": "d", "scope_globs": ["src/**", "src/[**"] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_glob.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(bad_glob.text().await.unwrap().contains("src/[**"));
+
     let stale = server
         .post(&team_path(&server.repo))
         .json(&json!({ "replaces": { "id": "R9", "title": "ghost" }, "title": "t", "description": "d" }))

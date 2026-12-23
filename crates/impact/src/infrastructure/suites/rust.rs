@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use futures::future::BoxFuture;
 
-use super::common::{SuiteExec, finish, is_file, line_of, relative, shell_quote, strings, walk_files};
+use super::common::{SuiteExec, finish, is_file, line_of, relative, shell_quote, strings, walk_files_outside};
 use crate::application::{ImpactError, TestSuite};
 use crate::domain::{PACKAGE_LEVEL, TestKey, TestOutcome, TestResult, TestRun};
 use qgate_sandbox::application::ExecBackend;
@@ -51,7 +51,7 @@ impl TestSuite for CargoSuite {
     fn locate(&self, root: &Path, key: &TestKey) -> Option<(String, u32)> {
         let function = key.test.rsplit("::").next()?;
         let needle = format!("fn {function}(");
-        walk_files(root, |p| p.extension().is_some_and(|e| e == "rs") && !relative(root, p).starts_with("target/"))
+        walk_files_outside(root, &["target"], |p| p.extension().is_some_and(|e| e == "rs"))
             .into_iter()
             .find_map(|file| line_of(&file, &needle).map(|line| (relative(root, &file), line)))
     }

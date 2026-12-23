@@ -8,6 +8,8 @@ use qgate_review::application::{
     CheckOutcome, CheckResult, Confidence, CriterionStatus, Finding, RequirementsReport, ReviewReport, Severity,
 };
 
+const STYLE_CODES: [&str; 7] =
+    ["\u{1b}[0m", "\u{1b}[1m", "\u{1b}[2m", "\u{1b}[31m", "\u{1b}[32m", "\u{1b}[33m", "\u{1b}[39m"];
 const CHECK_TAIL_LINES: usize = 10;
 const TOKENS_PER_THOUSAND: f64 = 1000.0;
 
@@ -46,6 +48,24 @@ pub fn render_terminal(view: &TerminalView<'_>) -> String {
     render_notes(&mut out, &report.notes, view.color);
     render_skipped(&mut out, report);
     render_verdict(&mut out, report, view.color);
+    terminal_safe(&out, view.color)
+}
+
+pub fn terminal_safe(text: &str, color: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(next) = rest.chars().next() {
+        let style = STYLE_CODES.iter().find(|code| color && rest.starts_with(**code));
+        if let Some(code) = style {
+            out.push_str(code);
+            rest = &rest[code.len()..];
+            continue;
+        }
+        if !next.is_control() || matches!(next, '\n' | '\t') {
+            out.push(next);
+        }
+        rest = &rest[next.len_utf8()..];
+    }
     out
 }
 
@@ -406,6 +426,17 @@ mod tests {
         assert!(text.contains("FAILED — 1 blocking finding(s); unmet criteria: AC-1; failed checks: unit"));
         assert!(text.contains("est. $0.09"));
         assert!(!text.contains('\u{1b}'), "no ANSI codes without color");
+    }
+
+    #[test]
+    fn terminal_control_sequences_from_a_repository_are_removed() {
+        let text = "a\u{1b}[2Jb\u{1b}]0;title\u{7}c\rd\u{9b}8me\n\tf";
+        assert_eq!(terminal_safe(text, true), "a[2Jb]0;titlecd8me\n\tf");
+        for tone in [Tone::Bold, Tone::Good, Tone::Bad, Tone::Warn, Tone::Dim] {
+            let painted = paint("ok", tone, true);
+            assert_eq!(terminal_safe(&painted, true), painted);
+            assert!(!terminal_safe(&painted, false).contains('\u{1b}'));
+        }
     }
 
     #[test]
