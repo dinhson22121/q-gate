@@ -862,6 +862,8 @@ best-effort estimate ("estimated ~N input tokens for this review") in `docker co
   - Settings are changed only through the dashboard (logged in) or by whoever controls `qgate.env` and the server
     config. `[llm] claude_bin`, the Jira and Figma endpoints, `[jira.mcp]` and the webhook are admin-only (see
     "Configuration"). HTTP redirects from the Jira API are never followed.
+  - Jobs in a runner cannot replace its socket: the kernel (Landlock, Linux 5.19 or newer) keeps them from changing the
+    socket folder. On older kernels the runner logs a warning and works without this protection.
   - `checks` and the generated tests execute repository code (tests, linters, build scripts). In Docker they
     run in the separate `qgate-runner` container: no secrets, no access to qgate's database, config, review
     files or your repositories (only a per-commit snapshot; each test scenario gets its own), read-only

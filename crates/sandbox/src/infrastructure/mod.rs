@@ -11,13 +11,15 @@ mod supervisor;
 mod unavailable;
 #[cfg(unix)]
 mod wire;
+#[cfg(target_os = "linux")]
+mod write_guard;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
 pub use local::SupervisedBackend;
-pub use local::{LocalBackend, SUPERVISE_COMMAND};
+pub use local::{LocalBackend, PROTECT_OPTION, SUPERVISE_COMMAND};
 pub use network::has_default_route;
 #[cfg(unix)]
 pub use remote::RemoteBackend;
@@ -26,6 +28,8 @@ pub use server::{RunnerServer, bind_socket};
 #[cfg(target_os = "linux")]
 pub use supervisor::supervise;
 pub use unavailable::UnavailableBackend;
+#[cfg(target_os = "linux")]
+pub use write_guard::can_protect_folders;
 
 use crate::application::ExecBackend;
 

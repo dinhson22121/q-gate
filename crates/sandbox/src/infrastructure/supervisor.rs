@@ -1,10 +1,13 @@
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::Path;
 use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 
-use super::local::SUPERVISE_COMMAND;
+use super::local::{PROTECT_OPTION, SUPERVISE_COMMAND};
+use super::write_guard;
 
 const CANNOT_START: i32 = 126;
 const STOPPED: i32 = 143;
@@ -17,12 +20,22 @@ enum Wake {
 }
 
 pub fn supervise(argv: &[OsString]) -> i32 {
+    let (protected, argv) = match argv {
+        [option, folder, job @ ..] if option == PROTECT_OPTION => (Some(Path::new(folder)), job),
+        job => (None, job),
+    };
     let Some((program, args)) = argv.split_first() else {
         eprintln!("{SUPERVISE_COMMAND}: no command given");
         return CANNOT_START;
     };
     if let Err(e) = adopt_orphans() {
         eprintln!("{SUPERVISE_COMMAND}: cannot adopt orphaned processes: {e}");
+        return CANNOT_START;
+    }
+    if let Some(folder) = protected
+        && let Err(e) = write_guard::protect(folder)
+    {
+        eprintln!("{SUPERVISE_COMMAND}: cannot protect {}: {e}", folder.display());
         return CANNOT_START;
     }
     let signals = blocked_signals();
@@ -125,10 +138,7 @@ fn reap() -> Reaped {
 fn stop_children() -> bool {
     let started = Instant::now();
     while started.elapsed() < CLEANUP_LIMIT {
-        for pid in children() {
-            // SAFETY: plain syscall; an unreaped child keeps its pid, so no other process is hit.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
-        }
+        kill_trees(&children());
         loop {
             match reap() {
                 Reaped::Child(..) => {}
@@ -143,12 +153,40 @@ fn stop_children() -> bool {
 
 pub(super) fn children() -> Vec<libc::pid_t> {
     let me = std::process::id().cast_signed();
+    processes().into_iter().filter(|&(_, parent)| parent == me).map(|(pid, _)| pid).collect()
+}
+
+/// Kills these processes with everything below them, so a long chain does not need one sweep per level.
+pub(super) fn kill_trees(roots: &[libc::pid_t]) {
+    for pid in with_descendants(roots, &processes()) {
+        // SAFETY: plain syscall without memory arguments.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+    }
+}
+
+fn processes() -> Vec<(libc::pid_t, libc::pid_t)> {
     let Ok(entries) = std::fs::read_dir("/proc") else { return Vec::new() };
     entries
         .flatten()
-        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
-        .filter(|pid| std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| parent_of(&s) == Some(me)))
+        .filter_map(|entry| {
+            let pid = entry.file_name().to_str()?.parse().ok()?;
+            Some((pid, parent_of(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?)?))
+        })
         .collect()
+}
+
+fn with_descendants(roots: &[libc::pid_t], processes: &[(libc::pid_t, libc::pid_t)]) -> Vec<libc::pid_t> {
+    let mut children: HashMap<libc::pid_t, Vec<libc::pid_t>> = HashMap::new();
+    for &(pid, parent) in processes {
+        children.entry(parent).or_default().push(pid);
+    }
+    let mut found = roots.to_vec();
+    let mut next = 0;
+    while let Some(pid) = found.get(next).copied() {
+        found.extend(children.remove(&pid).unwrap_or_default());
+        next += 1;
+    }
+    found
 }
 
 fn parent_of(stat: &str) -> Option<libc::pid_t> {
@@ -173,7 +211,17 @@ mod tests {
     }
 
     #[test]
+    fn a_tree_is_found_with_every_level_and_nothing_else() {
+        let processes = [(10, 1), (11, 10), (12, 11), (13, 10), (20, 1), (21, 20)];
+        let mut found = with_descendants(&[10], &processes);
+        found.sort_unstable();
+        assert_eq!(found, [10, 11, 12, 13]);
+        assert!(with_descendants(&[], &processes).is_empty());
+    }
+
+    #[test]
     fn a_missing_command_is_refused() {
         assert_eq!(supervise(&[]), CANNOT_START);
+        assert_eq!(supervise(&[PROTECT_OPTION.into(), "/tmp".into()]), CANNOT_START);
     }
 }
