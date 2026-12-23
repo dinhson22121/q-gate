@@ -1,13 +1,18 @@
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
+
+use tokio::sync::Mutex;
 
 use super::git::repo_root;
 use crate::application::ports::{RepoRegistry, RepoSource, WatchError, WatchedRepo};
 
 const APP_DIR: &str = "qgate";
 const FILE_NAME: &str = "repos.toml";
+
+static FILE_UPDATES: LazyLock<Mutex<()>> = LazyLock::new(Mutex::default);
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct RepoFile {
@@ -97,6 +102,7 @@ impl RepoSource for TomlRepoRegistry {
 impl RepoRegistry for TomlRepoRegistry {
     async fn add(&self, path: &Path) -> Result<WatchedRepo, WatchError> {
         let root = validated_root(path).await?;
+        let _updating = FILE_UPDATES.lock().await;
         let mut file = self.load().await?;
         if let Some(existing) = file.repos.iter().find(|entry| entry.path == root) {
             return Ok(existing.clone().into());
@@ -109,6 +115,7 @@ impl RepoRegistry for TomlRepoRegistry {
 
     async fn remove(&self, path: &Path) -> Result<bool, WatchError> {
         let canonical = tokio::fs::canonicalize(path).await.unwrap_or_else(|_| path.to_path_buf());
+        let _updating = FILE_UPDATES.lock().await;
         let mut file = self.load().await?;
         let before = file.repos.len();
         file.repos.retain(|entry| entry.path != canonical && entry.path != path);
@@ -133,6 +140,25 @@ mod tests {
     async fn missing_file_lists_nothing() {
         let dir = tempfile::tempdir().unwrap();
         assert!(registry(dir.path()).list().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn repositories_added_at_the_same_time_are_all_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let repos: Vec<PathBuf> = (0..8).map(|n| dir.path().join(format!("repo-{n}"))).collect();
+        for repo in &repos {
+            std::fs::create_dir(repo).unwrap();
+            init_repo(repo);
+        }
+        let (first, second) = (registry(dir.path()), registry(dir.path()));
+
+        let added = futures::future::join_all(
+            repos.iter().enumerate().map(|(n, repo)| if n % 2 == 0 { first.add(repo) } else { second.add(repo) }),
+        )
+        .await;
+
+        assert!(added.iter().all(Result::is_ok));
+        assert_eq!(first.list().await.unwrap().len(), repos.len());
     }
 
     #[tokio::test]

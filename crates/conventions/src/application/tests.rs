@@ -238,6 +238,16 @@ async fn a_failed_build_is_recorded() {
 }
 
 #[tokio::test]
+async fn a_cancelled_build_does_not_stay_building() {
+    let model = FakeModel { delay: Some(Duration::from_secs(30)), ..FakeModel::drafting(standard_drafts()) };
+    let h = harness("cancelled", model);
+    assert!(tokio::time::timeout(Duration::from_millis(100), h.service.learn(&h.root)).await.is_err());
+    let state = h.service.build_state(&repo_key(&h.root));
+    assert!(!state.building);
+    assert!(state.last_error.unwrap().contains("interrupted"));
+}
+
+#[tokio::test]
 async fn learning_returns_the_sampled_files_with_the_rules() {
     let h = harness("material", FakeModel::default());
     let learned = h.service.learn(&h.root).await.unwrap();

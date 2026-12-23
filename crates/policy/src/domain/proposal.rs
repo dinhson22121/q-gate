@@ -11,6 +11,7 @@ use super::json::{get, same_kind};
 
 pub const MAX_DESCRIPTION_CHARS: usize = 8_000;
 pub const MAX_ITEMS: usize = 20;
+const CHANGED_TWICE: &str = "changed twice in one proposal";
 const MAX_TITLE_CHARS: usize = 160;
 const MAX_TEXT_CHARS: usize = 2_000;
 const MAX_GLOBS: usize = 10;
@@ -170,7 +171,12 @@ pub fn validate_draft(draft: &ProposalDraft, ctx: &ProposalContext<'_>) -> Propo
         .collect();
     let mut settings = validate_settings(&draft.settings_changes, ctx, &mut rejected);
     settings.extend(validate_gate_settings(&gate_drafts, ctx, &settings, &mut rejected));
-    settings.extend(validate_checks(&draft.check_suggestions, ctx, &mut rejected));
+    match validate_checks(&draft.check_suggestions, ctx, &mut rejected) {
+        Some(change) if settings.iter().any(|c| c.path == change.path) => {
+            rejected.push(RejectedItem::new("check", CHECKS_FIELD, CHANGED_TWICE));
+        }
+        change => settings.extend(change),
+    }
     let rules = validate_rules(&draft.rule_changes, ctx.rules, &mut rejected);
     ProposalContent {
         summary: clip(&draft.summary, MAX_TEXT_CHARS),
@@ -249,7 +255,7 @@ fn validate_setting(
         return Err("set by an environment variable; change it in qgate.env and restart qgate".into());
     }
     if accepted.iter().any(|c| c.path == path) {
-        return Err("changed twice in one proposal".into());
+        return Err(CHANGED_TWICE.into());
     }
     let new = parse_json(&draft.value_json)?;
     if !same_kind(current, &new) {

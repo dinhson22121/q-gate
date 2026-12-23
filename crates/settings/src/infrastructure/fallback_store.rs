@@ -23,7 +23,13 @@ impl<P: CredentialStore, F: CredentialStore> CredentialStore for FallbackStore<P
     }
 
     fn set(&self, name: CredentialName, secret: &Secret) -> Result<(), CredentialError> {
-        self.primary.set(name, secret).or_else(|_| self.fallback.set(name, secret))
+        if self.primary.set(name, secret).is_err() {
+            return self.fallback.set(name, secret);
+        }
+        if let Err(error) = self.fallback.delete(name) {
+            eprintln!("qgate: warning: an older copy of {} is still in the fallback store: {error}", name.as_str());
+        }
+        Ok(())
     }
 
     fn delete(&self, name: CredentialName) -> Result<(), CredentialError> {
@@ -51,6 +57,7 @@ mod tests {
         assert_eq!(store.get(KEY).unwrap().unwrap().expose(), "old");
         store.set(KEY, &secret("new")).unwrap();
         assert_eq!(store.get(KEY).unwrap().unwrap().expose(), "new");
+        assert!(store.fallback.get(KEY).unwrap().is_none(), "the older plain copy is gone");
     }
 
     #[test]
