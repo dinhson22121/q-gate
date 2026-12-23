@@ -591,6 +591,8 @@ async fn quality_and_regression_toggles_default_on_save_over_http_and_lock_to_en
     config["quality"]["enabled"] = json!(false);
     config["regression"]["enabled"] = json!(false);
     let (status, text) = server.put_config(json!({ "config": config })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    let (status, text) = server.put_config(json!({ "config": config, "confirm_loosening": true })).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let saved = server.store.load_raw().unwrap().unwrap();
     assert!(!saved.quality.enabled && !saved.regression.enabled);
