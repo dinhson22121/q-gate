@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Fails when the security-relevant settings of deploy/compose.yml (published) and docker/compose.qgate.yml
-# (local build) differ: networks, per-service isolation, volume modes, published ports and resource limits.
+# (local build) differ: networks, per-service isolation, commands, environment, volumes, published ports and resource limits.
 # Also fails when the review runner can see the Evidence work folder.
 set -euo pipefail
 
@@ -17,12 +17,23 @@ projection='
     services: (.services | map_values({
       read_only: (.read_only // false),
       user,
+      privileged: (.privileged // false),
+      cap_add: (.cap_add // [] | sort),
       cap_drop: (.cap_drop // [] | sort),
+      devices: (.devices // []),
+      network_mode,
+      pid,
+      ipc,
+      userns_mode,
+      entrypoint,
+      command,
+      environment: (.environment // {}),
+      extra_hosts: (.extra_hosts // [] | sort),
       security_opt: (.security_opt // [] | sort),
       tmpfs: (.tmpfs // [] | sort),
       networks: (.networks // {} | keys | sort),
       env_file: ((.env_file // []) | length > 0),
-      volumes: ([.volumes[]? | {target, read_only: (.read_only // false)}] | sort_by(.target)),
+      volumes: ([.volumes[]? | {type, source, target, read_only: (.read_only // false)}] | sort_by(.target)),
       ports: ([.ports[]? | {host_ip: (.host_ip // ""), published: ((.published // "") | tostring), target: (.target | tostring)}] | sort_by(.target)),
       pids_limit,
       mem_limit,

@@ -351,7 +351,8 @@ An Evidence run opens its environment's hosts for the length of the run only (se
 - Hosts blocked during a review are named in the report notes, and the Settings page lists recent ones with a button
   to add them. Two reviews running at the same time share one proxy, so a note can name a host the other review asked for.
 - Every host on the list is also a place reviewed code can send data to. Keep it short.
-- `QGATE_RUNNER_NETWORK=none` in `qgate.env` disconnects the runner from the proxy as well. The old value `bridge` is
+- The Evidence runner has an internal network of its own, shared only with the proxy.
+- `QGATE_RUNNER_NETWORK=none` in `qgate.env` disconnects both runners from the proxy as well. The old value `bridge` is
   no longer accepted.
 
 Note on `qgate.env`: `docker-compose.yml` includes the service with `env_file: qgate.env`, so the same file

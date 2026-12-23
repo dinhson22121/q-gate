@@ -1,3 +1,4 @@
+use super::agents::FailAction;
 use super::config::{CheckConfig, GateConfig, ReviewConfig};
 use super::server::ServerConfig;
 use qgate_review::application::UnverifiablePolicy;
@@ -10,11 +11,34 @@ pub fn config_loosenings(old: &ServerConfig, new: &ServerConfig) -> Vec<String> 
         ("watch.enabled", old.watch.enabled, new.watch.enabled),
         ("watch.review_on_push", old.watch.review_on_push, new.watch.review_on_push),
         ("jira.enabled", old.jira.enabled, new.jira.enabled),
+        ("figma.enabled", old.figma.enabled, new.figma.enabled),
+        ("quality.enabled", old.quality.enabled, new.quality.enabled),
+        ("regression.enabled", old.regression.enabled, new.regression.enabled),
+        ("agents.enabled", old.agents.enabled, new.agents.enabled),
+        ("agents.ticket_analyst.enabled", old.agents.ticket_analyst.enabled, new.agents.ticket_analyst.enabled),
+        ("agents.tests.enabled", old.agents.tests.enabled, new.agents.tests.enabled),
+        ("agents.architecture.enabled", old.agents.architecture.enabled, new.agents.architecture.enabled),
     ];
     for (name, before, after) in switches {
         if before && !after {
             found.push(format!("{name} turned off"));
         }
+    }
+    let actions = [
+        ("agents.tests.on_fail", old.agents.tests.on_fail, new.agents.tests.on_fail),
+        (
+            "agents.architecture.on_violation",
+            old.agents.architecture.on_violation,
+            new.agents.architecture.on_violation,
+        ),
+    ];
+    for (name, before, after) in actions {
+        if before == FailAction::Block && after == FailAction::Warn {
+            found.push(format!("{name} relaxed from block to warn"));
+        }
+    }
+    for check in old.figma.block_on.iter().filter(|check| !new.figma.block_on.contains(check)) {
+        found.push(format!("figma.block_on no longer blocks on {check:?}").to_lowercase());
     }
     found
 }
@@ -104,6 +128,7 @@ pub fn gate_loosenings(old: &GateConfig, new: &GateConfig) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::agents::DesignCheck;
     use super::*;
     use qgate_review::application::{Category, Confidence, Severity};
 
@@ -145,6 +170,12 @@ mod tests {
             ("check test runs on fewer", loosened(|c| c.checks[1].when_files = vec!["lib/**".into()])),
             ("watch.enabled", loosened(|c| c.watch.enabled = false)),
             ("watch.review_on_push", loosened(|c| c.watch.review_on_push = false)),
+            ("quality.enabled", loosened(|c| c.quality.enabled = false)),
+            ("regression.enabled", loosened(|c| c.regression.enabled = false)),
+            ("agents.enabled", loosened(|c| c.agents.enabled = false)),
+            ("agents.ticket_analyst.enabled", loosened(|c| c.agents.ticket_analyst.enabled = false)),
+            ("agents.tests.enabled", loosened(|c| c.agents.tests.enabled = false)),
+            ("agents.architecture.enabled", loosened(|c| c.agents.architecture.enabled = false)),
         ];
         for (expected, found) in cases {
             assert_eq!(found.len(), 1, "{expected}: {found:?}");
@@ -159,6 +190,25 @@ mod tests {
         let found = config_loosenings(&on, &server());
         assert_eq!(found, ["jira.enabled turned off"]);
         assert!(config_loosenings(&server(), &on).is_empty());
+    }
+
+    #[test]
+    fn blocking_agents_and_design_checks_that_stop_blocking_are_reported() {
+        let mut strict = server();
+        strict.agents.tests.on_fail = FailAction::Block;
+        strict.agents.architecture.on_violation = FailAction::Block;
+        strict.figma.enabled = true;
+        strict.figma.block_on = vec![DesignCheck::Copy];
+        assert_eq!(
+            config_loosenings(&strict, &server()),
+            [
+                "figma.enabled turned off",
+                "agents.tests.on_fail relaxed from block to warn",
+                "agents.architecture.on_violation relaxed from block to warn",
+                "figma.block_on no longer blocks on copy",
+            ]
+        );
+        assert!(config_loosenings(&server(), &strict).is_empty());
     }
 
     #[test]
