@@ -12,6 +12,8 @@ use crate::application::transfer::{KeyIdentity, KeyRing, TrustedKey};
 use crate::domain::ValidationError;
 use crate::domain::transfer::clean_label;
 
+use super::private_file::make_database_private;
+
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const KEY_ID_BYTES: usize = 8;
 const INSTANCE_ID_BYTES: usize = 16;
