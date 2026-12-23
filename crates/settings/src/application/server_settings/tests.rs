@@ -184,7 +184,7 @@ fn webhook_keep_clear_and_set() {
     let f = fixture_with(raw, &[]);
     let mut patch = page_patch(&f);
     patch.watch.run_repo_checks = false;
-    UpdateSettings::new(&f.deps).execute(patch, WebhookChange::Keep, false).unwrap();
+    UpdateSettings::new(&f.deps).execute(patch, WebhookChange::Keep, true).unwrap();
     assert_eq!(latest(&f).notify.webhook_url, WEBHOOK);
 
     let err = UpdateSettings::new(&f.deps)
@@ -356,7 +356,9 @@ fn repository_checks_can_be_turned_off_but_not_on() {
     let f = fixture(&[]);
     let mut patch = page_patch(&f);
     patch.watch.run_repo_checks = false;
-    UpdateSettings::new(&f.deps).execute(patch, WebhookChange::Keep, false).unwrap();
+    let refused = UpdateSettings::new(&f.deps).execute(patch.clone(), WebhookChange::Keep, false).unwrap_err();
+    assert_eq!(refused, SettingsError::LooseningUnconfirmed(vec!["watch.run_repo_checks turned off".into()]));
+    UpdateSettings::new(&f.deps).execute(patch, WebhookChange::Keep, true).unwrap();
     assert!(!latest(&f).watch.run_repo_checks);
 
     let mut patch = page_patch(&f);
@@ -400,7 +402,7 @@ fn rollback_keeps_current_admin_only_values() {
     let mut loose = ServerConfig::default();
     loose.notify.webhook_url = WEBHOOK.into();
     g.store.save_raw(&loose, "admin").unwrap();
-    RollbackSettings::new(&g.deps).execute(1, false).unwrap();
+    RollbackSettings::new(&g.deps).execute(1, true).unwrap();
     assert!(!latest(&g).watch.run_repo_checks);
     assert_eq!(latest(&g).notify.webhook_url, "", "the cleared webhook of the target is restored");
 }

@@ -499,7 +499,11 @@ async fn endpoints_commands_and_webhook_are_read_only_over_http() {
 
     let mut config = base.clone();
     config["watch"]["run_repo_checks"] = json!(false);
-    let (status, text) = server.put_config(json!({ "config": config, "webhook": { "action": "clear" } })).await;
+    let mut body = json!({ "config": config, "webhook": { "action": "clear" } });
+    let (status, text) = server.put_config(body.clone()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    body["confirm_loosening"] = json!(true);
+    let (status, text) = server.put_config(body).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let saved = server.store.load_raw().unwrap().unwrap();
     assert!(!saved.watch.run_repo_checks && saved.notify.webhook_url.is_empty());
