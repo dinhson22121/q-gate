@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -448,34 +448,38 @@ impl CliManager {
             return;
         }
 
-        if cancel.is_cancelled() {
-            self.store.cleanup_staging(&staging_dir);
-            return;
-        }
-
-        let installed = match self.store.commit_version(cli, &manifest.version, &outcome.staged_binary) {
-            Ok(installed) => installed,
-            Err(err) => {
-                self.store.cleanup_staging(&staging_dir);
-                self.finish_error(cli, is_update, generation, err);
-                return;
-            }
-        };
+        let committed = self.commit_transfer(cli, &manifest.version, &outcome.staged_binary, generation);
         self.store.cleanup_staging(&staging_dir);
-        self.invalidate_auth(cli);
-        self.try_prune_if_idle(cli);
-
-        let mut guard = self.lock_entries();
-        if let Some(entry) = guard.get_mut(&cli)
-            && entry.generation == generation
-        {
-            entry.state = ComponentState::Ready;
-            entry.installed_version = Some(installed.version);
-            entry.available_version = Some(manifest.version);
-            entry.progress = None;
-            entry.last_error = None;
-            entry.cancel = None;
+        match committed {
+            Ok(true) => {
+                self.invalidate_auth(cli);
+                self.try_prune_if_idle(cli);
+            }
+            Ok(false) => {}
+            Err(err) => self.finish_error(cli, is_update, generation, err),
         }
+    }
+
+    /// Holds the entries lock while the files move, so a cancel or remove lands either before the commit or after it.
+    fn commit_transfer(
+        &self,
+        cli: CliKind,
+        version: &str,
+        staged_binary: &Path,
+        generation: u64,
+    ) -> Result<bool, CliError> {
+        let mut guard = self.lock_entries();
+        let Some(entry) = guard.get_mut(&cli).filter(|entry| entry.generation == generation) else {
+            return Ok(false);
+        };
+        let installed = self.store.commit_version(cli, version, staged_binary)?;
+        entry.state = ComponentState::Ready;
+        entry.installed_version = Some(installed.version);
+        entry.available_version = Some(version.to_string());
+        entry.progress = None;
+        entry.last_error = None;
+        entry.cancel = None;
+        Ok(true)
     }
 
     fn set_verifying(&self, cli: CliKind, generation: u64) {
@@ -845,6 +849,34 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         manager.cancel(CliKind::Claude).unwrap();
         assert_eq!(manager.status(CliKind::Claude).await.state, ComponentState::Off);
+    }
+
+    #[tokio::test]
+    async fn an_install_that_finishes_after_a_remove_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = FakeStore::new(dir.path().to_path_buf());
+        let manager = CliManager::new(
+            Platform::LinuxX64,
+            store.clone(),
+            FakeManifests::new("2.1.114"),
+            FakeDownloader::new(0),
+            FakeSmoke::new(false),
+            FakeAuth::new(),
+            Arc::new(FakeConfig::default()),
+            FakeActivity::new(0),
+        );
+        let staged = dir.path().join("staged");
+        std::fs::write(&staged, b"fake-binary").unwrap();
+
+        let (_, generation) = manager.begin_transfer(CliKind::Claude, ComponentState::Downloading).unwrap();
+        manager.remove(CliKind::Claude).unwrap();
+        assert!(!manager.commit_transfer(CliKind::Claude, "2.1.114", &staged, generation).unwrap());
+        assert!(store.current(CliKind::Claude).unwrap().is_none());
+        assert_eq!(manager.status(CliKind::Claude).await.state, ComponentState::Off);
+
+        let (_, generation) = manager.begin_transfer(CliKind::Claude, ComponentState::Downloading).unwrap();
+        assert!(manager.commit_transfer(CliKind::Claude, "2.1.114", &staged, generation).unwrap());
+        assert_eq!(manager.status(CliKind::Claude).await.state, ComponentState::Ready);
     }
 
     #[tokio::test]

@@ -53,7 +53,7 @@ impl DefaultAuthProbe {
         }
 
         let mut cmd = Command::new(bin);
-        cmd.args(["login", "--status"]).env_clear();
+        cmd.args(["login", "--status"]).env_clear().kill_on_drop(true);
         for key in ["PATH", "HOME", "USER", "TMPDIR", "LANG", "LC_ALL", "DBUS_SESSION_BUS_ADDRESS"] {
             if let Some(val) = std::env::var_os(key) {
                 cmd.env(key, val);
@@ -134,5 +134,11 @@ mod tests {
         let probe = DefaultAuthProbe::new(dir.path().join("missing.env"), Duration::from_millis(80));
         let slow = write_script(dir.path(), "agy-slow", "#!/bin/sh\nsleep 5\n");
         assert_eq!(probe.check(CliKind::Agy, Some(&slow)).await.status, AuthState::Unknown);
+
+        let marker = dir.path().join("survived");
+        let late = write_script(dir.path(), "late", &format!("#!/bin/sh\nsleep 1\ntouch '{}'\n", marker.display()));
+        assert_eq!(probe.check(CliKind::Agy, Some(&late)).await.status, AuthState::Unknown);
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!marker.exists(), "a timed-out probe must be stopped");
     }
 }

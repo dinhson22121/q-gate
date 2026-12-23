@@ -26,7 +26,7 @@ impl ProcessSmokeChecker {
 
     async fn run_cmd(&self, cli: CliKind, binary: &Path, arg: &str) -> Result<String, CliError> {
         let mut cmd = Command::new(binary);
-        cmd.arg(arg).env_clear();
+        cmd.arg(arg).env_clear().kill_on_drop(true);
         for key in ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL"] {
             if let Some(val) = std::env::var_os(key) {
                 cmd.env(key, val);
@@ -136,6 +136,12 @@ mod tests {
         let fast_timeout = ProcessSmokeChecker::new(HashMap::new()).with_timeout(Duration::from_millis(100));
         let err = fast_timeout.verify(CliKind::Agy, &slow).await.unwrap_err();
         assert!(err.to_string().contains("timed out"));
+
+        let marker = dir.path().join("survived");
+        let late = write_script(dir.path(), "late", &format!("#!/bin/sh\nsleep 1\ntouch '{}'\n", marker.display()));
+        assert!(fast_timeout.probe_version(CliKind::Agy, &late).await.is_none());
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        assert!(!marker.exists(), "a timed-out probe must be stopped");
 
         let fail = write_script(dir.path(), "fail", "#!/bin/sh\necho bad >&2\nexit 1\n");
         let checker = ProcessSmokeChecker::new(HashMap::new());
