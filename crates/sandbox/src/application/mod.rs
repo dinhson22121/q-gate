@@ -2,7 +2,7 @@ mod run_confined;
 
 use futures::future::BoxFuture;
 
-pub use crate::domain::{ExecFailure, ExecRequest, ExecResult, FailureKind, MAX_OUTPUT_BYTES};
+pub use crate::domain::{ExecFailure, ExecRequest, ExecResult, FailureKind, MAX_OUTPUT_BYTES, MAX_REPORT_BYTES};
 pub use run_confined::RunConfined;
 
 pub trait ExecBackend: Send + Sync {

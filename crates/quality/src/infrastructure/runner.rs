@@ -1,7 +1,8 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use qgate_sandbox::application::{ExecBackend, ExecRequest, ExecResult, MAX_OUTPUT_BYTES};
+use qgate_sandbox::application::{ExecBackend, ExecRequest, ExecResult, MAX_REPORT_BYTES};
 
 const MILLIS_PER_SEC: u64 = 1000;
 const NOTE_LINES: usize = 3;
@@ -18,12 +19,22 @@ impl ToolRunner {
     }
 
     pub async fn run(&self, name: &str, argv: Vec<String>, cwd: &Path) -> Result<ExecResult, String> {
+        self.run_with_env(name, argv, cwd, BTreeMap::new()).await
+    }
+
+    pub async fn run_with_env(
+        &self,
+        name: &str,
+        argv: Vec<String>,
+        cwd: &Path,
+        env: BTreeMap<String, String>,
+    ) -> Result<ExecResult, String> {
         let request = ExecRequest {
             argv,
             cwd: cwd.to_path_buf(),
-            env: Default::default(),
+            env,
             timeout_ms: self.timeout_ms,
-            max_output_bytes: MAX_OUTPUT_BYTES,
+            max_output_bytes: MAX_REPORT_BYTES,
             ..ExecRequest::default()
         };
         let result = self.backend.execute(request).await;

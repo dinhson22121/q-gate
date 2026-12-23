@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use futures::future::BoxFuture;
 
@@ -8,6 +9,8 @@ use crate::domain::parsers::gitleaks;
 use crate::domain::{Language, QualityTool};
 
 const CONFIG_FILES: [&str; 2] = [".gitleaks.toml", ".gitleaksignore"];
+const CONFIG_ENV: &str = "GITLEAKS_CONFIG_TOML";
+const DEFAULT_RULES: &str = "[extend]\nuseDefault = true\n";
 
 pub struct GitleaksCheck {
     runner: ToolRunner,
@@ -19,11 +22,12 @@ impl GitleaksCheck {
         Self { runner, binary }
     }
 
-    fn argv(binary: &std::path::Path) -> Vec<String> {
+    fn argv(binary: &Path, source: &str) -> Vec<String> {
         let args = [
             "dir",
-            ".",
+            source,
             "--redact",
+            "--ignore-gitleaks-allow",
             "--report-format",
             "json",
             "--report-path",
@@ -46,18 +50,36 @@ impl GitleaksCheck {
                 "gitleaks is not installed: secret scan skipped (add `quality` to QGATE_TOOLCHAINS)",
             );
         };
-        let result = match self.runner.run("gitleaks", Self::argv(binary), input.snapshot()).await {
+        let edits_config =
+            input.changes.paths().any(|path| CONFIG_FILES.contains(&path.rsplit('/').next().unwrap_or(path)));
+        let snapshot = path_arg(input.snapshot());
+        // Entries of .gitleaksignore name relative paths, so they do not match a scan of the absolute path.
+        let (source, env) = if edits_config {
+            (snapshot.as_str(), BTreeMap::from([(CONFIG_ENV.to_string(), DEFAULT_RULES.to_string())]))
+        } else {
+            (".", BTreeMap::new())
+        };
+        let argv = Self::argv(binary, source);
+        let result = match self.runner.run_with_env("gitleaks", argv, input.snapshot(), env).await {
             Ok(result) => result,
             Err(note) => return CheckOutcome::skipped(note),
         };
-        let Some(findings) = gitleaks::parse(&result.output_tail, input.snapshot()) else {
-            return CheckOutcome::skipped(unreadable_note("gitleaks", &result));
+        let mut outcome = match gitleaks::parse(&result.output_tail, input.snapshot()) {
+            Some(findings) => CheckOutcome::found(findings),
+            None => match gitleaks::parse_cut(&result.output_tail, input.snapshot()) {
+                findings if findings.is_empty() => return CheckOutcome::skipped(unreadable_note("gitleaks", &result)),
+                findings => CheckOutcome {
+                    findings,
+                    notes: vec!["the gitleaks report was too large: only its last findings were read".into()],
+                },
+            },
         };
-        let mut outcome = CheckOutcome::found(findings);
-        if input.changes.paths().any(|path| CONFIG_FILES.contains(&path.rsplit('/').next().unwrap_or(path))) {
-            outcome
-                .notes
-                .push("this change edits the gitleaks config/ignore list: review it, it can hide secrets".into());
+        if edits_config {
+            outcome.notes.push(
+                "this change edits the gitleaks config/ignore list, so it was scanned with the default rules; \
+                 review the edit, it applies to later changes"
+                    .into(),
+            );
         }
         outcome
     }
@@ -79,7 +101,6 @@ impl QualityCheck for GitleaksCheck {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::sync::Arc;
 
     use super::*;
@@ -126,6 +147,27 @@ mod tests {
         assert_eq!(request.cwd, Path::new("/snap"));
         assert_eq!(&request.argv[..3], ["/tc/gitleaks", "dir", "."]);
         assert!(request.argv.contains(&"--redact".to_string()));
+        assert!(request.argv.contains(&"--ignore-gitleaks-allow".to_string()));
+        assert!(request.env.is_empty());
+    }
+
+    #[test]
+    fn a_change_that_edits_the_config_is_scanned_with_the_default_rules() {
+        for path in [".gitleaks.toml", ".gitleaksignore"] {
+            let (outcome, backend) = run(Some("/tc/gitleaks"), backend(REPORT), vec![touched(path)]);
+            assert_eq!(outcome.findings.len(), 1);
+            let request = backend.requests.lock().unwrap()[0].clone();
+            assert_eq!(&request.argv[..3], ["/tc/gitleaks", "dir", "/snap"], "{path}");
+            assert_eq!(request.env[CONFIG_ENV], DEFAULT_RULES);
+        }
+    }
+
+    #[test]
+    fn a_cut_report_keeps_its_findings_and_says_so() {
+        let cut = REPORT.trim_start_matches(['[', '\n']);
+        let (outcome, _) = run(Some("/tc/gitleaks"), backend(cut), vec![touched("a.go")]);
+        assert_eq!(outcome.findings.len(), 1);
+        assert!(outcome.notes[0].contains("too large"));
     }
 
     #[test]
