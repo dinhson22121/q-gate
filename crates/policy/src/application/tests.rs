@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
@@ -185,6 +186,22 @@ async fn approve_applies_settings_as_a_version_and_rules_then_refuses_a_second_t
     assert_eq!(h.store.get(id).unwrap().unwrap().status, ProposalStatus::Applied);
     assert!(matches!(h.service.approve(id, approve_all(true)).await, Err(PolicyError::Conflict(_))));
     assert!(matches!(h.service.repreview(id).await, Err(PolicyError::Conflict(_))));
+}
+
+#[tokio::test]
+async fn a_reject_or_re_preview_during_an_approval_waits_and_is_refused() {
+    let h = harness();
+    let id = h.service.propose("x", Some(REPO.into())).await.unwrap().proposal.id;
+    *h.settings.apply_delay.lock().unwrap() = Duration::from_millis(200);
+    let during = async {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::join!(h.service.reject(id), h.service.repreview(id))
+    };
+    let (approved, (rejected, repreviewed)) = tokio::join!(h.service.approve(id, approve_all(true)), during);
+    assert_eq!(approved.unwrap().proposal.status, ProposalStatus::Applied);
+    assert!(matches!(rejected, Err(PolicyError::Conflict(_))));
+    assert!(matches!(repreviewed, Err(PolicyError::Conflict(_))));
+    assert_eq!(h.store.get(id).unwrap().unwrap().status, ProposalStatus::Applied);
 }
 
 #[tokio::test]

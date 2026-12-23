@@ -91,12 +91,12 @@ fn patched(config: &Value, changes: impl IntoIterator<Item = (String, Value)>) -
 
 pub struct PolicyService {
     deps: PolicyDeps,
-    approve_lock: AsyncMutex<()>,
+    decision_lock: AsyncMutex<()>,
 }
 
 impl PolicyService {
     pub fn new(deps: PolicyDeps) -> Self {
-        Self { deps, approve_lock: AsyncMutex::new(()) }
+        Self { deps, decision_lock: AsyncMutex::new(()) }
     }
 
     async fn snapshot(&self) -> Result<SettingsSnapshot, PolicyError> {
@@ -223,6 +223,7 @@ impl PolicyService {
     }
 
     pub async fn repreview(&self, id: i64) -> Result<ProposalView, PolicyError> {
+        let _guard = self.decision_lock.lock().await;
         let old = self.load(id).await?;
         if old.status == ProposalStatus::Applied {
             return Err(PolicyError::Conflict("this proposal was already applied".into()));
@@ -239,6 +240,7 @@ impl PolicyService {
     }
 
     pub async fn reject(&self, id: i64) -> Result<ProposalView, PolicyError> {
+        let _guard = self.decision_lock.lock().await;
         let proposal = self.load(id).await?;
         let rejected = Proposal { status: ProposalStatus::Rejected, ..proposal };
         let (store, saved) = (self.deps.store.clone(), rejected.clone());
@@ -277,7 +279,7 @@ impl PolicyService {
     }
 
     pub async fn approve(&self, id: i64, request: ApprovalRequest) -> Result<ProposalView, PolicyError> {
-        let _guard = self.approve_lock.lock().await;
+        let _guard = self.decision_lock.lock().await;
         let mut proposal = self.load(id).await?;
         let snapshot = self.snapshot().await?;
         let plan = proposal.plan(&request, snapshot.version, (self.deps.now)()).map_err(approval_error)?;
@@ -304,7 +306,11 @@ impl PolicyService {
         proposal.status = ProposalStatus::Applied;
         proposal.outcome = Some(outcome);
         let (store, saved) = (self.deps.store.clone(), proposal.clone());
-        blocking(move || store.transition(&saved, ProposalStatus::Draft)).await?;
+        if !blocking(move || store.transition(&saved, ProposalStatus::Draft)).await? {
+            return Err(PolicyError::Conflict(
+                "the changes were applied, but another process decided this proposal at the same time".into(),
+            ));
+        }
         let snapshot = self.snapshot().await?;
         Ok(self.view(proposal, &snapshot))
     }
