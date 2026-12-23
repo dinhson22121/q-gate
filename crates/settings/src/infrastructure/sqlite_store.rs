@@ -59,7 +59,7 @@ fn current_version(conn: &Connection) -> Result<u32, SettingsError> {
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), SettingsError> {
-    let tx = conn.transaction().map_err(storage)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(storage)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS settings_schema_version (version INTEGER NOT NULL PRIMARY KEY)")
         .map_err(storage)?;
     let applied = current_version(&tx)? as usize;

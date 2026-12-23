@@ -158,7 +158,7 @@ impl EvalStore for SqliteEvalStore {
         let metrics = serde_json::to_string(&run.metrics).map_err(storage)?;
         let skipped = serde_json::to_string(&run.skipped).map_err(storage)?;
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(storage)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(storage)?;
         tx.execute(
             "INSERT INTO eval_runs (created_at, provenance, runs_per_case, case_count, with_tests, metrics, cost_usd, partial, skipped)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
@@ -234,7 +234,7 @@ impl EvalStore for SqliteEvalStore {
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), EvalError> {
-    let tx = conn.transaction().map_err(storage)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(storage)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS eval_schema_version (version INTEGER NOT NULL PRIMARY KEY)")
         .map_err(storage)?;
     let applied = tx

@@ -90,7 +90,7 @@ fn current_version(conn: &Connection) -> Result<usize, FeedbackError> {
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), FeedbackError> {
-    let tx = conn.transaction().map_err(storage)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(storage)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS feedback_schema_version (version INTEGER NOT NULL PRIMARY KEY)")
         .map_err(storage)?;
     let applied = current_version(&tx)?;
@@ -132,7 +132,7 @@ impl FeedbackStore for SqliteFeedbackStore {
         recorded_at: DateTime<Utc>,
     ) -> Result<(), FeedbackError> {
         let mut conn = self.lock()?;
-        let tx = conn.transaction().map_err(storage)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(storage)?;
         let seq: i64 = tx.query_row(NEXT_SEQ, [], |r| r.get(0)).map_err(storage)?;
         tx.execute(
             "INSERT INTO feedback_judgments (repo, fingerprint, kind, verdict, seq, recorded_at, scope)
@@ -199,7 +199,7 @@ impl FeedbackStore for SqliteFeedbackStore {
 
     fn reset(&self, repo: &str, kind: &str) -> Result<(), FeedbackError> {
         let mut conn = self.lock()?;
-        let tx = conn.transaction().map_err(storage)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(storage)?;
         let seq: i64 = tx.query_row(NEXT_SEQ, [], |r| r.get(0)).map_err(storage)?;
         tx.execute(
             "INSERT INTO feedback_resets (repo, kind, seq) VALUES (?1, ?2, ?3)

@@ -62,7 +62,7 @@ impl LocalCaseStore for SqliteEvalStore {
         let origin = serde_json::to_string(&case.origin).map_err(storage)?;
         let labels = serde_json::to_string(&case.case).map_err(storage)?;
         let mut conn = self.conn();
-        let tx = conn.transaction().map_err(storage)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(storage)?;
         let existing: Option<String> = tx
             .query_row("SELECT id FROM eval_local_cases WHERE dedupe_key = ?1", [&case.dedupe_key], |row| row.get(0))
             .optional()

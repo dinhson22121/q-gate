@@ -34,6 +34,23 @@ class GuardTests(unittest.TestCase):
         self.assertEqual(found(limited + ".route_layer(from_fn_with_state(s, g))"), [])
         self.assertEqual(found('Router::new().route("/a", get(show))'), [])
 
+    def test_a_body_read_inside_a_time_limit_is_refused(self):
+        self.assertEqual(len(found("timeout(LIMIT, response.text()).await")), 1)
+
+    def test_every_router_needs_its_own_limit_and_guard(self):
+        safe = ROUTER + ".route_layer(DefaultBodyLimit::max(9)).route_layer(from_fn_with_state(s, g));\n"
+        self.assertEqual(found(safe), [])
+        self.assertEqual(len(found(safe + ROUTER)), 2)
+        self.assertEqual(len(found('Router::new().route("/a", post(handlers::scan::<R, B>))')), 2)
+
+    def test_transactions_take_the_lock_at_the_start(self):
+        self.assertEqual(len(found("let tx = conn.transaction()?;")), 1)
+        self.assertEqual(found("conn.transaction_with_behavior(TransactionBehavior::Immediate)?"), [])
+
+    def test_code_after_inline_tests_is_checked_with_its_own_line_number(self):
+        code = "#[cfg(test)]\nmod tests {\n    fn a() {}\n}\nr.text().await"
+        self.assertEqual([line for line, _ in guards.problems("a.rs", guards.product_code(code))], [5])
+
     def test_inline_tests_are_ignored_but_code_before_them_is_not(self):
         tests = "#[cfg(test)]\nmod tests {\n    r.text().await\n}\n"
         self.assertEqual(found(tests), [])

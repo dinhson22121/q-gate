@@ -4,6 +4,7 @@
 - HTTP bodies are read in capped chunks, never with .text(), .json() or .bytes().
 - git is started only by the wrappers that harden it and give it a time limit.
 - A router with write routes has a body limit and a request guard.
+- A SQLite transaction takes the write lock at its start, so two processes cannot deadlock on the upgrade.
 """
 import re
 import sys
@@ -19,15 +20,22 @@ GIT_WRAPPERS = {
 STARTS_PER_WRAPPER = 1
 UNCHECKED = ("crates/redteam/",)
 
-UNCAPPED_BODY = re.compile(r"\.(?:text|json|bytes)(?:::<[^;]*?>)?\(\)\s*\.await")
+UNCAPPED_BODY = re.compile(r"\b(?:res|resp|response|reply)\s*\.(?:text|json|bytes)(?:::<[^;]*?>)?\(\)|\.(?:text|json|bytes)(?:::<[^;]*?>)?\(\)\s*\.await")
 STARTS_GIT = re.compile(r'Command::new\(\s*(?:GIT|"git")\s*\)')
-WRITE_ROUTE = re.compile(r"\b(?:post|put|delete|patch)\(\s*[a-z_:]+\s*\)")
-INLINE_TESTS = re.compile(r"^#\[cfg\(test\)\]\n(?:#\[[^\n]*\]\n)*(?:pub )?mod \w+ \{", re.M)
+WRITE_ROUTE = re.compile(r"\b(?:post|put|delete|patch)\(\s*[a-z_:]+(?:::<[^()]*>)?\s*\)")
+ROUTER = re.compile(r"\bRouter::new\(\)")
+DEFERRED_TRANSACTION = re.compile(r"\.transaction\(\)")
+INLINE_TESTS = re.compile(r"^#\[cfg\(test\)\]\n(?:#\[[^\n]*\]\n)*(?:pub(?:\([a-z]+\))? )?mod \w+ \{.*?^\}$", re.M | re.S)
 
 
 def product_code(source: str) -> str:
-    tests = INLINE_TESTS.search(source)
-    return source[: tests.start()] if tests else source
+    return INLINE_TESTS.sub(lambda tests: "\n" * tests.group().count("\n"), source)
+
+
+def routers(code: str):
+    starts = [match.start() for match in ROUTER.finditer(code)]
+    for start, end in zip(starts, starts[1:] + [len(code)]):
+        yield start, code[start:end]
 
 
 def is_test_file(path: Path) -> bool:
@@ -42,11 +50,16 @@ def problems(name: str, code: str):
         yield line(match), "reads a whole HTTP body: read chunks up to a limit"
     for match in list(STARTS_GIT.finditer(code))[STARTS_PER_WRAPPER if name in GIT_WRAPPERS else 0 :]:
         yield line(match), "starts git outside the wrappers: no hardening, no time limit"
-    write_route = WRITE_ROUTE.search(code) if "Router::new()" in code else None
-    if write_route and "DefaultBodyLimit::max(" not in code:
-        yield line(write_route), "write route without a body limit"
-    if write_route and "from_fn_with_state(" not in code:
-        yield line(write_route), "write route without a request guard"
+    for match in DEFERRED_TRANSACTION.finditer(code):
+        yield line(match), "transaction without TransactionBehavior::Immediate"
+    for start, router in routers(code):
+        if not WRITE_ROUTE.search(router):
+            continue
+        at = code.count("\n", 0, start) + 1
+        if "DefaultBodyLimit::max(" not in router:
+            yield at, "write route without a body limit"
+        if "from_fn_with_state(" not in router:
+            yield at, "write route without a request guard"
 
 
 def main(root: Path) -> int:

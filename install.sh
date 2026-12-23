@@ -24,9 +24,9 @@ compose() {
   docker compose -f "$QGATE_HOME/compose.yml" --env-file "$QGATE_HOME/qgate.env" "$@"
 }
 
-# Value of KEY in qgate.env (last assignment wins); empty when unset.
+# Value of KEY in qgate.env (last assignment wins), without surrounding quotes; empty when unset.
 env_value() {
-  sed -n "s/^$1=//p" "$QGATE_HOME/qgate.env" | tail -n 1
+  sed -n "s/^$1=//p" "$QGATE_HOME/qgate.env" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
 }
 
 # Sets KEY=VALUE in env file FILE. The value travels in the environment, not in argv, so a token never shows in ps.
@@ -50,7 +50,7 @@ check_prerequisites() {
 }
 
 fetch() {
-  curl --proto '=https' --tlsv1.2 -fsSL "$REPO_RAW/$QGATE_REF/$1" -o "$QGATE_HOME/$2.tmp" || die "could not download $1 from $QGATE_REF"
+  curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSL "$REPO_RAW/$QGATE_REF/$1" -o "$QGATE_HOME/$2.tmp" || die "could not download $1 from $QGATE_REF"
   mv "$QGATE_HOME/$2.tmp" "$QGATE_HOME/$2"
 }
 
