@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use qgate_cache::application::{CacheTags, ContentIds, ResultCache};
 use qgate_cache::infrastructure::{SqliteResultCache, UnavailableCache};
+use qgate_clis::PinnedCli;
 use qgate_impact::application::BaseRunStore;
 use qgate_impact::infrastructure::CachedBaseRuns;
 use qgate_review::application::AgentSuite;
@@ -31,19 +32,27 @@ impl ReviewCache {
     }
 }
 
-pub fn wrap_test_agent(suite: &mut AgentSuite, cache: &ReviewCache, ids: Arc<dyn ContentIds>, tags: CacheTags) {
+pub fn wrap_test_agent(
+    suite: &mut AgentSuite,
+    cache: &ReviewCache,
+    ids: Arc<dyn ContentIds>,
+    tags: CacheTags,
+    includes_working_tree: bool,
+) {
+    let no_cache = cache.no_cache || includes_working_tree;
     suite.tests = suite
         .tests
         .take()
-        .map(|inner| Arc::new(CachingTestAgent::new(inner, cache.cache.clone(), ids, tags, cache.no_cache)) as _);
+        .map(|inner| Arc::new(CachingTestAgent::new(inner, cache.cache.clone(), ids, tags, no_cache)) as _);
 }
 
-pub fn cache_tags(model: &str, effort: &str, prompt: String) -> CacheTags {
+pub fn cache_tags(model: &str, effort: &str, prompt: String, cli: Option<&PinnedCli>) -> CacheTags {
+    let version = env!("CARGO_PKG_VERSION");
     CacheTags {
         model: model.to_string(),
         effort: effort.to_string(),
         prompt,
-        toolchain: env!("CARGO_PKG_VERSION").to_string(),
+        toolchain: cli.map_or_else(|| version.to_string(), |c| format!("{version} {} {}", c.cli.as_str(), c.version)),
     }
 }
 
@@ -51,6 +60,7 @@ pub fn cache_tags(model: &str, effort: &str, prompt: String) -> CacheTags {
 mod tests {
     use super::*;
     use qgate_cache::application::{CacheError, ContentKey};
+    use qgate_clis::CliKind;
 
     struct Stub;
 
@@ -70,11 +80,11 @@ mod tests {
         let cache = ReviewCache::open(&dir.path().join("c.db"), false);
         let ids: Arc<dyn ContentIds> = Arc::new(NoIds);
         let mut suite = AgentSuite::default();
-        wrap_test_agent(&mut suite, &cache, ids.clone(), cache_tags("m", "e", "p".into()));
+        wrap_test_agent(&mut suite, &cache, ids.clone(), cache_tags("m", "e", "p".into(), None), false);
         assert!(suite.tests.is_none());
         let inner: Arc<dyn qgate_review::application::agent_ports::TestAgent> = Arc::new(Stub);
         suite.tests = Some(inner.clone());
-        wrap_test_agent(&mut suite, &cache, ids, cache_tags("m", "e", "p".into()));
+        wrap_test_agent(&mut suite, &cache, ids, cache_tags("m", "e", "p".into(), None), false);
         assert!(!Arc::ptr_eq(suite.tests.as_ref().unwrap(), &inner));
     }
 
@@ -108,9 +118,21 @@ mod tests {
 
     #[test]
     fn tags_carry_model_effort_prompt_and_version() {
-        let tags = cache_tags("m", "high", "fp".into());
+        let tags = cache_tags("m", "high", "fp".into(), None);
         assert_eq!((tags.model.as_str(), tags.effort.as_str(), tags.prompt.as_str()), ("m", "high", "fp"));
         assert_eq!(tags.toolchain, env!("CARGO_PKG_VERSION"));
+        let pinned = |cli, version: &str| PinnedCli {
+            cli,
+            version: version.into(),
+            binary_path: "/bin/cli".into(),
+            extra_env: Vec::new(),
+            external: false,
+        };
+        let toolchain = |cli: PinnedCli| cache_tags("m", "high", "fp".into(), Some(&cli)).toolchain;
+        let claude = toolchain(pinned(CliKind::Claude, "2.1.0"));
+        assert!(claude.ends_with(" claude 2.1.0"), "{claude}");
+        assert_ne!(claude, toolchain(pinned(CliKind::Claude, "2.2.0")));
+        assert_ne!(claude, toolchain(pinned(CliKind::Agy, "2.1.0")));
     }
 
     #[test]

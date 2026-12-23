@@ -434,8 +434,9 @@ impl ReviewPipeline {
                 &server.agents.model,
                 effort_name(&server),
                 qgate_testing::application::prompt_fingerprint(),
+                claude_pin.or(pinned),
             );
-            wrap_test_agent(&mut agents.suite, &cache, ids.clone(), agent_tags);
+            wrap_test_agent(&mut agents.suite, &cache, ids.clone(), agent_tags, includes_working_tree);
         }
         let inferrer = agents.as_ref().and_then(|a| a.criteria.clone());
         let (requirements, ticket, ticket_notes) =
@@ -469,7 +470,7 @@ impl ReviewPipeline {
         let checks_root = snapshot.as_ref().map_or_else(|| root.clone(), |s| s.path().to_path_buf());
 
         let review_effort = config.llm.effort.as_str();
-        let reviewer_tags = cache_tags(&review_model, review_effort, prompt_fingerprint());
+        let reviewer_tags = cache_tags(&review_model, review_effort, prompt_fingerprint(), pinned);
         let reviewer = CachingCodeReviewer::new(
             ClaudeReviewer::new(self.context.structured_model_with_pin(&review_model, review_effort, pinned)?),
             cache.cache.clone(),
