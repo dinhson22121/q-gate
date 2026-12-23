@@ -93,7 +93,7 @@ fn looks_rate_limited(text: &str) -> bool {
 }
 
 pub(super) fn parse_reset_time(text: &str) -> Option<String> {
-    let lower = text.to_lowercase();
+    let lower = text.to_ascii_lowercase();
     if let Some(at) = lower.find(RESET_MARKER) {
         let rest = text[at + RESET_MARKER.len()..].trim_start_matches([' ', ':']);
         let line = rest.lines().next().unwrap_or_default();
@@ -175,6 +175,12 @@ mod tests {
         let err = classify_failure(Some(429), "slow down");
         assert_eq!(err, LlmError::RateLimited { resets_at: None, message: "slow down".into() });
         assert_eq!(parse_reset_time("nothing here"), None);
+    }
+
+    #[test]
+    fn characters_that_grow_in_lower_case_do_not_shift_the_reset_time() {
+        assert_eq!(parse_reset_time("İİİ limit Resets é3pm").as_deref(), Some("é3pm"));
+        assert_eq!(parse_reset_time("İİİİİİİ resets"), None);
     }
 
     #[test]

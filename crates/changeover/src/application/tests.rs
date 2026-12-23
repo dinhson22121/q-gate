@@ -397,3 +397,41 @@ async fn a_change_stuck_applying_is_failed_after_its_deadline_and_grace() {
     assert!(job.reason.unwrap().contains("stopped while applying"));
     assert!(!f.activity.is_paused());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_tick_or_a_cancel_racing_with_a_request_never_reopens_the_queue() {
+    let f = Arc::new(fixture());
+    let _running = f.activity.begin().await;
+    for _ in 0..300 {
+        let start = Arc::new(tokio::sync::Barrier::new(3));
+        let spawn = |action: u8| {
+            let (f, start) = (f.clone(), start.clone());
+            tokio::spawn(async move {
+                start.wait().await;
+                match action {
+                    0 => drop(f.service.request(import()).await),
+                    1 => f.service.tick().await.unwrap(),
+                    _ => drop(f.service.cancel().await),
+                }
+            })
+        };
+        for task in [spawn(0), spawn(1), spawn(2)] {
+            task.await.unwrap();
+        }
+        let pending = f.jobs.active().unwrap().is_some();
+        assert_eq!(f.activity.is_paused(), pending, "the queue is closed exactly while a change waits");
+        drop(f.service.cancel().await);
+    }
+}
+
+#[tokio::test]
+async fn finishing_a_change_leaves_the_queue_closed_for_the_next_one() {
+    let f = fixture();
+    let running = f.activity.begin().await;
+    f.service.request(import()).await.unwrap();
+    let first = f.service.cancel().await.unwrap();
+    f.service.request(import()).await.unwrap();
+    f.service.resume_after(&first);
+    assert!(f.activity.is_paused());
+    drop(running);
+}
