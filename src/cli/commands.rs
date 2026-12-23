@@ -6,7 +6,7 @@ use anyhow::{Context, Result, bail};
 
 use super::args::{AuthAction, OutputFormat, ReposAction, ReviewArgs, SecretKind};
 use super::pipeline::{AppContext, ReviewPipeline, ReviewRequest};
-use super::render::{DisplayFilter, TerminalView, render_json, render_terminal};
+use super::render::{DisplayFilter, TerminalView, render_json, render_terminal, terminal_safe};
 use super::serve::{REPOS_FILE, repo_source, resolve_base_target};
 use super::tickets::build_source;
 use super::{EXIT_GATE_FAILED, EXIT_OK};
@@ -15,7 +15,7 @@ use qgate_review::application::ReviewProgress;
 use qgate_review::infrastructure::local_git::{DiffTarget, discover_root};
 use qgate_review::infrastructure::snapshot::resolve_commit;
 use qgate_settings::application::{CredentialName, delete_secret, store_secret};
-use qgate_tickets::application::{TicketKey, TicketSource};
+use qgate_tickets::application::{Ticket, TicketKey, TicketSource};
 use qgate_watch::application::ports::{RepoRegistry, RepoSource};
 use qgate_watch::infrastructure::toml_registry::TomlRepoRegistry;
 
@@ -137,34 +137,41 @@ pub async fn fetch_ticket(context: Arc<AppContext>, key: String) -> Result<ExitC
     let source = build_source(&server.jira, &context.store)
         .context("building the Jira source (check [jira] provider in the server config)")?;
     let ticket = source.fetch(&ticket_key).await.context("fetching the ticket from Jira")?;
-    println!("Key:     {}", ticket.key);
-    println!("Title:   {}", ticket.title);
-    if let Some(status) = &ticket.status {
-        println!("Status:  {status}");
-    }
-    if let Some(issue_type) = &ticket.issue_type {
-        println!("Type:    {issue_type}");
-    }
-    if let Some(url) = &ticket.url {
-        println!("URL:     {url}");
-    }
-    if ticket.criteria.is_empty() {
-        println!("Acceptance criteria: (none)");
-    } else {
-        println!("Acceptance criteria ({}):", ticket.criteria.len());
-        for criterion in &ticket.criteria {
-            println!("  - {criterion}");
-        }
-    }
-    for link in &ticket.design_links {
-        println!("Design:  {link}");
-    }
+    print!("{}", terminal_safe(&render_ticket(&ticket), false));
     Ok(ExitCode::from(EXIT_OK))
+}
+
+fn render_ticket(ticket: &Ticket) -> String {
+    let mut lines = vec![format!("Key:     {}", ticket.key), format!("Title:   {}", ticket.title)];
+    lines.extend(ticket.status.iter().map(|status| format!("Status:  {status}")));
+    lines.extend(ticket.issue_type.iter().map(|issue_type| format!("Type:    {issue_type}")));
+    lines.extend(ticket.url.iter().map(|url| format!("URL:     {url}")));
+    if ticket.criteria.is_empty() {
+        lines.push("Acceptance criteria: (none)".into());
+    } else {
+        lines.push(format!("Acceptance criteria ({}):", ticket.criteria.len()));
+        lines.extend(ticket.criteria.iter().map(|criterion| format!("  - {criterion}")));
+    }
+    lines.extend(ticket.design_links.iter().map(|link| format!("Design:  {link}")));
+    lines.join("\n") + "\n"
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_ticket_is_printed_with_the_fields_it_has() {
+        let mut ticket = Ticket::new(TicketKey::parse("KAN-1").unwrap(), "Export");
+        assert_eq!(render_ticket(&ticket), "Key:     KAN-1\nTitle:   Export\nAcceptance criteria: (none)\n");
+        ticket.status = Some("Open".into());
+        ticket.criteria = vec!["CSV has a header".into()];
+        ticket.design_links = vec!["https://design.example/1".into()];
+        let text = render_ticket(&ticket);
+        assert!(text.contains("Status:  Open\n"));
+        assert!(text.contains("Acceptance criteria (1):\n  - CSV has a header\n"));
+        assert!(text.ends_with("Design:  https://design.example/1\n"));
+    }
 
     #[test]
     fn secret_kinds_map_to_credentials() {

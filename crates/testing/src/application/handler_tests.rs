@@ -56,6 +56,8 @@ async fn read_tools_work_inside_the_snapshot() {
     let read = h.call(READ_FILE, json!({ "path": "calc/calc.go", "start_line": 3, "end_line": 4 })).await;
     assert!(!read.is_error);
     assert_eq!(read.content, "calc/calc.go (lines 3-4 of 5)\n3\tfunc Add(a, b int) int {\n4\t\treturn a - b\n");
+    let past_the_end = h.call(READ_FILE, json!({ "path": "calc/calc.go", "start_line": usize::MAX })).await;
+    assert!(!past_the_end.is_error);
     let found = h.call(SEARCH, json!({ "pattern": "return a", "glob": "**/*.go" })).await;
     assert_eq!(found.content, "calc/calc.go:4: return a - b");
     assert_eq!(h.call(SEARCH, json!({ "pattern": "zzz" })).await.content, "no matches");

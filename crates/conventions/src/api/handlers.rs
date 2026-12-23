@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use super::RulebookApiState;
 use crate::application::ConventionsError;
 use crate::domain::rulebook::{RuleRef, RuleStatus, TeamRule};
+use crate::domain::scope::invalid_glob;
 
 const DECISION_HINT: &str = "body must be {\"status\": \"approved\" | \"rejected\" | \"proposed\"}";
 const TEAM_RULE_HINT: &str = "body must be {\"title\": string, \"description\": string, \"scope_globs\"?: string[], \"status\"?: string, \"replaces\"?: {\"id\": string, \"title\": string}}";
@@ -137,11 +138,16 @@ pub(super) fn parse_team_rule(body: &Bytes) -> Result<TeamRule, ApiError> {
             RuleStatus::parse(raw).ok_or_else(|| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, TEAM_RULE_HINT))?
         }
     };
+    let scope_globs: Vec<String> =
+        parsed.scope_globs.into_iter().map(|g| g.trim().to_string()).filter(|g| !g.is_empty()).collect();
+    if let Some(glob) = invalid_glob(&scope_globs) {
+        return Err(ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, &format!("invalid file pattern: {glob}")));
+    }
     Ok(TeamRule {
         replaces: parsed.replaces.map(|r| RuleRef { id: r.id, title: r.title }),
         title: title.to_string(),
         description: description.to_string(),
-        scope_globs: parsed.scope_globs.into_iter().map(|g| g.trim().to_string()).filter(|g| !g.is_empty()).collect(),
+        scope_globs,
         status,
     })
 }

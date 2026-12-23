@@ -203,7 +203,7 @@ fn requirements_body(
             out,
             "\nNOTE: the change was truncated to fit the size limit. Parts of these files are not shown: {}. \
              Answer unclear for any criterion you cannot judge from what is shown.\n",
-            omitted.join(", ")
+            omitted.iter().map(|path| escape_attr(path)).collect::<Vec<_>>().join(", ")
         );
     }
     (out, omitted)

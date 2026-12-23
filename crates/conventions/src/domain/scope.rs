@@ -2,6 +2,10 @@ use globset::{Glob, GlobSet, GlobSetBuilder};
 
 use super::rulebook::Rule;
 
+pub fn invalid_glob(patterns: &[String]) -> Option<&str> {
+    patterns.iter().map(String::as_str).find(|pattern| Glob::new(pattern).is_err())
+}
+
 fn globset(patterns: &[String]) -> Option<GlobSet> {
     let mut builder = GlobSetBuilder::new();
     let mut any = false;

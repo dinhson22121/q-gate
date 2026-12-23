@@ -5,8 +5,8 @@ use futures::future::BoxFuture;
 use serde::Deserialize;
 
 use super::common::{
-    SuiteExec, finish, is_dir, is_file, line_of, read_small, read_source, regex_escape, relative, shell_quote, strings,
-    unique_name,
+    SuiteExec, finish, is_dir, is_file, is_inside, line_of, read_small, read_source, regex_escape, relative,
+    shell_quote, strings, unique_name,
 };
 use crate::application::{ImpactError, TestSuite};
 use crate::domain::{PACKAGE_LEVEL, TestKey, TestOutcome, TestResult, TestRun};
@@ -103,7 +103,7 @@ impl NodeSuite {
         if only.is_empty() || only.iter().any(|k| k.test == PACKAGE_LEVEL) {
             return argv;
         }
-        let mut files: Vec<String> = only.iter().map(|k| k.package.clone()).collect();
+        let mut files: Vec<String> = only.iter().map(|k| k.package.clone()).filter(|p| is_inside(p)).collect();
         files.sort();
         files.dedup();
         argv.extend(files);
@@ -160,7 +160,7 @@ impl TestSuite for NodeSuite {
 
     fn locate(&self, root: &Path, key: &TestKey) -> Option<(String, u32)> {
         let path = root.join(&key.package);
-        if !is_file(&path) {
+        if !is_inside(&key.package) || !is_file(&path) {
             return None;
         }
         let words: Vec<&str> = key.test.split_whitespace().collect();
@@ -275,5 +275,10 @@ mod tests {
         assert_eq!(jest.reproduce_command(root.path(), &TestKey::new("jest", PACKAGE_LEVEL)), "npx jest");
         assert_eq!(jest.locate(root.path(), &key), Some(("src/cart.test.ts".into(), 2)));
         assert_eq!(jest.locate(root.path(), &TestKey::new("gone.ts", "x")), None);
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        for path in [outside.path().to_str().unwrap(), "../src/cart.test.ts", "--config=x.js"] {
+            assert_eq!(jest.locate(root.path(), &TestKey::new(path, "x")), None, "{path}");
+            assert!(!jest.argv("report.json", &[TestKey::new(path, "x")]).contains(&path.to_string()), "{path}");
+        }
     }
 }

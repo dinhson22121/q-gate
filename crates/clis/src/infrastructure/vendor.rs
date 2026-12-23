@@ -443,6 +443,7 @@ pub fn extract_tar_gz_binary(
             }
             out.flush().map_err(|e| CliError::Io(e.to_string()))?;
             extracted = true;
+            break;
         }
     }
 

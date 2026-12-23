@@ -1,10 +1,12 @@
+use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use super::fingerprint::current_provenance;
+use super::clis_wiring::cli_kind_for;
 use super::pipeline::AppContext;
 use super::serve::repo_source;
 use super::{EXIT_ERROR, EXIT_OK};
+use qgate_clis::domain::CliKind;
 use qgate_history::application::RunProvenance;
 use qgate_watch::application::ports::RepoSource;
 
@@ -37,7 +39,7 @@ pub async fn doctor(context: &AppContext) -> ExitCode {
         Line { level: Level::Ok, text: format!("config dir {}", context.paths.config_dir.display()) },
         Line { level: Level::Ok, text: format!("data dir {}", context.paths.data_dir.display()) },
     ];
-    lines.push(claude_line(context).await);
+    lines.push(cli_line(context).await);
     lines.extend(provenance_lines(context).await);
     if context.server().jira.enabled {
         lines.push(Line { level: Level::Ok, text: "jira provider: Atlassian Remote MCP (OAuth)".into() });
@@ -64,14 +66,7 @@ pub async fn doctor(context: &AppContext) -> ExitCode {
 
 async fn provenance_lines(context: &AppContext) -> Vec<Line> {
     let model = context.server().llm.model;
-    let provenance = match context.resolve_active_cli() {
-        Ok(pinned) => crate::cli::fingerprint::provenance_for(&model, pinned.cli.as_str(), &pinned.version),
-        Err(_) => {
-            let bin = context.cli_config("", "").claude_bin;
-            current_provenance(&model, "claude", &bin).await
-        }
-    };
-    provenance_lines_for(&provenance)
+    provenance_lines_for(&context.provenance(&model).await)
 }
 
 fn provenance_lines_for(provenance: &RunProvenance) -> Vec<Line> {
@@ -82,23 +77,30 @@ fn provenance_lines_for(provenance: &RunProvenance) -> Vec<Line> {
     ]
 }
 
-async fn claude_line(context: &AppContext) -> Line {
-    probe_claude(&context.cli_config("", "").claude_bin).await
+async fn cli_line(context: &AppContext) -> Line {
+    let cli = cli_kind_for(context.server().llm.provider);
+    let bin = match cli {
+        CliKind::Claude => context.cli_config("", "").claude_bin,
+        CliKind::Agy => context.agy_config("").agy_bin,
+    };
+    probe_cli(cli, &bin).await
 }
 
-async fn probe_claude(bin: &std::path::Path) -> Line {
+async fn probe_cli(cli: CliKind, bin: &Path) -> Line {
+    let name = cli.as_str();
+    let (login, install) = match cli {
+        CliKind::Claude => ("log in with `claude login` or set CLAUDE_CODE_OAUTH_TOKEN", "install Claude Code"),
+        CliKind::Agy => ("log in with `qgate-agy-login`", "install it in Settings"),
+    };
     let run = tokio::process::Command::new(bin).arg("--version").kill_on_drop(true).output();
     match tokio::time::timeout(PROBE_TIMEOUT, run).await {
         Ok(Ok(output)) if output.status.success() => {
             let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            Line {
-                level: Level::Ok,
-                text: format!("claude CLI {version} (log in with `claude login` or set CLAUDE_CODE_OAUTH_TOKEN)"),
-            }
+            Line { level: Level::Ok, text: format!("{name} CLI {version} ({login})") }
         }
         _ => Line {
             level: Level::Fail,
-            text: format!("claude CLI not found at `{}` (install Claude Code or set llm.claude_bin)", bin.display()),
+            text: format!("{name} CLI not found at `{}` ({install} or set llm.{name}_bin)", bin.display()),
         },
     }
 }
@@ -143,15 +145,17 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn claude_probe_fails_for_a_missing_binary_and_passes_for_a_working_one() {
-        let missing = probe_claude(std::path::Path::new("/definitely/missing/claude")).await;
+    async fn cli_probe_fails_for_a_missing_binary_and_passes_for_a_working_one() {
+        let missing = probe_cli(CliKind::Claude, Path::new("/definitely/missing/claude")).await;
         assert_eq!(missing.level, Level::Fail);
         assert!(missing.text.contains("llm.claude_bin"));
         let dir = tempfile::tempdir().unwrap();
         let fake = dir.path().join("claude");
         std::fs::write(&fake, "#!/bin/sh\necho '9.9.9 (Claude Code)'\n").unwrap();
         std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        let found = probe_claude(&fake).await;
+        let agy = probe_cli(CliKind::Agy, Path::new("/definitely/missing/agy")).await;
+        assert!(agy.text.starts_with("agy CLI not found") && agy.text.contains("llm.agy_bin"));
+        let found = probe_cli(CliKind::Claude, &fake).await;
         assert_eq!(found.level, Level::Ok);
         assert!(found.text.contains("9.9.9") && found.text.contains("CLAUDE_CODE_OAUTH_TOKEN"));
     }

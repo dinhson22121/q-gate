@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use chrono::{DateTime, Utc};
 
 const MAX_VALUE_LEN: usize = 80;
@@ -248,8 +250,14 @@ impl StemMatcher {
 }
 
 fn matches_from(parts: &[Matcher], text: &str) -> bool {
-    let Some((first, rest)) = parts.split_first() else { return text.is_empty() };
-    candidate_lengths(first, text).into_iter().any(|len| matches_from(rest, &text[len..]))
+    let mut reached = BTreeSet::from([0]);
+    for part in parts {
+        reached = reached
+            .into_iter()
+            .flat_map(|at| candidate_lengths(part, &text[at..]).into_iter().map(move |len| at + len))
+            .collect();
+    }
+    reached.contains(&text.len())
 }
 
 fn candidate_lengths(matcher: &Matcher, text: &str) -> Vec<usize> {

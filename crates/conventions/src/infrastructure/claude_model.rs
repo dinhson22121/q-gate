@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::application::{CheckRequest, ConventionsError, DraftRequest, RuleModel, ViolationDraft};
 use crate::domain::rulebook::{FileLine, MAX_RULES, Rule, RuleDraft, RuleKind};
 use crate::domain::sources::SourceFile;
-use qgate_llm::{LlmError, StructuredModel};
+use qgate_llm::{LlmError, StructuredModel, escape_tags};
 
 pub const BUILD_SYSTEM_PROMPT: &str = r#"You derive the engineering rules of one software repository so that later code changes can be checked against them automatically. You are given the repository's rule sources (agent instructions, contributing guides, architecture decision records, lint configurations), its directory layout, and a sample of its source code with line numbers.
 
@@ -64,27 +64,6 @@ fn escape_attr(value: &str) -> String {
     value.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-fn escape_tags(text: &str, tags: &[&str]) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find('<') {
-        let after = &rest[at + 1..];
-        out.push_str(&rest[..at]);
-        out.push_str(if opens_or_closes(after, tags) { "&lt;" } else { "<" });
-        rest = after;
-    }
-    out.push_str(rest);
-    out
-}
-
-fn opens_or_closes(after: &str, tags: &[&str]) -> bool {
-    let name = after.strip_prefix('/').unwrap_or(after);
-    tags.iter().any(|tag| {
-        name.get(..tag.len()).is_some_and(|found| found.eq_ignore_ascii_case(tag))
-            && name[tag.len()..].chars().next().is_none_or(|c| c == '>' || c == '/' || c.is_whitespace())
-    })
-}
-
 fn numbered(file: &SourceFile, tag: &str, out: &mut String) {
     let _ = writeln!(out, "<{tag} path=\"{}\">", escape_attr(&file.path));
     for (number, line) in (1u32..).zip(file.content.lines()) {
@@ -100,7 +79,7 @@ pub(crate) fn build_user_message(request: &DraftRequest) -> String {
     }
     out.push_str("</languages>\n<layout>\n");
     for dir in &request.layout {
-        let _ = writeln!(out, "{dir}/");
+        let _ = writeln!(out, "{}/", escape_tags(&dir.replace(['\n', '\r'], " "), &["layout"]));
     }
     out.push_str("</layout>\n");
     for source in &request.sources {

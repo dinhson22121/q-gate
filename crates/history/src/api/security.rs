@@ -7,18 +7,9 @@ use axum::response::IntoResponse;
 
 use super::DashboardState;
 use super::handlers::error_body;
+pub(super) use qgate_web::normalize_host;
 
 const CSP: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-
-pub(super) fn normalize_host(raw: &str) -> String {
-    let raw = raw.trim();
-    let host = match raw.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or_default(),
-        None if raw.matches(':').count() > 1 => raw,
-        None => raw.split(':').next().unwrap_or_default(),
-    };
-    host.trim_end_matches('.').to_ascii_lowercase()
-}
 
 pub(super) async fn check_host(State(state): State<DashboardState>, request: Request, next: Next) -> Response<Body> {
     let host = request

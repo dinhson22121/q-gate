@@ -40,12 +40,54 @@ impl Language {
 }
 
 const SOURCE_EXTENSIONS: &[&str] = &[
-    "sh", "bash", "zsh", "ps1", "bat", "kt", "kts", "scala", "groovy", "gradle", "c", "h", "cc", "cpp", "hpp", "cs",
-    "php", "rb", "swift", "m", "mm", "dart", "lua", "pl", "sql", "vue", "svelte", "html", "css", "scss", "yml", "yaml",
-    "toml", "tf",
+    "sh",
+    "bash",
+    "zsh",
+    "ps1",
+    "bat",
+    "kt",
+    "kts",
+    "scala",
+    "groovy",
+    "gradle",
+    "c",
+    "h",
+    "cc",
+    "cpp",
+    "hpp",
+    "cs",
+    "php",
+    "rb",
+    "swift",
+    "m",
+    "mm",
+    "dart",
+    "lua",
+    "pl",
+    "sql",
+    "vue",
+    "svelte",
+    "html",
+    "css",
+    "scss",
+    "yml",
+    "yaml",
+    "toml",
+    "tf",
+    "tfvars",
+    "hcl",
+    "json",
+    "xml",
+    "cmd",
+    "cmake",
+    "nix",
+    "zig",
+    "dockerfile",
 ];
 
-const SOURCE_FILE_NAMES: &[&str] = &["dockerfile", "makefile", "jenkinsfile"];
+const SOURCE_FILE_NAMES: &[&str] = &["dockerfile", "makefile", "jenkinsfile", "gemfile", "rakefile", "cmakelists.txt"];
+
+const DOCKERFILE_PREFIX: &str = "dockerfile.";
 
 pub fn is_source_path(path: &str) -> bool {
     if Language::from_path(path) != Language::Other {
@@ -53,6 +95,7 @@ pub fn is_source_path(path: &str) -> bool {
     }
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     SOURCE_FILE_NAMES.contains(&name.as_str())
+        || name.starts_with(DOCKERFILE_PREFIX)
         || name.rsplit_once('.').is_some_and(|(_, extension)| SOURCE_EXTENSIONS.contains(&extension))
 }
 
@@ -62,7 +105,18 @@ mod tests {
 
     #[test]
     fn source_paths_cover_code_scripts_and_build_files_but_not_assets() {
-        for path in ["a.js", "src/Main.KT", "run.sh", "q.sql", "docker/Dockerfile", "Makefile", ".github/ci.yml"] {
+        for path in [
+            "a.js",
+            "src/Main.KT",
+            "run.sh",
+            "q.sql",
+            "docker/Dockerfile",
+            "Makefile",
+            ".github/ci.yml",
+            "Dockerfile.dev",
+            "package.json",
+            "CMakeLists.txt",
+        ] {
             assert!(is_source_path(path), "{path}");
         }
         for path in ["logo.png", "font.woff2", "notes.txt", "data.bin", "sh", "dir.sh/blob"] {

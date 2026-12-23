@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
@@ -114,7 +114,16 @@ pub fn read_source(path: &Path) -> Option<String> {
     read_small(path, MAX_SOURCE_BYTES)
 }
 
+pub fn is_inside(rel: &str) -> bool {
+    let mut parts = Path::new(rel).components();
+    !rel.starts_with('-') && !rel.is_empty() && parts.all(|c| matches!(c, Component::Normal(_)))
+}
+
 pub fn walk_files(root: &Path, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    walk_files_outside(root, &[], keep)
+}
+
+pub fn walk_files_outside(root: &Path, skipped: &[&str], keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut stack = vec![(root.to_path_buf(), 0usize)];
     let mut seen = 0usize;
@@ -127,7 +136,7 @@ pub fn walk_files(root: &Path, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
             }
             let Ok(kind) = entry.file_type() else { continue };
             let path = entry.path();
-            if kind.is_dir() && depth < MAX_WALK_DEPTH && !is_skipped(&path) {
+            if kind.is_dir() && depth < MAX_WALK_DEPTH && !is_skipped(&path, skipped) {
                 stack.push((path, depth + 1));
             } else if kind.is_file() && keep(&path) {
                 found.push(path);
@@ -138,8 +147,8 @@ pub fn walk_files(root: &Path, keep: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
     found
 }
 
-fn is_skipped(dir: &Path) -> bool {
-    dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIPPED_DIRS.contains(&n))
+fn is_skipped(dir: &Path, more: &[&str]) -> bool {
+    dir.file_name().and_then(|n| n.to_str()).is_some_and(|n| SKIPPED_DIRS.contains(&n) || more.contains(&n))
 }
 
 pub fn fresh_reports(root: &Path, since: SystemTime, keep: impl Fn(&Path) -> bool) -> Vec<String> {

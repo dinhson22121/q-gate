@@ -115,10 +115,11 @@ pub(super) async fn get_ticket(State(state): State<DashboardState>, Path(key): P
 }
 
 fn export_filename(repo: &str, sha7: &str, id: i64) -> String {
-    let safe: String =
-        repo.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
-    let tag = if sha7.is_empty() { format!("run{id}") } else { sha7.to_string() };
-    format!("qgate-review-{safe}-{tag}.md")
+    let safe = |text: &str| -> String {
+        text.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect()
+    };
+    let tag = if sha7.is_empty() { format!("run{id}") } else { safe(sha7) };
+    format!("qgate-review-{}-{tag}.md", safe(repo))
 }
 
 pub(super) async fn export_run(State(state): State<DashboardState>, Path(id): Path<String>) -> Response {

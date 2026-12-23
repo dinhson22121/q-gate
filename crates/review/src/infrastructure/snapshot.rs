@@ -66,6 +66,7 @@ pub async fn export_commit(repo: &Path, sha: &str, parent: &Path) -> Result<Snap
         bail!("invalid commit sha '{sha}'");
     }
     std::fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
+    let parent = &parent.canonicalize().with_context(|| format!("cannot open {}", parent.display()))?;
     let dir = tempfile::Builder::new()
         .prefix(SNAPSHOT_PREFIX)
         .tempdir_in(parent)

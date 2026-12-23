@@ -133,7 +133,7 @@ fn render_config(boundaries: &[ImportBoundary], module: Option<&str>) -> String 
         if denied.is_empty() {
             continue;
         }
-        yaml.push_str(&format!("        {}:\n          files:\n", boundary.id));
+        yaml.push_str(&format!("        {}:\n          files:\n", quote(&boundary.id)));
         for glob in &boundary.scope_globs {
             yaml.push_str(&format!("            - {}\n", quote(&absolute_glob(glob))));
         }
@@ -187,7 +187,9 @@ mod tests {
     fn config_has_only_depguard_and_resolves_the_module() {
         let yaml = render_config(&[boundary()], Some("example.com/app"));
         assert!(yaml.contains("default: none"));
-        assert!(yaml.contains("        domain-purity:\n          files:\n            - \"**/internal/domain/**\"\n"));
+        assert!(
+            yaml.contains("        \"domain-purity\":\n          files:\n            - \"**/internal/domain/**\"\n")
+        );
         assert!(
             yaml.contains("- pkg: \"example.com/app/internal/infra\"\n              desc: \"Pure \\\"domain\\\"\"")
         );

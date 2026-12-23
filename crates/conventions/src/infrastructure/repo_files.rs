@@ -9,6 +9,7 @@ use crate::domain::sources::is_ignored_path;
 
 const MAX_FILES: usize = 50_000;
 const MAX_WALK_DEPTH: usize = 12;
+const MAX_GIT_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(60);
 const GIT_POLL: Duration = Duration::from_millis(5);
 const GIT_ARGS: &[&str] = &[
@@ -34,10 +35,10 @@ fn repository(err: impl std::fmt::Display) -> ConventionsError {
 
 fn stdout_within(mut command: Command, limit: Duration) -> Option<Vec<u8>> {
     let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
+    let stdout = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        stdout.read_to_end(&mut bytes).map(|_| bytes)
+        stdout.take(MAX_GIT_OUTPUT_BYTES).read_to_end(&mut bytes).map(|_| bytes)
     });
     let deadline = Instant::now() + limit;
     let status = loop {

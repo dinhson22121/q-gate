@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::application::{Costed, EvalError, RuleCaseModel};
 use crate::domain::eval_base::CodeFile;
 use crate::domain::rule_case::{LearnedRule, MAX_CASE_LINES, RuleCaseDraft};
-use qgate_llm::StructuredModel;
+use qgate_llm::{StructuredModel, escape_tags};
 
 const PROMPT: &str = r#"You write test cases that measure whether a code reviewer catches violations of a repository's rules. For each rule in `rules` write one case with two new files that would fit in this repository:
 - the breaking file clearly breaks that rule in exactly one place and follows every other rule shown;
@@ -41,7 +41,8 @@ fn message(rules: &[LearnedRule], files: &[CodeFile]) -> String {
     let mut out = String::new();
     for file in files {
         let ending = if file.content.ends_with('\n') { "" } else { "\n" };
-        let _ = write!(out, "<file path=\"{}\">\n{}{ending}</file>\n", escape(&file.path), file.content);
+        let content = escape_tags(&file.content, &["file", "rules"]);
+        let _ = write!(out, "<file path=\"{}\">\n{content}{ending}</file>\n", escape(&file.path));
     }
     out.push_str("<rules>\n");
     for (number, rule) in (1..).zip(rules) {
