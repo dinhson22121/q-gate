@@ -1,16 +1,21 @@
 use std::sync::Arc;
 
 use super::error::EvidenceError;
-use super::ports::EnvironmentStore;
+use super::ports::{EnvironmentAuthStore, EnvironmentStore};
 use crate::domain::environment::{Environment, EnvironmentDraft, UNSAVED_ID};
 
 pub struct ManageEnvironments {
     store: Arc<dyn EnvironmentStore>,
+    logins: Option<Arc<dyn EnvironmentAuthStore>>,
 }
 
 impl ManageEnvironments {
     pub fn new(store: Arc<dyn EnvironmentStore>) -> Self {
-        Self { store }
+        Self { store, logins: None }
+    }
+
+    pub fn with_logins(self, logins: Arc<dyn EnvironmentAuthStore>) -> Self {
+        Self { logins: Some(logins), ..self }
     }
 
     pub fn list(&self) -> Result<Vec<Environment>, EvidenceError> {
@@ -38,6 +43,9 @@ impl ManageEnvironments {
 
     pub fn delete(&self, id: i64) -> Result<(), EvidenceError> {
         self.ensure_exists(id)?;
+        if let Some(logins) = &self.logins {
+            logins.delete(id)?;
+        }
         self.store.delete(id)
     }
 

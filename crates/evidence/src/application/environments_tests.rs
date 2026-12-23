@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 
 use super::*;
+use crate::domain::auth::{AccountStatus, FlowSecrets};
 use crate::domain::environment::{EnvironmentError, EnvironmentKind};
 
 #[derive(Default)]
@@ -36,6 +37,35 @@ impl EnvironmentStore for MemoryStore {
         let before = rows.len();
         rows.retain(|environment| environment.id() != id);
         if rows.len() == before { Err(EvidenceError::NotFound) } else { Ok(()) }
+    }
+}
+
+#[derive(Default)]
+struct MemoryLogins {
+    ids: Mutex<Vec<i64>>,
+    broken: bool,
+}
+
+impl EnvironmentAuthStore for MemoryLogins {
+    fn get_status(&self, env_id: i64) -> Result<AccountStatus, EvidenceError> {
+        Ok(AccountStatus { configured: self.ids.lock().unwrap().contains(&env_id), username: None })
+    }
+
+    fn load_secrets(&self, _env_id: i64) -> Result<Option<FlowSecrets>, EvidenceError> {
+        Ok(None)
+    }
+
+    fn save(&self, env_id: i64, _username: &str, _password: &str) -> Result<AccountStatus, EvidenceError> {
+        self.ids.lock().unwrap().push(env_id);
+        self.get_status(env_id)
+    }
+
+    fn delete(&self, env_id: i64) -> Result<(), EvidenceError> {
+        if self.broken {
+            return Err(EvidenceError::Storage("credentials are locked".into()));
+        }
+        self.ids.lock().unwrap().retain(|id| *id != env_id);
+        Ok(())
     }
 }
 
@@ -99,4 +129,25 @@ fn invalid_drafts_name_their_field() {
         error,
         EvidenceError::Invalid(EnvironmentError { field: "name", message: "must be 1-60 characters".into() })
     );
+}
+
+#[test]
+fn deleting_an_environment_deletes_its_login_only() {
+    let logins = Arc::new(MemoryLogins::default());
+    let service = service().with_logins(logins.clone());
+    let (dev, qa) = (service.create(draft("Dev")).unwrap(), service.create(draft("Qa")).unwrap());
+    logins.save(dev.id(), "tester", "secret").unwrap();
+    logins.save(qa.id(), "tester", "secret").unwrap();
+    service.delete(dev.id()).unwrap();
+    assert!(!logins.get_status(dev.id()).unwrap().configured);
+    assert!(logins.get_status(qa.id()).unwrap().configured);
+}
+
+#[test]
+fn an_environment_stays_when_its_login_cannot_be_deleted() {
+    let logins = Arc::new(MemoryLogins { broken: true, ..MemoryLogins::default() });
+    let service = service().with_logins(logins);
+    let dev = service.create(draft("Dev")).unwrap();
+    assert!(matches!(service.delete(dev.id()), Err(EvidenceError::Storage(_))));
+    assert_eq!(service.list().unwrap(), [dev]);
 }

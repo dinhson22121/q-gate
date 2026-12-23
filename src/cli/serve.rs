@@ -114,9 +114,9 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         .with_token(token.clone());
     let feedback_store = Arc::new(SqliteFeedbackStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?);
     let eval_store = Arc::new(SqliteEvalStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?);
-    let environments = Arc::new(ManageEnvironments::new(Arc::new(SqliteEnvironmentStore::open(
-        context.paths.data_dir.join(HISTORY_DB_FILE),
-    )?)));
+    let evidence_auth = Arc::new(CredentialEvidenceAuthStore::new(settings_deps.credential_store()));
+    let environment_store = Arc::new(SqliteEnvironmentStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?);
+    let environments = Arc::new(ManageEnvironments::new(environment_store).with_logins(evidence_auth.clone()));
     let evidence_run_store = Arc::new(SqliteRunStore::open(context.paths.data_dir.join(HISTORY_DB_FILE))?);
     let evidence_folder = Arc::new(FsEvidenceFolder::from_env());
     let evidence_runs = Arc::new(RecordRuns::new(evidence_run_store.clone(), evidence_folder.clone()));
@@ -131,7 +131,6 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         &context.paths.data_dir.join(HISTORY_DB_FILE),
     )?;
     let _ = evidence_retention.sweep(chrono::Utc::now());
-    let evidence_auth = Arc::new(CredentialEvidenceAuthStore::new(settings_deps.credential_store()));
     let toolchains_dir = std::env::var_os("QGATE_TOOLCHAINS_DIR")
         .filter(|v| !v.is_empty())
         .map_or_else(|| PathBuf::from("/toolchains"), PathBuf::from);

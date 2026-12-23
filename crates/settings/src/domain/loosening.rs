@@ -10,6 +10,7 @@ pub fn config_loosenings(old: &ServerConfig, new: &ServerConfig) -> Vec<String> 
     let switches = [
         ("watch.enabled", old.watch.enabled, new.watch.enabled),
         ("watch.review_on_push", old.watch.review_on_push, new.watch.review_on_push),
+        ("watch.run_repo_checks", old.watch.run_repo_checks, new.watch.run_repo_checks),
         ("jira.enabled", old.jira.enabled, new.jira.enabled),
         ("figma.enabled", old.figma.enabled, new.figma.enabled),
         ("quality.enabled", old.quality.enabled, new.quality.enabled),
@@ -36,6 +37,12 @@ pub fn config_loosenings(old: &ServerConfig, new: &ServerConfig) -> Vec<String> 
         if before == FailAction::Block && after == FailAction::Warn {
             found.push(format!("{name} relaxed from block to warn"));
         }
+    }
+    for language in old.agents.tests.languages.iter().filter(|l| !new.agents.tests.languages.contains(l)) {
+        found.push(format!("agents.tests.languages no longer covers {language:?}").to_lowercase());
+    }
+    for check in old.figma.checks.iter().filter(|check| !new.figma.checks.contains(check)) {
+        found.push(format!("figma.checks no longer includes {check:?}").to_lowercase());
     }
     for check in old.figma.block_on.iter().filter(|check| !new.figma.block_on.contains(check)) {
         found.push(format!("figma.block_on no longer blocks on {check:?}").to_lowercase());
@@ -128,7 +135,11 @@ pub fn gate_loosenings(old: &GateConfig, new: &GateConfig) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::agents::DesignCheck;
+    use std::collections::BTreeSet;
+
+    use serde_json::Value;
+
+    use super::super::agents::{DesignCheck, TestLanguage};
     use super::*;
     use qgate_review::application::{Category, Confidence, Severity};
 
@@ -181,6 +192,120 @@ mod tests {
             assert_eq!(found.len(), 1, "{expected}: {found:?}");
             assert!(found[0].contains(expected), "{expected}: {found:?}");
         }
+    }
+
+    const REPORTED: &[&str] = &[
+        "agents.architecture.enabled",
+        "agents.architecture.on_violation",
+        "agents.enabled",
+        "agents.tests.enabled",
+        "agents.tests.languages",
+        "agents.tests.on_fail",
+        "agents.ticket_analyst.enabled",
+        "checks",
+        "figma.block_on",
+        "figma.checks",
+        "figma.enabled",
+        "gate.categories",
+        "gate.fail_on",
+        "gate.fail_on_incomplete",
+        "gate.fail_on_unmet_criteria",
+        "gate.min_confidence",
+        "gate.require_reproduce_for_critical",
+        "gate.unverifiable",
+        "jira.enabled",
+        "quality.enabled",
+        "regression.enabled",
+        "review.guideline_files",
+        "review.guidelines",
+        "review.ignore",
+        "review.max_file_kb",
+        "watch.enabled",
+        "watch.review_on_push",
+        "watch.run_repo_checks",
+    ];
+
+    const NOT_REPORTED: &[&str] = &[
+        "agents.architecture.use_inferred_rules",
+        "agents.effort",
+        "agents.max_parallel",
+        "agents.model",
+        "agents.tests.max_repair_rounds",
+        "agents.tests.max_scenarios",
+        "agents.tests.timeout_secs",
+        "agents.ticket_analyst.cache_ttl_minutes",
+        "agents.ticket_analyst.include_parent_story",
+        "agents.ticket_analyst.qa_link_type",
+        "agents.ticket_analyst.use_description",
+        "changeover.",
+        "dashboard.",
+        "eval.",
+        "figma.api_base_url",
+        "figma.mcp_url",
+        "figma.provider",
+        "jira.ac_field",
+        "jira.base_url",
+        "jira.key_pattern_projects",
+        "jira.mcp",
+        "jira.provider",
+        "learn.",
+        "llm.",
+        "notify.",
+        "output.",
+        "redteam.",
+        "report.",
+        "repos.",
+        "runner.",
+        "watch.base_branch",
+        "watch.max_concurrent_reviews",
+        "watch.poll_interval_secs",
+        "watch.remote",
+    ];
+
+    fn setting_names(value: &Value, prefix: &str, out: &mut BTreeSet<String>) {
+        match value.as_object() {
+            Some(fields) if !fields.is_empty() => {
+                for (name, field) in fields {
+                    let path = if prefix.is_empty() { name.clone() } else { format!("{prefix}.{name}") };
+                    setting_names(field, &path, out);
+                }
+            }
+            _ => {
+                out.insert(prefix.to_string());
+            }
+        }
+    }
+
+    #[test]
+    fn every_setting_is_classified_as_reported_or_not() {
+        let mut names = BTreeSet::new();
+        setting_names(&serde_json::to_value(ServerConfig::default()).unwrap(), "", &mut names);
+        let ignored = |name: &str| NOT_REPORTED.iter().any(|n| name == *n || (n.ends_with('.') && name.starts_with(n)));
+        let unclassified: Vec<&String> =
+            names.iter().filter(|name| !REPORTED.contains(&name.as_str()) && !ignored(name)).collect();
+        assert!(
+            unclassified.is_empty(),
+            "report these in config_loosenings when a change lowers protection, or list them as not reported: {unclassified:?}"
+        );
+        assert!(REPORTED.iter().all(|name| names.contains(*name)), "a reported setting no longer exists");
+    }
+
+    #[test]
+    fn narrower_repository_test_and_design_checks_are_reported() {
+        let mut full = server();
+        full.watch.run_repo_checks = true;
+        full.agents.tests.languages = TestLanguage::ALL.to_vec();
+        full.figma.checks = DesignCheck::ALL.to_vec();
+        let mut narrow = full.clone();
+        narrow.watch.run_repo_checks = false;
+        narrow.agents.tests.languages.truncate(TestLanguage::ALL.len() - 1);
+        narrow.figma.checks.truncate(DesignCheck::ALL.len() - 1);
+        let found = config_loosenings(&full, &narrow);
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert_eq!(found[0], "watch.run_repo_checks turned off");
+        assert!(found[1].starts_with("agents.tests.languages no longer covers"));
+        assert!(found[2].starts_with("figma.checks no longer includes"));
+        assert!(config_loosenings(&narrow, &full).is_empty());
     }
 
     #[test]
