@@ -20,6 +20,8 @@ pub trait RunStore: Send + Sync {
     fn save(&self, run: &EvidenceRun) -> Result<(), EvidenceError>;
     fn get(&self, id: i64) -> Result<Option<EvidenceRun>, EvidenceError>;
     fn list(&self, limit: usize) -> Result<Vec<EvidenceRun>, EvidenceError>;
+    /// The newest runs with an id below `id`, newest first.
+    fn list_before(&self, id: i64, limit: usize) -> Result<Vec<EvidenceRun>, EvidenceError>;
     fn delete(&self, id: i64) -> Result<(), EvidenceError>;
 }
 

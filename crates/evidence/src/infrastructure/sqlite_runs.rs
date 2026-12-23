@@ -102,12 +102,17 @@ impl RunStore for SqliteRunStore {
     }
 
     fn list(&self, limit: usize) -> Result<Vec<EvidenceRun>, EvidenceError> {
+        self.list_before(i64::MAX, limit)
+    }
+
+    fn list_before(&self, id: i64, limit: usize) -> Result<Vec<EvidenceRun>, EvidenceError> {
         let conn = self.lock()?;
         let limit = i64::try_from(limit).map_err(storage)?;
-        let mut stmt =
-            conn.prepare(&format!("SELECT {COLUMNS} FROM evidence_runs ORDER BY id DESC LIMIT ?1")).map_err(storage)?;
+        let mut stmt = conn
+            .prepare(&format!("SELECT {COLUMNS} FROM evidence_runs WHERE id < ?1 ORDER BY id DESC LIMIT ?2"))
+            .map_err(storage)?;
         let rows =
-            stmt.query_map([limit], read_row).map_err(storage)?.collect::<Result<Vec<_>, _>>().map_err(storage)?;
+            stmt.query_map([id, limit], read_row).map_err(storage)?.collect::<Result<Vec<_>, _>>().map_err(storage)?;
         rows.into_iter().map(to_run).collect()
     }
 
@@ -162,6 +167,9 @@ mod tests {
         }
         let ids: Vec<i64> = store.list(2).unwrap().iter().map(EvidenceRun::id).collect();
         assert_eq!(ids, [3, 2]);
+        let older: Vec<i64> = store.list_before(3, 2).unwrap().iter().map(EvidenceRun::id).collect();
+        assert_eq!(older, [2, 1]);
+        assert!(store.list_before(1, 2).unwrap().is_empty());
     }
 
     #[test]
