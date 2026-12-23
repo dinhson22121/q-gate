@@ -183,7 +183,6 @@ mod tests {
             "--rule-learned-fg",
             "--rule-team-bg",
             "--rule-team-fg",
-            "--rule-off-fg",
             "--score-good-fg",
             "--score-warn-fg",
         ] {

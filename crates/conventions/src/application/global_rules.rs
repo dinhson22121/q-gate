@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -17,7 +16,6 @@ static GLOBAL_WRITES: LazyLock<AsyncMutex<()>> = LazyLock::new(AsyncMutex::defau
 pub struct RepositoryRules {
     pub rulebook: Option<Rulebook>,
     pub global: GlobalRules,
-    pub turned_off: HashSet<String>,
 }
 
 pub fn effective_rulebook(store: &dyn RulebookStore, repo: &str) -> Result<Option<Rulebook>, ConventionsError> {
@@ -27,7 +25,7 @@ pub fn effective_rulebook(store: &dyn RulebookStore, repo: &str) -> Result<Optio
         return Ok(None);
     }
     let book = book.unwrap_or_else(|| Rulebook::empty(repo.to_string(), Utc::now()));
-    Ok(Some(global.applied_to(book, &store.turned_off(repo)?)))
+    Ok(Some(global.applied_to(book)))
 }
 
 fn unknown_rule(id: &str) -> ConventionsError {
@@ -38,11 +36,7 @@ impl RulebookService {
     pub async fn effective(&self, root: &Path, refresh_days: u32) -> Result<Rulebook, ConventionsError> {
         let book = self.current(root, refresh_days).await?;
         let store = self.store.clone();
-        blocking(move || {
-            let turned_off = store.turned_off(&book.repo)?;
-            Ok(store.global_rules()?.applied_to(book, &turned_off))
-        })
-        .await
+        blocking(move || Ok(store.global_rules()?.applied_to(book))).await
     }
 
     pub async fn known_rules(&self, repo: &str) -> Result<Option<Rulebook>, ConventionsError> {
@@ -102,15 +96,9 @@ impl RulebookService {
             let (rule, remaining) = book.without_rule(&target).map_err(conflict)?;
             let normalized_title = normalize_title(&rule.title);
             let global = store.global_rules()?.with_shared(&rule).map_err(conflict)?;
-            let shared_id = global.rules.iter().find(|r| normalize_title(&r.title) == normalized_title).map(|r| &r.id);
             let replaced = RuleDecision { normalized_title, status: RuleStatus::Rejected, decided_at: Utc::now() };
-            store.save_shared_rule(SharedRule {
-                global: &global,
-                shared_id: shared_id.map(String::as_str),
-                remaining: &remaining,
-                replaced: &replaced,
-            })?;
-            Ok(RepositoryRules { rulebook: Some(remaining), global, turned_off: store.turned_off(&repo)? })
+            store.save_shared_rule(SharedRule { global: &global, remaining: &remaining, replaced: &replaced })?;
+            Ok(RepositoryRules { rulebook: Some(remaining), global })
         })
         .await
     }
@@ -130,24 +118,6 @@ impl RulebookService {
     pub async fn repository_rules(&self, repo: &str) -> Result<RepositoryRules, ConventionsError> {
         let store = self.store.clone();
         let repo = repo.to_string();
-        blocking(move || {
-            Ok(RepositoryRules {
-                rulebook: store.load(&repo)?,
-                global: store.global_rules()?,
-                turned_off: store.turned_off(&repo)?,
-            })
-        })
-        .await
-    }
-
-    pub async fn set_global_rule_enabled(&self, repo: &str, id: &str, enabled: bool) -> Result<(), ConventionsError> {
-        let _guard = GLOBAL_WRITES.lock().await;
-        let store = self.store.clone();
-        let (repo, id) = (repo.to_string(), id.to_string());
-        blocking(move || {
-            store.global_rules()?.rule(&id).ok_or_else(|| unknown_rule(&id))?;
-            store.set_turned_off(&repo, &id, !enabled)
-        })
-        .await
+        blocking(move || Ok(RepositoryRules { rulebook: store.load(&repo)?, global: store.global_rules()? })).await
     }
 }

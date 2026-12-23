@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -45,7 +45,6 @@ pub struct MemoryStore {
     pub books: Mutex<HashMap<String, Rulebook>>,
     pub decisions: Mutex<HashMap<(String, String), RuleStatus>>,
     pub global: Mutex<GlobalRules>,
-    pub off: Mutex<HashSet<(String, String)>>,
     pub pause_after_load: Mutex<Option<Duration>>,
 }
 
@@ -89,32 +88,12 @@ impl RulebookStore for MemoryStore {
     }
 
     fn save_global_rules(&self, rules: &GlobalRules) -> Result<(), ConventionsError> {
-        self.off.lock().unwrap().retain(|(_, id)| rules.rule(id).is_some());
         *self.global.lock().unwrap() = rules.clone();
-        Ok(())
-    }
-
-    fn turned_off(&self, repo: &str) -> Result<HashSet<String>, ConventionsError> {
-        let all = self.off.lock().unwrap();
-        Ok(all.iter().filter(|(r, _)| r == repo).map(|(_, id)| id.clone()).collect())
-    }
-
-    fn set_turned_off(&self, repo: &str, rule_id: &str, off: bool) -> Result<(), ConventionsError> {
-        let key = (repo.to_string(), rule_id.to_string());
-        let mut all = self.off.lock().unwrap();
-        if off {
-            all.insert(key);
-        } else {
-            all.remove(&key);
-        }
         Ok(())
     }
 
     fn save_shared_rule(&self, change: SharedRule<'_>) -> Result<(), ConventionsError> {
         self.save_global_rules(change.global)?;
-        if let Some(rule_id) = change.shared_id {
-            self.set_turned_off(&change.remaining.repo, rule_id, false)?;
-        }
         self.save_with_decision(change.remaining, change.replaced)
     }
 }

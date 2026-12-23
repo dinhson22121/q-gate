@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 use chrono::{DateTime, Utc};
@@ -72,7 +72,6 @@ pub struct RuleDecision {
 
 pub struct SharedRule<'a> {
     pub global: &'a GlobalRules,
-    pub shared_id: Option<&'a str>,
     pub remaining: &'a Rulebook,
     pub replaced: &'a RuleDecision,
 }
@@ -88,7 +87,5 @@ pub trait RulebookStore: Send + Sync {
     fn repos(&self) -> Result<Vec<String>, ConventionsError>;
     fn global_rules(&self) -> Result<GlobalRules, ConventionsError>;
     fn save_global_rules(&self, rules: &GlobalRules) -> Result<(), ConventionsError>;
-    fn turned_off(&self, repo: &str) -> Result<HashSet<String>, ConventionsError>;
-    fn set_turned_off(&self, repo: &str, rule_id: &str, off: bool) -> Result<(), ConventionsError>;
     fn save_shared_rule(&self, change: SharedRule<'_>) -> Result<(), ConventionsError>;
 }

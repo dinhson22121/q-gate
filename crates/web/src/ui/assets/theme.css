@@ -25,7 +25,7 @@
   --code-bg: #f3eddf; --selected: var(--color-sage); --input-bg: #fffdf7;
   --banner-info-bg: #e7efe6; --banner-bad-bg: #f8e4dc; --banner-warn-bg: #f7ecd2;
   --rule-global-bg: #dbe6c8; --rule-global-fg: #2c5a38; --rule-learned-bg: #eef5f1; --rule-learned-fg: #2f6b58;
-  --rule-team-bg: #f6e7c4; --rule-team-fg: #74510f; --rule-off-fg: #56615b;
+  --rule-team-bg: #f6e7c4; --rule-team-fg: #74510f;
   --score-good-fg: #2f6b3f; --score-warn-fg: #74510f;
   --radius: 14px; --shadow: var(--shadow-soft);
   --art-hero: url(/ui/art/hero.jpg); --art-side: url(/ui/art/side.jpg); --art-logo: url(/ui/art/logo.jpg);
@@ -53,7 +53,7 @@
   --rule-global-bg: rgba(134, 187, 165, .10); --rule-global-fg: #a6d4be;
   --rule-learned-bg: rgba(134, 187, 165, .24); --rule-learned-fg: #d4f1e3;
   --rule-team-bg: rgba(230, 190, 110, .18); --rule-team-fg: #f2d08b;
-  --rule-off-fg: #b5afa2; --score-good-fg: #9fd0bb; --score-warn-fg: #ecc985;
+  --score-good-fg: #9fd0bb; --score-warn-fg: #ecc985;
   --art-hero: url(/ui/art/hero-night.jpg); --art-side: url(/ui/art/side-night.jpg); --art-logo: url(/ui/art/logo-night.jpg);
   --art-mark: url(/ui/art/firefly.png); --art-git: url(/ui/art/git-night.png); --art-empty-repos: url(/ui/art/empty-repos-night.jpg);
   --art-empty-runs: url(/ui/art/empty-runs-night.jpg); --art-empty-rulebook: url(/ui/art/empty-rulebook-night.jpg); --art-empty-eval: url(/ui/art/empty-eval-night.jpg); --art-empty-redteam: url(/ui/art/empty-redteam-night.jpg); --art-empty-blend: lighten;
@@ -80,7 +80,7 @@
     --rule-global-bg: rgba(134, 187, 165, .10); --rule-global-fg: #a6d4be;
     --rule-learned-bg: rgba(134, 187, 165, .24); --rule-learned-fg: #d4f1e3;
     --rule-team-bg: rgba(230, 190, 110, .18); --rule-team-fg: #f2d08b;
-    --rule-off-fg: #b5afa2; --score-good-fg: #9fd0bb; --score-warn-fg: #ecc985;
+    --score-good-fg: #9fd0bb; --score-warn-fg: #ecc985;
     --art-hero: url(/ui/art/hero-night.jpg); --art-side: url(/ui/art/side-night.jpg); --art-logo: url(/ui/art/logo-night.jpg);
   --art-mark: url(/ui/art/firefly.png); --art-git: url(/ui/art/git-night.png); --art-empty-repos: url(/ui/art/empty-repos-night.jpg);
   --art-empty-runs: url(/ui/art/empty-runs-night.jpg); --art-empty-rulebook: url(/ui/art/empty-rulebook-night.jpg); --art-empty-eval: url(/ui/art/empty-eval-night.jpg); --art-empty-redteam: url(/ui/art/empty-redteam-night.jpg); --art-empty-blend: lighten;
