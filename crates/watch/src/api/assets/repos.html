@@ -162,8 +162,13 @@
     return data;
   }
 
-  const guarded = (fn) => async () => {
-    try { showError(""); showNotice(""); await fn(); } catch (err) { showError(err.message); }
+  const guarded = (fn) => {
+    let busy = false;
+    return async () => {
+      if (busy) return;
+      busy = true;
+      try { showError(""); showNotice(""); await fn(); } catch (err) { showError(err.message); } finally { busy = false; }
+    };
   };
 
   function renderImported() {
@@ -573,7 +578,14 @@
   $("discover-query").addEventListener("input", scheduleDiscover);
   $("discover-refresh").addEventListener("click", guarded(() => runDiscover(1, true)));
 
-  guarded(async () => { await loadImported(); })();
+  guarded(async () => {
+    try {
+      await loadImported();
+    } catch (err) {
+      replace($("imported"), el("p", { class: "empty" }, "Could not load the repositories. Reload the page to try again."));
+      throw err;
+    }
+  })();
 })();
 </script>
 </body>

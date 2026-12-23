@@ -719,7 +719,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
           loosened.length ? el("span", { class: "chip warn", title: loosened.join("; ") }, "loosened gate") : null,
           unmeasured.length ? el("span", { class: "chip warn", title: unmeasured.join("; ") }, "unmeasured model") : null),
         el("td", {}, index === 0 ? chip("current", "ok") : el("button", { type: "button",
-          "aria-label": "Roll back to version " + entry.version, onclick: () => rollback(entry.version) }, "Roll back")));
+          "aria-label": "Roll back to version " + entry.version, onclick: once(() => rollback(entry.version)) }, "Roll back")));
     });
     return el("section", { class: "panel", id: "s-history", "aria-labelledby": "h-history" },
       el("h2", { id: "h-history" }, "History"),
@@ -826,6 +826,15 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
   async function sendRaw(path, text) {
     const response = await fetch(path, { method: "POST", credentials: "same-origin", headers: HEADERS, body: text });
     return parseResponse(response);
+  }
+
+  function once(fn) {
+    let busy = false;
+    return async () => {
+      if (busy) return;
+      busy = true;
+      try { await fn(); } finally { busy = false; }
+    };
   }
 
   function withLock(btn, fn) {
@@ -1023,7 +1032,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     const job = status && status.job;
     if (!job || state.dismissed.has(job.id)) { banner.hidden = true; return; }
     const actions = [];
-    if (job.status === "pending") actions.push(el("button", { type: "button", onclick: cancelChange }, "Cancel"));
+    if (job.status === "pending") actions.push(el("button", { type: "button", onclick: once(cancelChange) }, "Cancel"));
     if (TERMINAL.includes(job.status)) {
       actions.push(el("button", { type: "button", "aria-label": "Dismiss change message", onclick: () => {
         state.dismissed.add(job.id);
@@ -1089,7 +1098,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
           el("input", { type: "checkbox", id: "import-checks-ack", onchange: syncImportQueue }),
           el("label", { for: "import-checks-ack" }, "I accept that qgate will run these check commands in its sandbox")),
         el("p", { class: "note muted" }, "Importing waits for running reviews to finish; new reviews are queued meanwhile. The import then overwrites the global settings as a new version."),
-        el("div", { class: "row" }, el("button", { type: "button", class: "primary", id: "import-queue", disabled: true, onclick: queueImport }, "Queue import"))));
+        el("div", { class: "row" }, el("button", { type: "button", class: "primary", id: "import-queue", disabled: true, onclick: once(queueImport) }, "Queue import"))));
   }
 
   function download(name, text) {
@@ -1214,7 +1223,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
           el("td", { class: "mono" }, key.public_key),
           el("td", { class: "num" }, when(key.added_at)),
           el("td", {}, el("button", { type: "button", "aria-label": "Remove trusted key " + key.key_id,
-            onclick: () => removeKey(key) }, "Remove"))))))) : el("p", { class: "empty" }, "No trusted keys yet."),
+            onclick: once(() => removeKey(key)) }, "Remove"))))))) : el("p", { class: "empty" }, "No trusted keys yet."),
       renderKeyForm());
   }
 
@@ -1226,7 +1235,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
       el("div", { class: "row" },
         el("label", {}, "Public key (hex)", keyInput),
         el("label", {}, "Label", labelInput),
-        el("button", { type: "button", onclick: () => addKey(keyInput, labelInput, error) }, "Add")),
+        el("button", { type: "button", onclick: once(() => addKey(keyInput, labelInput, error)) }, "Add")),
       error);
   }
 

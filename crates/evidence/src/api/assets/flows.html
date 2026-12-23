@@ -201,8 +201,7 @@
   }));
 
   const searchBtn = $("ticket-form").querySelector('button[type="submit"]');
-  const search = withLock(searchBtn, guarded(async (event) => {
-    event.preventDefault();
+  const search = withLock(searchBtn, guarded(async () => {
     const data = await call("GET", "/api/tickets/testable?q=" + encodeURIComponent($("ticket-search").value.trim()));
     const tickets = list(data.tickets);
     replace($("ticket-results"), tickets.length
@@ -211,10 +210,13 @@
       : el("p", { class: "empty" }, "No testable tickets found."));
   }));
 
-  $("ticket-form").addEventListener("submit", search);
-  const keyBtn = $("key-form").querySelector('button[type="submit"]');
-  $("key-form").addEventListener("submit", withLock(keyBtn, async (event) => {
+  const onSubmit = (form, work) => $(form).addEventListener("submit", (event) => {
     event.preventDefault();
+    work();
+  });
+  onSubmit("ticket-form", search);
+  const keyBtn = $("key-form").querySelector('button[type="submit"]');
+  onSubmit("key-form", withLock(keyBtn, async () => {
     const key = $("ticket-key").value.trim();
     if (key) await choose(key);
   }));

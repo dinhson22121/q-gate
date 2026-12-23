@@ -15,7 +15,7 @@ export function createUiDriver(page, guard, { outputDir, timeoutMs }) {
     async fill(target, value, options = {}) {
       await elementAction(describeTarget(target), guard, async () => {
         const locator = await uniqueLocator(page, target, timeoutMs);
-        if (options.masked && (await locator.getAttribute('type', { timeout: timeoutMs }))?.toLowerCase() !== 'password') {
+        if (options.masked && !(await locator.evaluate(isPasswordInput, undefined, { timeout: timeoutMs }))) {
           throw new BlockedError(`${describeTarget(target)} is not a password field, so the secret would show in the video`);
         }
         await locator.fill(value, { timeout: timeoutMs });
@@ -41,6 +41,10 @@ export function createUiDriver(page, guard, { outputDir, timeoutMs }) {
       return fileName;
     },
   };
+}
+
+function isPasswordInput(element) {
+  return element.tagName.toLowerCase() === 'input' && element.type === 'password';
 }
 
 async function elementAction(description, guard, work) {

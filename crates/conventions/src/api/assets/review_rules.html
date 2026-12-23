@@ -182,12 +182,30 @@ th { color: var(--muted); font-weight: 600; white-space: nowrap; }
     return data;
   }
 
-  const attempt = (work) => async () => {
-    try {
-      showError("");
-      await work();
-    } catch (err) { showError(err.message); }
+  const attempt = (work) => {
+    let busy = false;
+    return async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        showError("");
+        await work();
+      } catch (err) {
+        showError(err.message);
+      } finally {
+        busy = false;
+      }
+    };
   };
+
+  const loading = (slot, work) => attempt(async () => {
+    try {
+      await work();
+    } catch (err) {
+      replace($(slot), el("p", { class: "empty" }, "Could not load this. Reload the page to try again."));
+      throw err;
+    }
+  });
 
   const rulebookPath = () => "/api/rulebook/" + encodeURIComponent(state.repo);
 
@@ -349,8 +367,8 @@ th { color: var(--muted); font-weight: 600; white-space: nowrap; }
   });
 
   function refreshAll() {
-    attempt(load)();
-    attempt(testing.load)();
+    loading("rules", load)();
+    loading("baseline", testing.load)();
     attempt(learning.load)();
   }
 
