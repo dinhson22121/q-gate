@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
+use tokio::sync::futures::Notified;
 
 use crate::domain::classify::classify;
 use crate::domain::language::TestLanguage;
@@ -71,6 +72,28 @@ pub struct ScenarioToolHandler<'a, W, R> {
     limits: HandlerLimits,
     state: Mutex<State>,
     run_finished: Notify,
+}
+
+enum NextRun<'h> {
+    Start { target: &'h TestTarget, source: String },
+    Join(Notified<'h>),
+}
+
+struct RunInProgress<'h> {
+    state: &'h Mutex<State>,
+    finished: &'h Notify,
+    is_recorded: bool,
+}
+
+impl Drop for RunInProgress<'_> {
+    fn drop(&mut self) {
+        if !self.is_recorded {
+            let mut state = self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            state.running = false;
+            state.last_reply = None;
+        }
+        self.finished.notify_waiters();
+    }
 }
 
 #[derive(Deserialize)]
@@ -231,30 +254,15 @@ impl<'a, W: Workspace, R: TestRunner> ScenarioToolHandler<'a, W, R> {
     }
 
     async fn start_or_join_run(&self) -> Result<String, String> {
-        let in_progress = {
-            let state = self.lock();
-            state.running.then(|| self.run_finished.notified())
-        };
-        let Some(finished) = in_progress else { return self.run_test().await };
-        finished.await;
-        self.lock().last_reply.clone().ok_or_else(|| "the test run ended without a result".into())
-    }
-
-    async fn run_test(&self) -> Result<String, String> {
-        let (target, source) = {
-            let mut state = self.lock();
-            let (Some(index), Some(source)) = (state.chosen, state.source.clone()) else {
-                return Err("write the test with write_test first".into());
-            };
-            if state.runs.last().is_some_and(|r| r.class.is_terminal()) {
-                return Err("the test cannot run in this environment; call report_result".into());
+        let (target, source) = match self.next_run()? {
+            NextRun::Start { target, source } => (target, source),
+            NextRun::Join(finished) => {
+                finished.await;
+                let reply = self.lock().last_reply.clone();
+                return reply.ok_or_else(|| "the test run ended without a result".into());
             }
-            if state.runs.len() > self.limits.max_repair_rounds as usize {
-                return Err("no test runs left; call report_result".into());
-            }
-            state.running = true;
-            (&self.targets[index], source)
         };
+        let mut in_progress = RunInProgress { state: &self.state, finished: &self.run_finished, is_recorded: false };
         let cwd = self.workspace.root().join(&target.module_dir);
         let raw = self.runner.run(&cwd, &target.command, self.limits.timeout).await;
         let class = classify(self.limits.language, &raw);
@@ -271,8 +279,27 @@ impl<'a, W: Workspace, R: TestRunner> ScenarioToolHandler<'a, W, R> {
         .to_string();
         state.runs.push(RunRecord { class, raw, source });
         state.last_reply = Some(reply.clone());
-        self.run_finished.notify_waiters();
+        in_progress.is_recorded = true;
         Ok(reply)
+    }
+
+    /// Decides and marks the run as started under one lock, so two calls at the same moment cannot both start one.
+    fn next_run(&self) -> Result<NextRun<'_>, String> {
+        let mut state = self.lock();
+        if state.running {
+            return Ok(NextRun::Join(self.run_finished.notified()));
+        }
+        let (Some(index), Some(source)) = (state.chosen, state.source.clone()) else {
+            return Err("write the test with write_test first".into());
+        };
+        if state.runs.last().is_some_and(|r| r.class.is_terminal()) {
+            return Err("the test cannot run in this environment; call report_result".into());
+        }
+        if state.runs.len() > self.limits.max_repair_rounds as usize {
+            return Err("no test runs left; call report_result".into());
+        }
+        state.running = true;
+        Ok(NextRun::Start { target: &self.targets[index], source })
     }
 
     fn report_result(&self, input: ReportInput) -> Result<String, String> {
