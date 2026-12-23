@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -35,6 +35,7 @@ pub struct ChangeoverService {
     activity: Arc<RunActivity>,
     now: Clock,
     limits: Limits,
+    queue_gate: Mutex<()>,
 }
 
 pub struct ChangeRequest {
@@ -59,7 +60,7 @@ impl ChangeoverService {
         now: Clock,
         limits: Limits,
     ) -> Self {
-        Self { store, applier, notifier, activity, now, limits }
+        Self { store, applier, notifier, activity, now, limits, queue_gate: Mutex::new(()) }
     }
 
     pub fn activity(&self) -> &Arc<RunActivity> {
@@ -100,27 +101,45 @@ impl ChangeoverService {
         );
         job.confirm_loosening = request.confirm_loosening;
         job.confirm_checks = request.confirm_checks;
-        self.activity.pause();
-        job.id = match self.store.insert(&job) {
-            Ok(id) => id,
-            Err(error) => {
-                self.resume_unless_active();
-                return Err(error);
-            }
-        };
+        job.id = self.pause_and_insert(&job)?;
         self.notify(&job, "queued").await;
         Ok(job)
     }
 
-    fn resume_unless_lost(&self, saved: &Result<bool, ChangeError>) {
-        if !matches!(saved, Ok(false)) {
+    fn lock_queue(&self) -> MutexGuard<'_, ()> {
+        self.queue_gate.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn pause_and_insert(&self, job: &Job) -> Result<i64, ChangeError> {
+        let _gate = self.lock_queue();
+        self.activity.pause();
+        let inserted = self.store.insert(job);
+        if inserted.is_err() && matches!(self.store.active(), Ok(None)) {
+            self.activity.resume();
+        }
+        inserted
+    }
+
+    fn active_or_resume(&self) -> Result<Option<Job>, ChangeError> {
+        let _gate = self.lock_queue();
+        let active = self.store.active()?;
+        if active.is_none() && self.activity.is_paused() {
+            self.activity.resume();
+        }
+        Ok(active)
+    }
+
+    pub(super) fn resume_after(&self, finished: &Job) {
+        let _gate = self.lock_queue();
+        let another_is_active = matches!(self.store.active(), Ok(Some(active)) if active.id != finished.id);
+        if !another_is_active {
             self.activity.resume();
         }
     }
 
-    fn resume_unless_active(&self) {
-        if matches!(self.store.active(), Ok(None)) {
-            self.activity.resume();
+    fn resume_unless_lost(&self, job: &Job, saved: &Result<bool, ChangeError>) {
+        if !matches!(saved, Ok(false)) {
+            self.resume_after(job);
         }
     }
 
@@ -142,7 +161,7 @@ impl ChangeoverService {
         if !self.store.transition(&job, JobStatus::Pending)? {
             return Err(ChangeError::NotCancellable("the change is already being applied".into()));
         }
-        self.activity.resume();
+        self.resume_after(&job);
         self.notify(&job, "cancelled").await;
         Ok(job)
     }
@@ -170,12 +189,7 @@ impl ChangeoverService {
     }
 
     pub async fn tick(&self) -> Result<(), ChangeError> {
-        let Some(mut job) = self.store.active()? else {
-            if self.activity.is_paused() {
-                self.activity.resume();
-            }
-            return Ok(());
-        };
+        let Some(mut job) = self.active_or_resume()? else { return Ok(()) };
         let now = (self.now)();
         if job.status == JobStatus::Applying {
             return self.expire_stuck(&mut job, now).await;
@@ -210,7 +224,7 @@ impl ChangeoverService {
             Ok(AppliedChange { version }) => {
                 job.succeed((self.now)(), version).map_err(storage)?;
                 let saved = self.persist(job, JobStatus::Applying).await;
-                self.resume_unless_lost(&saved);
+                self.resume_unless_lost(job, &saved);
                 if saved? {
                     self.notify(job, "applied").await;
                 }
@@ -224,7 +238,7 @@ impl ChangeoverService {
         let expected = job.status;
         job.fail((self.now)(), reason).map_err(storage)?;
         let saved = self.persist(job, expected).await;
-        self.resume_unless_lost(&saved);
+        self.resume_unless_lost(job, &saved);
         if saved? {
             self.notify(job, "failed").await;
         }

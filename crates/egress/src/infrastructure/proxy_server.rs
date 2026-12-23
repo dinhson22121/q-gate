@@ -4,12 +4,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt, copy_bidirectional};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader, copy_bidirectional};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use super::ExchangeDir;
+use super::request_body::BodyFraming;
 use crate::application::{
     AuthorizeTunnel, BlockReason, BlockedLog, GrantSource, HostResolver, INVALID_HOST, Refusal, normalize_host,
 };
@@ -96,6 +97,9 @@ impl ProxyServer {
             if head.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("upgrade")) {
                 return respond(&mut client, "400 Bad Request", "upgrade is not supported").await;
             }
+            let Some(framing) = BodyFraming::of(&head.headers) else {
+                return respond(&mut client, "400 Bad Request", "ambiguous request body length").await;
+            };
             let (host, port, origin_path) = plain_http_target(&head.target);
             let authorized = match self.authorize.authorize_plain_http(&host, port).await {
                 Ok(authorized) => authorized,
@@ -108,7 +112,11 @@ impl ProxyServer {
             };
             let grant = authorized.grant_run_id.as_deref().map(|id| (&self.exchange, id));
             return match connect(&authorized.addresses).await {
-                Some(upstream) => forward_plain_http(client, upstream, &head, &host, port, &origin_path, grant).await,
+                Some(upstream) => {
+                    let request = build_plain_http_request(&head, &host, port, &origin_path);
+                    until_revoked(exchange_once(client, upstream, &request, &head.rest, framing), grant).await;
+                    Ok(())
+                }
                 None => respond(&mut client, "502 Bad Gateway", &format!("cannot connect to {host}:{port}")).await,
             };
         }
@@ -253,20 +261,30 @@ fn build_plain_http_request(head: &Head, host: &str, port: u16, origin_path: &st
     out
 }
 
-async fn forward_plain_http(
-    client: TcpStream,
+async fn exchange_once(
+    mut client: TcpStream,
     mut upstream: TcpStream,
-    head: &Head,
-    host: &str,
-    port: u16,
-    origin_path: &str,
-    grant: Option<(&ExchangeDir, &str)>,
-) -> std::io::Result<()> {
-    let out = build_plain_http_request(head, host, port, origin_path);
-    upstream.write_all(out.as_bytes()).await?;
-    upstream.write_all(&head.rest).await?;
-    relay(client, upstream, grant).await;
-    Ok(())
+    request: &str,
+    early_body: &[u8],
+    framing: BodyFraming,
+) {
+    let (client_read, mut client_write) = client.split();
+    let (mut upstream_read, mut upstream_write) = upstream.split();
+    let send = async {
+        upstream_write.write_all(request.as_bytes()).await?;
+        let mut body = BufReader::new(early_body.chain(client_read));
+        framing.forward(&mut body, &mut upstream_write).await?;
+        tokio::io::copy(&mut body, &mut tokio::io::sink()).await?;
+        std::future::pending::<std::io::Result<()>>().await
+    };
+    let receive = async {
+        tokio::io::copy(&mut upstream_read, &mut client_write).await?;
+        client_write.shutdown().await
+    };
+    tokio::select! {
+        _ = send => {}
+        _ = receive => {}
+    }
 }
 
 async fn connect(addresses: &[SocketAddr]) -> Option<TcpStream> {
@@ -286,15 +304,23 @@ async fn tunnel(
 }
 
 async fn relay(mut client: TcpStream, mut upstream: TcpStream, grant: Option<(&ExchangeDir, &str)>) {
+    let copy = async {
+        let _ = copy_bidirectional(&mut client, &mut upstream).await;
+    };
+    until_revoked(copy, grant).await;
+}
+
+async fn until_revoked(work: impl Future<Output = ()>, grant: Option<(&ExchangeDir, &str)>) {
+    let limited = tokio::time::timeout(TUNNEL_TIMEOUT, work);
     match grant {
         Some((exchange, run_id)) => {
             tokio::select! {
-                _ = tokio::time::timeout(TUNNEL_TIMEOUT, copy_bidirectional(&mut client, &mut upstream)) => {}
+                _ = limited => {}
                 () = wait_grant_revoked(exchange, run_id) => {}
             }
         }
         None => {
-            let _ = tokio::time::timeout(TUNNEL_TIMEOUT, copy_bidirectional(&mut client, &mut upstream)).await;
+            let _ = limited.await;
         }
     }
 }
@@ -557,6 +583,41 @@ mod tests {
         let req80 = build_plain_http_request(&head80, "example.com", 80, "/a");
         assert!(req80.contains("Host: example.com\r\n"), "{req80}");
         assert!(!req80.contains("example.com:80"), "{req80}");
+    }
+
+    #[tokio::test]
+    async fn a_second_request_on_a_plain_http_connection_never_reaches_the_upstream() {
+        let front = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let back = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut client = TcpStream::connect(front.local_addr().unwrap()).await.unwrap();
+        let (accepted, _) = front.accept().await.unwrap();
+        let outgoing = connect(&[back.local_addr().unwrap()]).await.unwrap();
+        let (mut server, _) = back.accept().await.unwrap();
+        let running = tokio::spawn(async move {
+            exchange_once(accepted, outgoing, "POST / HTTP/1.1\r\n\r\n", b"bo", BodyFraming::Length(4)).await;
+        });
+
+        client.write_all(b"dyGET /admin HTTP/1.1\r\nHost: other\r\n\r\n").await.unwrap();
+        let mut request = vec![0u8; "POST / HTTP/1.1\r\n\r\nbody".len()];
+        server.read_exact(&mut request).await.unwrap();
+        assert!(request.ends_with(b"\r\n\r\nbody"));
+        let mut extra = [0u8; 1];
+        let more = tokio::time::timeout(Duration::from_millis(200), server.read(&mut extra)).await;
+        assert!(more.is_err(), "nothing follows the first request");
+
+        server.write_all(b"HTTP/1.1 200 OK\r\n\r\nok").await.unwrap();
+        drop(server);
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.ends_with("ok"), "{answer}");
+        running.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_ambiguous_body_length_gets_a_400() {
+        let proxy = start(&[], "127.0.0.1").await;
+        let request = "POST http://a.com/ HTTP/1.1\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n";
+        assert!(proxy.send(request).await.starts_with("HTTP/1.1 400"));
     }
 
     #[tokio::test]
