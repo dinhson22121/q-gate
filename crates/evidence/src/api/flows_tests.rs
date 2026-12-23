@@ -238,5 +238,6 @@ async fn the_flows_page_is_served_without_external_resources_or_html_sinks() {
         assert!(!html.contains(forbidden), "page must not contain {forbidden}");
     }
     assert!(html.contains("/api/evidence/flows") && html.contains("/api/tickets/testable"));
+    assert!(!html.contains("qgate:sidebar") && html.contains("href=\"/settings\""), "the sidebar is rendered");
     assert!(html.contains(&server.token.expose().to_string()));
 }

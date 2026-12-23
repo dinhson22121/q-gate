@@ -133,6 +133,9 @@ async fn rejects_image_hosts_outside_the_allow_list_and_non_png() {
     assert!(allowed("https://s3-alpha.figma.com/x.png"));
     assert!(!allowed("http://s3-alpha.figma.com/x.png"));
     assert!(!allowed("https://figma.com.evil.io/x.png"));
+    assert!(allowed("https://figma-alpha-api.s3.amazonaws.com/images/abc"));
+    assert!(!allowed("https://figma-alpha-api.s3-evil.s3.us-east-1.amazonaws.com/x.png"));
+    assert!(!allowed("https://figma-alpha-api.s3.evil.s3.amazonaws.com/x.png"));
     assert!(!allowed("https://evil-bucket.s3.amazonaws.com/x.png"));
 
     let other = MockServer::start().await;

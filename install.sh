@@ -50,7 +50,7 @@ check_prerequisites() {
 }
 
 fetch() {
-  curl -fsSL "$REPO_RAW/$QGATE_REF/$1" -o "$QGATE_HOME/$2.tmp" || die "could not download $1 from $QGATE_REF"
+  curl --proto '=https' --tlsv1.2 -fsSL "$REPO_RAW/$QGATE_REF/$1" -o "$QGATE_HOME/$2.tmp" || die "could not download $1 from $QGATE_REF"
   mv "$QGATE_HOME/$2.tmp" "$QGATE_HOME/$2"
 }
 

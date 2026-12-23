@@ -13,6 +13,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RETRIES: u32 = 2;
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(60);
 const DEFAULT_RETRY_WAIT: Duration = Duration::from_secs(2);
+const MAX_JSON_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 const PNG_MAGIC: [u8; 4] = [0x89, b'P', b'N', b'G'];
 const LOCAL_HOSTS: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
@@ -104,7 +105,27 @@ impl FigmaRestSource {
     async fn get_json(&self, url: Url, what: &str) -> Result<Value, DesignError> {
         let response = self.get(url).await?;
         check_status(response.status(), what)?;
-        response.json().await.map_err(|e| DesignError::Invalid(format!("{what} JSON: {}", self.redact(&e))))
+        self.json_body(response, what).await
+    }
+
+    async fn json_body(&self, response: Response, what: &str) -> Result<Value, DesignError> {
+        let too_large = format!("{what} JSON is larger than {} MB", MAX_JSON_BYTES / (1024 * 1024));
+        let bytes = self.read_body(response, MAX_JSON_BYTES, &too_large).await?;
+        serde_json::from_slice(&bytes).map_err(|e| DesignError::Invalid(format!("{what} JSON: {e}")))
+    }
+
+    async fn read_body(&self, mut response: Response, limit: usize, too_large: &str) -> Result<Vec<u8>, DesignError> {
+        if response.content_length().is_some_and(|len| len > limit as u64) {
+            return Err(DesignError::Invalid(too_large.into()));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|e| self.transport_error(&e))? {
+            if bytes.len() + chunk.len() > limit {
+                return Err(DesignError::Invalid(too_large.into()));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
     }
 
     async fn variables(&self, file_key: &str) -> Result<Option<Value>, DesignError> {
@@ -113,11 +134,7 @@ impl FigmaRestSource {
             StatusCode::FORBIDDEN | StatusCode::NOT_FOUND => Ok(None),
             status => {
                 check_status(status, "variables")?;
-                let body = response
-                    .json()
-                    .await
-                    .map_err(|e| DesignError::Invalid(format!("variables JSON: {}", self.redact(&e))))?;
-                Ok(Some(body))
+                self.json_body(response, "variables").await.map(Some)
             }
         }
     }
@@ -144,24 +161,16 @@ impl FigmaRestSource {
     fn is_allowed_image_host(&self, url: &Url) -> bool {
         let host = url.host_str().unwrap_or_default().to_ascii_lowercase();
         let figma = host == "figma.com" || host.ends_with(".figma.com");
-        let s3 = host.starts_with("figma-alpha-api.s3") && host.ends_with(".amazonaws.com");
+        let s3 = is_figma_bucket(&host);
         let same_local_origin = self.base.origin() == url.origin() && is_local(&self.base);
         (url.scheme() == "https" && (figma || s3)) || same_local_origin
     }
 
     async fn download(&self, url: Url) -> Result<Vec<u8>, DesignError> {
-        let mut response = self.images.get(url).send().await.map_err(|e| self.transport_error(&e))?;
+        let response = self.images.get(url).send().await.map_err(|e| self.transport_error(&e))?;
         check_status(response.status(), "image download")?;
-        if response.content_length().is_some_and(|len| len > MAX_IMAGE_BYTES as u64) {
-            return Err(DesignError::Invalid("frame image is larger than 5 MB; image skipped".into()));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| self.transport_error(&e))? {
-            if bytes.len() + chunk.len() > MAX_IMAGE_BYTES {
-                return Err(DesignError::Invalid("frame image is larger than 5 MB; image skipped".into()));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
+        let too_large = "frame image is larger than 5 MB; image skipped";
+        let bytes = self.read_body(response, MAX_IMAGE_BYTES, too_large).await?;
         if !bytes.starts_with(&PNG_MAGIC) {
             return Err(DesignError::Invalid("frame image is not a PNG; image skipped".into()));
         }
@@ -225,6 +234,11 @@ impl FigmaSource for FigmaRestSource {
     fn fetch<'a>(&'a self, link: &'a FigmaLink, with_png: bool) -> BoxFuture<'a, Result<FetchedDesign, DesignError>> {
         Box::pin(self.fetch_design(link, with_png))
     }
+}
+
+fn is_figma_bucket(host: &str) -> bool {
+    let region = host.strip_prefix("figma-alpha-api.s3").and_then(|rest| rest.strip_suffix(".amazonaws.com"));
+    region.is_some_and(|r| r.is_empty() || (r.starts_with(['.', '-']) && !r[1..].contains('.')))
 }
 
 fn error_text(token: &FigmaToken, error: &reqwest::Error) -> String {
