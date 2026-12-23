@@ -26,7 +26,10 @@ pub fn supervise_if_asked() {
 #[cfg(target_os = "linux")]
 fn job_backend() -> Result<Arc<dyn ExecBackend>> {
     let qgate = std::env::current_exe().context("cannot find the qgate program")?;
-    Ok(Arc::new(qgate_sandbox::infrastructure::SupervisedBackend::new(qgate)))
+    let backend = qgate_sandbox::infrastructure::SupervisedBackend::new(qgate)
+        .stopping_orphans()
+        .context("cannot adopt the processes that jobs leave behind")?;
+    Ok(Arc::new(backend))
 }
 
 #[cfg(not(target_os = "linux"))]
