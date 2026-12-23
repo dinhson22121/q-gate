@@ -5,7 +5,7 @@ use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::dependencies::has_local_dependency;
-use crate::domain::verdict::criterion_texts;
+use crate::domain::verdict::{criterion_texts, proof_was_interrupted};
 use qgate_cache::application::{CacheError, CacheStore, CacheTags, ContentIds, ContentKey, digest};
 use qgate_review::application::agent_ports::{AgentInput, TestAgent};
 use qgate_review::application::{TestResult, TestScenario, TestVerdict};
@@ -157,7 +157,7 @@ fn scenario_digest(input: &AgentInput<'_>, scenario: &TestScenario) -> String {
 }
 
 fn is_cacheable(result: &TestResult, covered_dirs: &[String]) -> bool {
-    if result.verdict != TestVerdict::Passed {
+    if result.verdict != TestVerdict::Passed || proof_was_interrupted(result) {
         return false;
     }
     let Some(evidence) = &result.evidence else { return false };

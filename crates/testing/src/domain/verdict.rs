@@ -9,6 +9,8 @@ use super::profile::TestTarget;
 use super::proof::Proof;
 use super::race::{RUNTIME_RACE_NOTE, is_go_runtime_race};
 
+const PROOF_INTERRUPTED_NOTE: &str = "the test passed; the check that it depends on the cited code was interrupted";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunRecord {
     pub class: RunClass,
@@ -116,6 +118,7 @@ fn passed_verdict(proof: Option<&Proof>) -> (TestVerdict, Option<UnverifiableRea
             None,
             "the test passed; qgate could not check that it depends on the cited code".to_string(),
         ),
+        Some(Proof::Interrupted) => (TestVerdict::Passed, None, PROOF_INTERRUPTED_NOTE.to_string()),
         Some(Proof::NothingCited) => inconclusive("the test passed but cites no production code"),
         Some(Proof::NeverReached) => {
             inconclusive("the test passed but never runs the code it cites: it still passes when that code crashes")
@@ -124,6 +127,10 @@ fn passed_verdict(proof: Option<&Proof>) -> (TestVerdict, Option<UnverifiableRea
             "the test passed but does not check the result: it still passes when the cited logic is inverted",
         ),
     }
+}
+
+pub fn proof_was_interrupted(result: &TestResult) -> bool {
+    result.note.starts_with(PROOF_INTERRUPTED_NOTE)
 }
 
 fn failure_text(outcome: &ScenarioOutcome<'_>, last: &RunRecord) -> String {
@@ -382,6 +389,7 @@ mod tests {
             (None, TestVerdict::Passed, None),
             (Some(Proof::Proven), TestVerdict::Passed, None),
             (Some(Proof::NotCheckable), TestVerdict::Passed, None),
+            (Some(Proof::Interrupted), TestVerdict::Passed, None),
             (Some(Proof::NothingCited), TestVerdict::Inconclusive, inconclusive),
             (Some(Proof::NeverReached), TestVerdict::Inconclusive, inconclusive),
             (Some(Proof::ResultUnchecked), TestVerdict::Inconclusive, inconclusive),
@@ -391,6 +399,7 @@ mod tests {
             let result = decide(checked);
             assert_eq!(result.verdict, verdict, "{proof:?}: {}", result.note);
             assert_eq!(result.reason, reason, "{proof:?}");
+            assert_eq!(proof_was_interrupted(&result), proof == Some(Proof::Interrupted), "{proof:?}");
         }
     }
 

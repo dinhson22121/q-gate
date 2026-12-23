@@ -4,7 +4,9 @@ use std::time::Duration;
 use crate::domain::classify::{RawRun, RunClass, classify};
 use crate::domain::language::TestLanguage;
 use crate::domain::profile::TestTarget;
-use crate::domain::proof::{Proof, cited_line, crash_variant, logic_variants, noticed, pad_to_unique_size, reached};
+use crate::domain::proof::{
+    Proof, cited_line, crash_variant, logic_variants, noticed, pad_to_unique_size, reached, was_interrupted,
+};
 use qgate_review::application::EvidenceRef;
 
 use super::ports::{TestRunner, Workspace};
@@ -29,6 +31,7 @@ enum Logic {
     Proven,
     Survived,
     Unusable,
+    Interrupted,
     Failed,
 }
 
@@ -40,11 +43,12 @@ impl<W: Workspace, R: TestRunner> ProofCheck<'_, W, R> {
         let mut used = BTreeSet::new();
         let mut reached_any = false;
         let mut result_checked = false;
+        let mut interrupted = false;
         let mut unreached = Vec::new();
         for probe in self.probes(cited) {
             used.insert(probe.original.len());
             let Some((class, raw)) = self.run_edited(&probe.file, &probe.original, probe.crash, &mut used).await else {
-                return Proof::NotCheckable;
+                return Proof::Interrupted;
             };
             match reached(class, &raw) {
                 Some(true) => {
@@ -53,19 +57,24 @@ impl<W: Workspace, R: TestRunner> ProofCheck<'_, W, R> {
                         Logic::Proven => return Proof::Proven,
                         Logic::Survived => result_checked = true,
                         Logic::Unusable => {}
-                        Logic::Failed => return Proof::NotCheckable,
+                        Logic::Interrupted => interrupted = true,
+                        Logic::Failed => return Proof::Interrupted,
                     }
                 }
-                other => unreached.push(other),
+                other => {
+                    interrupted |= was_interrupted(class);
+                    unreached.push(other);
+                }
             }
         }
+        let unproven = if interrupted { Proof::Interrupted } else { Proof::NotCheckable };
         if reached_any {
-            return if result_checked { Proof::ResultUnchecked } else { Proof::NotCheckable };
+            return if result_checked { Proof::ResultUnchecked } else { unproven };
         }
         if !unreached.is_empty() && unreached.iter().all(|reach| *reach == Some(false)) {
             Proof::NeverReached
         } else {
-            Proof::NotCheckable
+            unproven
         }
     }
 
@@ -86,6 +95,7 @@ impl<W: Workspace, R: TestRunner> ProofCheck<'_, W, R> {
 
     async fn test_logic(&self, file: &str, original: &str, line: usize, used: &mut BTreeSet<usize>) -> Logic {
         let mut survived = false;
+        let mut interrupted = false;
         for variant in logic_variants(self.target.language, original, line) {
             let Some((class, _)) = self.run_edited(file, original, variant, used).await else {
                 return Logic::Failed;
@@ -93,10 +103,14 @@ impl<W: Workspace, R: TestRunner> ProofCheck<'_, W, R> {
             match noticed(class) {
                 Some(true) => return Logic::Proven,
                 Some(false) => survived = true,
-                None => {}
+                None => interrupted |= was_interrupted(class),
             }
         }
-        if survived { Logic::Survived } else { Logic::Unusable }
+        match (survived, interrupted) {
+            (true, _) => Logic::Survived,
+            (false, true) => Logic::Interrupted,
+            (false, false) => Logic::Unusable,
+        }
     }
 
     async fn run_edited(
@@ -197,6 +211,17 @@ mod tests {
     async fn a_crash_that_does_not_compile_is_not_checkable() {
         let cited = [reference("calc/calc.go", 4)];
         assert_eq!(check_with(vec![failed_run(GO_BUILD_OUTPUT)], &cited).await, (Proof::NotCheckable, 1, true));
+    }
+
+    #[tokio::test]
+    async fn a_check_that_times_out_or_cannot_start_is_interrupted() {
+        let cited = [reference("calc/calc.go", 4)];
+        let timed_out = || RawRun { timed_out: true, ..RawRun::default() };
+        let not_started = RawRun { spawn_error: Some("Permission denied".into()), ..RawRun::default() };
+        assert_eq!(check_with(vec![timed_out()], &cited).await, (Proof::Interrupted, 1, true));
+        assert_eq!(check_with(vec![not_started], &cited).await, (Proof::Interrupted, 1, true));
+        let logic_timed_out = vec![failed_run(CRASH_REACHED), timed_out()];
+        assert_eq!(check_with(logic_timed_out, &cited).await, (Proof::Interrupted, 2, true));
     }
 
     #[tokio::test]

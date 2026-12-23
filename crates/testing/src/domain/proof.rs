@@ -21,6 +21,7 @@ pub enum Proof {
     NeverReached,
     ResultUnchecked,
     NotCheckable,
+    Interrupted,
 }
 
 pub fn cited_line(text: &str, reference: &EvidenceRef) -> Option<usize> {
@@ -103,6 +104,10 @@ pub fn noticed(class: RunClass) -> Option<bool> {
         RunClass::Passed => Some(false),
         _ => None,
     }
+}
+
+pub fn was_interrupted(class: RunClass) -> bool {
+    matches!(class, RunClass::TimedOut | RunClass::ToolchainMissing | RunClass::SetupFailed)
 }
 
 fn crash_statement(language: TestLanguage) -> &'static str {
@@ -492,5 +497,11 @@ mod tests {
         assert_eq!(noticed(RunClass::Passed), Some(false));
         assert_eq!(noticed(RunClass::NeedsRepair), None);
         assert_eq!(noticed(RunClass::SetupFailed), None);
+        for class in [RunClass::TimedOut, RunClass::ToolchainMissing, RunClass::SetupFailed] {
+            assert!(was_interrupted(class), "{class:?}");
+        }
+        for class in [RunClass::Passed, RunClass::FailedAssertion, RunClass::NeedsRepair] {
+            assert!(!was_interrupted(class), "{class:?}");
+        }
     }
 }
