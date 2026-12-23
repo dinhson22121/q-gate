@@ -54,7 +54,7 @@ impl SqliteResultCache {
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), CacheError> {
-    let tx = conn.transaction().map_err(storage)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(storage)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS result_cache_schema_version (version INTEGER NOT NULL PRIMARY KEY)")
         .map_err(storage)?;
     let applied: i64 = tx

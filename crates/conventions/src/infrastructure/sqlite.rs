@@ -74,7 +74,7 @@ fn current_version(conn: &Connection) -> Result<usize, ConventionsError> {
 }
 
 fn migrate(conn: &mut Connection) -> Result<(), ConventionsError> {
-    let tx = conn.transaction().map_err(storage)?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(storage)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS conventions_schema_version (version INTEGER NOT NULL PRIMARY KEY)")
         .map_err(storage)?;
     let applied = current_version(&tx)?;
@@ -153,7 +153,7 @@ impl RulebookStore for SqliteRulebookStore {
 
     fn save_with_decisions(&self, rulebook: &Rulebook, decisions: &[RuleDecision]) -> Result<(), ConventionsError> {
         let mut conn = self.lock()?;
-        let tx = conn.transaction().map_err(storage)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(storage)?;
         upsert_rulebook(&tx, rulebook)?;
         for decision in decisions {
             upsert_decision(&tx, &rulebook.repo, decision)?;
@@ -190,14 +190,14 @@ impl RulebookStore for SqliteRulebookStore {
 
     fn save_global_rules(&self, rules: &GlobalRules) -> Result<(), ConventionsError> {
         let mut conn = self.lock()?;
-        let tx = conn.transaction().map_err(storage)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(storage)?;
         write_global_rules(&tx, rules)?;
         tx.commit().map_err(storage)
     }
 
     fn save_shared_rule(&self, change: SharedRule<'_>) -> Result<(), ConventionsError> {
         let mut conn = self.lock()?;
-        let tx = conn.transaction().map_err(storage)?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(storage)?;
         write_global_rules(&tx, change.global)?;
         upsert_rulebook(&tx, change.remaining)?;
         upsert_decision(&tx, &change.remaining.repo, change.replaced)?;
