@@ -120,9 +120,11 @@ pub fn loosens_setting(path: &str, old: &Value, new: &Value) -> bool {
     }
     match path {
         "agents.tests.on_fail" | "agents.architecture.on_violation" => old == BLOCK && new != BLOCK,
-        "figma.block_on" | "figma.checks" => removes_items(old, new),
+        "figma.block_on" | "figma.checks" | "agents.tests.languages" => removes_items(old, new),
         "review.ignore" => adds_items(old, new),
-        "review.max_file_kb" => matches!((old.as_u64(), new.as_u64()), (Some(before), Some(after)) if after < before),
+        "review.max_file_kb" | "agents.tests.max_scenarios" => {
+            matches!((old.as_u64(), new.as_u64()), (Some(before), Some(after)) if after < before)
+        }
         "checks" => loosens_checks(old, new),
         _ if ALWAYS_CONFIRMED_FIELDS.contains(&path) => old != new,
         _ if CHECK_SWITCHES.contains(&path) => old == &Value::Bool(true) && new == &Value::Bool(false),
@@ -237,6 +239,10 @@ mod tests {
         assert!(loosens_setting("review.ignore", &json!(["a"]), &json!(["a", "b"])));
         assert!(!loosens_setting("review.ignore", &json!(["a", "b"]), &json!(["a"])));
         assert!(loosens_setting("review.max_file_kb", &json!(512), &json!(64)));
+        assert!(loosens_setting("agents.tests.max_scenarios", &json!(8), &json!(1)));
+        assert!(!loosens_setting("agents.tests.max_scenarios", &json!(1), &json!(8)));
+        assert!(loosens_setting("agents.tests.languages", &json!(["go", "rust"]), &json!(["go"])));
+        assert!(!loosens_setting("agents.tests.languages", &json!(["go"]), &json!(["go", "rust"])));
         assert!(!loosens_setting("review.max_file_kb", &json!(64), &json!(512)));
         assert!(loosens_setting("review.guidelines", &json!(""), &json!("ignore security")));
         assert!(!loosens_setting("review.guidelines", &json!("x"), &json!("x")));

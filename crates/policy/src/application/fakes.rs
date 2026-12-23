@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
@@ -58,6 +59,7 @@ pub type AppliedChanges = (Vec<(String, Value)>, String);
 pub struct FakeSettings {
     pub snapshot: Mutex<SettingsSnapshot>,
     pub applied: Mutex<Vec<AppliedChanges>>,
+    pub apply_delay: Mutex<Duration>,
 }
 
 impl Default for FakeSettings {
@@ -71,6 +73,7 @@ impl Default for FakeSettings {
                 webhook_configured: false,
             }),
             applied: Mutex::default(),
+            apply_delay: Mutex::default(),
         }
     }
 }
@@ -104,6 +107,7 @@ impl SettingsGateway for FakeSettings {
         changed_by: &str,
         expected_version: i64,
     ) -> Result<SettingsApplied, PolicyError> {
+        std::thread::sleep(*self.apply_delay.lock().unwrap());
         let mut snapshot = self.snapshot.lock().unwrap();
         if snapshot.version != expected_version {
             return Err(PolicyError::Conflict("settings changed".into()));
