@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::time::Duration;
 
 use futures::{StreamExt, TryStreamExt, stream};
 use tokio::io::AsyncReadExt;
@@ -26,6 +27,7 @@ pub const GIT_HARDENING_ARGS: &[&str] = &[
 ];
 pub const GIT_HARDENING_ENV: &[(&str, &str)] =
     &[("GIT_TERMINAL_PROMPT", "0"), ("GIT_OPTIONAL_LOCKS", "0"), ("GIT_PAGER", "cat")];
+const GIT_TIMEOUT: Duration = Duration::from_secs(300);
 const GLOBAL_ARGS: &[&str] = &["-c", "core.quotepath=off"];
 const DIFF_ARGS: &[&str] = &[
     "diff",
@@ -466,19 +468,33 @@ pub(super) async fn run_git_with_env(
     objects: Option<&TempObjectStore>,
     extra_env: &[(&str, &str)],
 ) -> Result<Output, SourceError> {
-    let mut cmd = Command::new(GIT);
-    cmd.args(GIT_HARDENING_ARGS)
-        .args(GLOBAL_ARGS)
-        .args(args)
-        .envs(GIT_HARDENING_ENV.iter().copied())
-        .envs(extra_env.iter().copied())
-        .current_dir(cwd)
-        .stdin(Stdio::null())
-        .kill_on_drop(true);
+    let mut cmd = hardened_git(cwd);
+    cmd.args(GLOBAL_ARGS).args(args).envs(extra_env.iter().copied());
     if let Some(store) = objects {
         store.apply_env(&mut cmd);
     }
-    Ok(cmd.output().await?)
+    Ok(git_output(cmd).await?)
+}
+
+pub(super) fn hardened_git(repo: &Path) -> Command {
+    let mut command = Command::new(GIT);
+    command
+        .args(GIT_HARDENING_ARGS)
+        .envs(GIT_HARDENING_ENV.iter().copied())
+        .current_dir(repo)
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
+
+pub(super) async fn git_output(command: Command) -> std::io::Result<Output> {
+    output_within(command, GIT_TIMEOUT).await
+}
+
+async fn output_within(mut command: Command, limit: Duration) -> std::io::Result<Output> {
+    tokio::time::timeout(limit, command.output()).await.map_err(|_| {
+        std::io::Error::new(std::io::ErrorKind::TimedOut, format!("git did not finish within {}s", limit.as_secs()))
+    })?
 }
 
 async fn git_stdout(cwd: &Path, args: &[&str]) -> Result<String, SourceError> {
@@ -504,6 +520,14 @@ pub(super) fn git_error(output: &Output) -> SourceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_command_that_hangs_is_stopped() {
+        let mut command = Command::new("sleep");
+        command.arg("30").kill_on_drop(true);
+        let error = output_within(command, Duration::from_millis(50)).await.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    }
     use std::process::Command as StdCommand;
     use tempfile::TempDir;
 

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::header::{CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE};
 use axum::http::{HeaderName, Response, StatusCode};
 use axum::middleware::{self, Next};
@@ -15,6 +15,7 @@ use qgate_web::{ApiToken, MutationGuard};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 
+use super::MAX_BODY_BYTES;
 use super::guard::REQUEST_HEADER_VALUE;
 use super::handlers::{ApiError, ApiResult, blocking, error_response};
 use crate::application::{RecordRuns, RunTicketEvidence};
@@ -27,17 +28,17 @@ const NOSNIFF: HeaderName = HeaderName::from_static("x-content-type-options");
 pub struct RunsApiState {
     runs: Arc<RecordRuns>,
     runner: Option<Arc<RunTicketEvidence>>,
-    guard: Option<Arc<MutationGuard>>,
+    guard: Arc<MutationGuard>,
 }
 
 impl RunsApiState {
-    pub fn new(runs: Arc<RecordRuns>) -> Self {
-        Self { runs, runner: None, guard: None }
+    pub fn new(runs: Arc<RecordRuns>, allowed_hosts: &[String], token: ApiToken) -> Self {
+        let guard = Arc::new(MutationGuard::new(REQUEST_HEADER_VALUE, allowed_hosts, token));
+        Self { runs, runner: None, guard }
     }
 
-    pub fn with_runner(mut self, runner: Arc<RunTicketEvidence>, allowed_hosts: Vec<String>, token: ApiToken) -> Self {
+    pub fn with_runner(mut self, runner: Arc<RunTicketEvidence>) -> Self {
         self.runner = Some(runner);
-        self.guard = Some(Arc::new(MutationGuard::new(REQUEST_HEADER_VALUE, &allowed_hosts, token)));
         self
     }
 }
@@ -56,10 +57,7 @@ struct StartRunBody {
 }
 
 async fn protect_mutations(State(state): State<RunsApiState>, request: Request, next: Next) -> Response<Body> {
-    let Some(guard) = &state.guard else {
-        return next.run(request).await;
-    };
-    match guard.check(request.method(), request.headers()) {
+    match state.guard.check(request.method(), request.headers()) {
         Ok(()) => next.run(request).await,
         Err(rejection) => error_response(rejection.status, rejection.message),
     }
@@ -75,6 +73,7 @@ pub fn runs_router(state: RunsApiState) -> Router {
         .route("/evidence/runs/{id}", get(run_page))
         .route("/evidence/runs/{id}/", get(run_page))
         .route_layer(middleware::from_fn_with_state(state.clone(), protect_mutations))
+        .route_layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state)
 }
 

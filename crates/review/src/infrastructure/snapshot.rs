@@ -1,12 +1,11 @@
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::Output;
 
 use anyhow::{Context, Result, bail};
 use tempfile::TempDir;
 
-use crate::infrastructure::local_git::{GIT_HARDENING_ARGS, GIT_HARDENING_ENV};
+use crate::infrastructure::local_git::{git_output, hardened_git};
 
-const GIT: &str = "git";
 const SNAPSHOT_PREFIX: &str = "qgate-snapshot-";
 const INDEX_DIR_PREFIX: &str = "qgate-snapshot-index-";
 const CONFIG_NO_MATCH: i32 = 1;
@@ -23,16 +22,9 @@ impl Snapshot {
 
 pub async fn resolve_commit(repo: &Path, rev: &str) -> Result<String> {
     ensure_safe_rev(rev)?;
-    let output = tokio::process::Command::new(GIT)
-        .args(GIT_HARDENING_ARGS)
-        .args(["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")])
-        .envs(GIT_HARDENING_ENV.iter().copied())
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .context("failed to run git")?;
+    let mut command = hardened_git(repo);
+    command.args(["rev-parse", "--verify", "--quiet", &format!("{rev}^{{commit}}")]);
+    let output = git_output(command).await.context("failed to run git")?;
     if !output.status.success() {
         bail!("'{rev}' is not a commit in {}", repo.display());
     }
@@ -55,18 +47,9 @@ pub async fn commit_messages(repo: &Path, base: Option<&str>, head: &str) -> Res
     if base.is_some() {
         args.push("--first-parent");
     }
-    let output = tokio::process::Command::new(GIT)
-        .args(GIT_HARDENING_ARGS)
-        .args(&args)
-        .arg(&range)
-        .arg("--")
-        .envs(GIT_HARDENING_ENV.iter().copied())
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .context("failed to run git log")?;
+    let mut command = hardened_git(repo);
+    command.args(&args).arg(&range).arg("--");
+    let output = git_output(command).await.context("failed to run git log")?;
     if !output.status.success() {
         bail!("git log failed: {}", String::from_utf8_lossy(&output.stderr).trim());
     }
@@ -91,9 +74,7 @@ pub async fn export_commit(repo: &Path, sha: &str, parent: &Path) -> Result<Snap
         .prefix(INDEX_DIR_PREFIX)
         .tempdir_in(parent)
         .with_context(|| format!("cannot create an index directory in {}", parent.display()))?;
-    let (repo, sha, target) = (repo.to_path_buf(), sha.to_string(), dir.path().to_path_buf());
-    let index = index_dir.path().join("index");
-    tokio::task::spawn_blocking(move || checkout_into(&repo, &sha, &index, &target)).await??;
+    checkout_into(repo, sha, &index_dir.path().join("index"), dir.path()).await?;
     Ok(Snapshot { dir })
 }
 
@@ -111,38 +92,27 @@ pub fn sweep_stale_snapshots(parent: &Path) {
     }
 }
 
-fn checkout_into(repo: &Path, sha: &str, index: &Path, target: &Path) -> Result<()> {
-    let filter_overrides = neutralised_filters(repo)?;
-    let git = |args: &[&str]| -> Result<Output> {
-        Command::new(GIT)
-            .args(GIT_HARDENING_ARGS)
-            .args(["-c", "core.symlinks=true"])
-            .args(&filter_overrides)
-            .args(args)
-            .envs(GIT_HARDENING_ENV.iter().copied())
-            .env("GIT_INDEX_FILE", index)
-            .current_dir(repo)
-            .stdin(Stdio::null())
-            .output()
-            .context("failed to run git")
-    };
-    ensure_success("git read-tree", &git(&["read-tree", sha])?)?;
+async fn checkout_into(repo: &Path, sha: &str, index: &Path, target: &Path) -> Result<()> {
+    let filters = neutralised_filters(repo).await?;
+    ensure_success("git read-tree", &git_with_index(repo, index, &filters, &["read-tree", sha]).await?)?;
     let mut prefix = target.to_str().context("snapshot path is not valid UTF-8")?.to_string();
     if !prefix.ends_with('/') {
         prefix.push('/');
     }
-    ensure_success("git checkout-index", &git(&["checkout-index", "--all", "--force", &format!("--prefix={prefix}")])?)
+    let checkout = ["checkout-index", "--all", "--force", &format!("--prefix={prefix}")];
+    ensure_success("git checkout-index", &git_with_index(repo, index, &filters, &checkout).await?)
 }
 
-pub(super) fn neutralised_filters(repo: &Path) -> Result<Vec<String>> {
-    let output = Command::new(GIT)
-        .args(GIT_HARDENING_ARGS)
-        .args(["config", "--null", "--name-only", "--get-regexp", r"^filter\."])
-        .envs(GIT_HARDENING_ENV.iter().copied())
-        .current_dir(repo)
-        .stdin(Stdio::null())
-        .output()
-        .context("failed to run git config")?;
+async fn git_with_index(repo: &Path, index: &Path, filters: &[String], args: &[&str]) -> Result<Output> {
+    let mut command = hardened_git(repo);
+    command.args(["-c", "core.symlinks=true"]).args(filters).args(args).env("GIT_INDEX_FILE", index);
+    git_output(command).await.context("failed to run git")
+}
+
+pub(super) async fn neutralised_filters(repo: &Path) -> Result<Vec<String>> {
+    let mut command = hardened_git(repo);
+    command.args(["config", "--null", "--name-only", "--get-regexp", r"^filter\."]);
+    let output = git_output(command).await.context("failed to run git config")?;
     if output.status.code() == Some(CONFIG_NO_MATCH) {
         return Ok(Vec::new());
     }
@@ -185,6 +155,8 @@ fn ensure_safe_rev(rev: &str) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) -> String {

@@ -48,7 +48,7 @@ fn to_json(value: impl serde::Serialize) -> ApiResult {
 
 pub(super) async fn protect(State(state): State<ChangeoverApiState>, request: Request, next: Next) -> Response<Body> {
     let checked = match request.method() {
-        &axum::http::Method::GET => state.guard.check_token(request.headers()),
+        &axum::http::Method::GET | &axum::http::Method::HEAD => state.guard.check_token(request.headers()),
         method => state.guard.check(method, request.headers()),
     };
     match checked {

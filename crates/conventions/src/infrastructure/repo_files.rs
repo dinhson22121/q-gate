@@ -2,12 +2,15 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use crate::application::{ConventionsError, RepoReader};
 use crate::domain::sources::is_ignored_path;
 
 const MAX_FILES: usize = 50_000;
 const MAX_WALK_DEPTH: usize = 12;
+const GIT_TIMEOUT: Duration = Duration::from_secs(60);
+const GIT_POLL: Duration = Duration::from_millis(5);
 const GIT_ARGS: &[&str] = &[
     "-c",
     "core.fsmonitor=false",
@@ -17,6 +20,8 @@ const GIT_ARGS: &[&str] = &[
     "protocol.allow=never",
     "-c",
     "core.quotepath=off",
+    "-c",
+    "core.sshCommand=false",
 ];
 const GIT_ENV: &[(&str, &str)] = &[("GIT_TERMINAL_PROMPT", "0"), ("GIT_OPTIONAL_LOCKS", "0"), ("GIT_PAGER", "cat")];
 
@@ -27,20 +32,34 @@ fn repository(err: impl std::fmt::Display) -> ConventionsError {
     ConventionsError::Repository(err.to_string())
 }
 
+fn stdout_within(mut command: Command, limit: Duration) -> Option<Vec<u8>> {
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let deadline = Instant::now() + limit;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(GIT_POLL),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    let bytes = reader.join().ok()?.ok()?;
+    status.success().then_some(bytes)
+}
+
 fn git_ls_files(root: &Path) -> Option<Vec<String>> {
-    let output = Command::new("git")
-        .args(GIT_ARGS)
-        .args(["ls-files", "-z"])
-        .envs(GIT_ENV.iter().copied())
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
+    let mut command = Command::new("git");
+    command.args(GIT_ARGS).args(["ls-files", "-z"]).envs(GIT_ENV.iter().copied()).current_dir(root);
+    let stdout = stdout_within(command, GIT_TIMEOUT)?;
+    let text = String::from_utf8_lossy(&stdout);
     Some(text.split('\0').filter(|p| !p.is_empty()).take(MAX_FILES).map(str::to_string).collect())
 }
 
@@ -173,5 +192,20 @@ mod tests {
         std::fs::write(outside.path().join("secret"), "secret").unwrap();
         std::os::unix::fs::symlink(outside.path().join("secret"), dir.path().join("link.md")).unwrap();
         assert_eq!(FsRepoReader.read_capped(dir.path(), "link.md", 10).unwrap(), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_hangs_or_fails_gives_no_output() {
+        let command = |program: &str, args: &[&str]| {
+            let mut command = Command::new(program);
+            command.args(args);
+            command
+        };
+        let started = Instant::now();
+        assert_eq!(stdout_within(command("sleep", &["30"]), Duration::from_millis(50)), None);
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert_eq!(stdout_within(command("false", &[]), GIT_TIMEOUT), None);
+        assert_eq!(stdout_within(command("echo", &["ok"]), GIT_TIMEOUT), Some(b"ok\n".to_vec()));
     }
 }

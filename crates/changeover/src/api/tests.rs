@@ -80,6 +80,9 @@ async fn reads_need_the_token_and_mutations_need_the_full_guard() {
     assert_eq!(s.get("/api/settings/changes/status", false).send().await.unwrap().status(), StatusCode::UNAUTHORIZED);
     assert_eq!(s.get("/api/settings/changes/status", true).send().await.unwrap().status(), StatusCode::OK);
 
+    let head = s.client.head(format!("http://{}/api/settings/changes/status", s.addr)).send().await.unwrap();
+    assert_eq!(head.status(), StatusCode::UNAUTHORIZED);
+
     let no_token = s
         .client
         .post(format!("http://{}/api/settings/restart", s.addr))

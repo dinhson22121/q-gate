@@ -200,7 +200,7 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     ));
     changes.recover()?;
     let jira_oauth = JiraOauthApiState::new(
-        Arc::new(JiraOauthClient::atlassian()),
+        Arc::new(JiraOauthClient::atlassian()?),
         settings_deps.credential_store(),
         &hosts,
         token.clone(),
@@ -234,11 +234,9 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
             .with_auth(evidence_auth)
             .with_retention(evidence_retention.clone()),
     ))
-    .merge(evidence_runs_router(RunsApiState::new(evidence_runs).with_runner(
-        evidence_ticket_runner,
-        hosts.clone(),
-        token.clone(),
-    )))
+    .merge(evidence_runs_router(
+        RunsApiState::new(evidence_runs, &hosts, token.clone()).with_runner(evidence_ticket_runner),
+    ))
     .merge(eval_router(
         EvalApiState::new(
             eval_store,

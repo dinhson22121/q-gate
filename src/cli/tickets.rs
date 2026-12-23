@@ -13,7 +13,7 @@ const MCP_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 pub fn build_source(_jira: &JiraConfig, store: &Arc<dyn CredentialStore>) -> Result<JiraMcpHttpSource, TicketError> {
     let http = jira_http_client(MCP_HTTP_TIMEOUT)
         .map_err(|e| TicketError::Config(format!("cannot build the Jira MCP HTTP client: {e}")))?;
-    let gateway = Arc::new(JiraOauthClient::atlassian());
+    let gateway = Arc::new(JiraOauthClient::atlassian()?);
     Ok(JiraMcpHttpSource::new(http, ATLASSIAN_MCP_URL, Arc::clone(store), gateway))
 }
 
