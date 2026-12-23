@@ -14,6 +14,7 @@ use crate::application::RunConfined;
 
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECTIONS_PER_JOB: usize = 8;
+const OWN_JOB: &str = "the runner does not take requests from its own jobs";
 
 pub struct RunnerServer {
     use_case: Arc<RunConfined>,
@@ -64,6 +65,7 @@ impl RunnerServer {
 }
 
 async fn handle(stream: UnixStream, use_case: &RunConfined, jobs: &Semaphore) -> std::io::Result<()> {
+    let own_job = comes_from_own_job(&stream);
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
     let request = match tokio::time::timeout(REQUEST_READ_TIMEOUT, read_message(&mut reader, MAX_REQUEST_BYTES)).await {
@@ -72,6 +74,9 @@ async fn handle(stream: UnixStream, use_case: &RunConfined, jobs: &Semaphore) ->
         Ok(Ok(Some(request))) => request,
         Ok(Err(e)) => return respond(&mut write_half, &RunnerResponse::Invalid { reason: e.to_string() }).await,
     };
+    if own_job {
+        return respond(&mut write_half, &RunnerResponse::Invalid { reason: OWN_JOB.into() }).await;
+    }
     let request = match request {
         RunnerRequest::Ping => return respond(&mut write_half, &RunnerResponse::Pong).await,
         RunnerRequest::Exec { request } => request,
@@ -85,6 +90,22 @@ async fn handle(stream: UnixStream, use_case: &RunConfined, jobs: &Semaphore) ->
         result = job => respond(&mut write_half, &RunnerResponse::Done { result }).await,
         _ = reader.read(&mut probe) => Ok(()),
     }
+}
+
+/// A job that could start another job could keep that one alive after its own end.
+#[cfg(target_os = "linux")]
+fn comes_from_own_job(stream: &UnixStream) -> bool {
+    // The kernel reports 0 for a client in another container.
+    match stream.peer_cred().map(|peer| peer.pid()) {
+        Ok(Some(0)) => false,
+        Ok(Some(pid)) => super::supervisor::started_by_me(pid),
+        Ok(None) | Err(_) => true,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn comes_from_own_job(_stream: &UnixStream) -> bool {
+    false
 }
 
 async fn respond(writer: &mut OwnedWriteHalf, response: &RunnerResponse) -> std::io::Result<()> {
