@@ -233,7 +233,7 @@ fn restart_list_tracks_fields_that_differ_from_boot() {
     );
     let mut patch = page_patch(&f);
     patch.agents.enabled = false;
-    let applied = UpdateSettings::new(&f.deps).execute(patch, WebhookChange::Keep, false).unwrap();
+    let applied = UpdateSettings::new(&f.deps).execute(patch, WebhookChange::Keep, true).unwrap();
     assert_eq!(applied.restart_required.len(), 2);
     assert_eq!(GetSettings::new(&f.deps).execute().unwrap().pending_restart.len(), 2);
 }

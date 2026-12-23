@@ -375,7 +375,7 @@ async fn rollback_creates_a_new_version() {
     let server = TestServer::start(&[]).await;
     let mut config = server.settings().await["config"].clone();
     config["agents"]["enabled"] = json!(false);
-    assert_eq!(server.put_config(json!({ "config": config })).await.0, StatusCode::OK);
+    assert_eq!(server.put_config(json!({ "config": config, "confirm_loosening": true })).await.0, StatusCode::OK);
     let response =
         server.page(reqwest::Method::POST, "/api/settings/rollback/1").json(&json!({})).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
@@ -591,6 +591,8 @@ async fn quality_and_regression_toggles_default_on_save_over_http_and_lock_to_en
     config["quality"]["enabled"] = json!(false);
     config["regression"]["enabled"] = json!(false);
     let (status, text) = server.put_config(json!({ "config": config })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{text}");
+    let (status, text) = server.put_config(json!({ "config": config, "confirm_loosening": true })).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     let saved = server.store.load_raw().unwrap().unwrap();
     assert!(!saved.quality.enabled && !saved.regression.enabled);
