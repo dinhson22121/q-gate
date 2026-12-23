@@ -5,11 +5,11 @@ use serde::Serialize;
 
 use super::error::EvidenceError;
 use super::ports::{EvidenceFolder, RetentionStore, RunStore};
-use crate::domain::run::RunStatus;
+use crate::domain::run::{EvidenceRun, RunStatus};
 
 pub const DEFAULT_RETENTION_DAYS: u32 = 30;
 pub const MAX_RETENTION_DAYS: u32 = 3650;
-const SWEEP_BATCH_LIMIT: usize = 500;
+const SWEEP_PAGE: usize = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RetentionStatus {
@@ -51,21 +51,31 @@ impl RetentionService {
             return Ok(SweepReport { deleted: 0, retention_days: 0 });
         }
         let cutoff = now - Duration::days(i64::from(days));
-        let runs = self.runs.list(SWEEP_BATCH_LIMIT)?;
         let mut deleted = 0usize;
-        for run in runs {
-            if run.status() == RunStatus::Running {
-                continue;
-            }
-            let stamp = run.finished_at().unwrap_or_else(|| run.started_at());
-            if stamp < cutoff {
-                self.folder.delete_run_dir(run.folder())?;
-                self.runs.delete(run.id())?;
-                deleted += 1;
+        let mut first_failure = None;
+        let mut before = i64::MAX;
+        loop {
+            let runs = self.runs.list_before(before, SWEEP_PAGE)?;
+            let Some(oldest) = runs.last() else { break };
+            before = oldest.id();
+            for run in runs.iter().filter(|run| is_expired(run, cutoff)) {
+                match self.remove(run) {
+                    Ok(()) => deleted += 1,
+                    Err(e) => first_failure = first_failure.or(Some(e)),
+                }
             }
         }
-        Ok(SweepReport { deleted, retention_days: days })
+        first_failure.map_or(Ok(SweepReport { deleted, retention_days: days }), Err)
     }
+
+    fn remove(&self, run: &EvidenceRun) -> Result<(), EvidenceError> {
+        self.folder.delete_run_dir(run.folder())?;
+        self.runs.delete(run.id())
+    }
+}
+
+fn is_expired(run: &EvidenceRun, cutoff: DateTime<Utc>) -> bool {
+    run.status() != RunStatus::Running && run.finished_at().unwrap_or_else(|| run.started_at()) < cutoff
 }
 
 #[cfg(test)]
@@ -75,7 +85,7 @@ mod tests {
 
     use super::*;
     use crate::application::ports::StorageStatus;
-    use crate::domain::run::{EvidenceRun, PartLabel, PartOutcome, TicketKey};
+    use crate::domain::run::{PartLabel, PartOutcome, TicketKey};
 
     struct MemRetention(Mutex<u32>);
     impl RetentionStore for MemRetention {
@@ -107,7 +117,10 @@ mod tests {
             Ok(self.0.lock().unwrap().iter().find(|r| r.id() == id).cloned())
         }
         fn list(&self, limit: usize) -> Result<Vec<EvidenceRun>, EvidenceError> {
-            Ok(self.0.lock().unwrap().iter().take(limit).cloned().collect())
+            self.list_before(i64::MAX, limit)
+        }
+        fn list_before(&self, id: i64, limit: usize) -> Result<Vec<EvidenceRun>, EvidenceError> {
+            Ok(self.0.lock().unwrap().iter().rev().filter(|r| r.id() < id).take(limit).cloned().collect())
         }
         fn delete(&self, id: i64) -> Result<(), EvidenceError> {
             self.0.lock().unwrap().retain(|r| r.id() != id);
@@ -148,9 +161,41 @@ mod tests {
             Err(EvidenceError::FileNotFound)
         }
         fn delete_run_dir(&self, run_dir: &str) -> Result<(), EvidenceError> {
+            if run_dir.ends_with("/stuck") {
+                return Err(EvidenceError::Storage("cannot remove it".into()));
+            }
             self.0.lock().unwrap().push(run_dir.into());
             Ok(())
         }
+    }
+
+    fn finished_run(folder: &str, at: DateTime<Utc>) -> EvidenceRun {
+        let labels = vec![PartLabel::parse("E2E").unwrap()];
+        EvidenceRun::start(TicketKey::parse("QES-1").unwrap(), "dev", labels, folder.into(), at)
+            .unwrap()
+            .with_outcome(0, PartOutcome::Passed)
+            .unwrap()
+            .finish(at)
+            .unwrap()
+    }
+
+    #[test]
+    fn sweep_reaches_runs_older_than_one_page_and_goes_on_after_a_failure() {
+        let now = Utc::now();
+        let old = now - Duration::days(45);
+        let runs = Arc::new(MemRuns(Mutex::new(vec![])));
+        runs.insert(&finished_run("QES-1/oldest", old)).unwrap();
+        runs.insert(&finished_run("QES-1/stuck", old)).unwrap();
+        for _ in 0..SWEEP_PAGE {
+            runs.insert(&finished_run("QES-1/fresh", now)).unwrap();
+        }
+        let folder = Arc::new(MemFolder(Mutex::new(vec![])));
+        let service = RetentionService::new(Arc::new(MemRetention(Mutex::new(30))), runs.clone(), folder.clone());
+
+        assert!(service.sweep(now).is_err(), "the folder that stays is reported");
+        assert_eq!(folder.0.lock().unwrap().as_slice(), &["QES-1/oldest"]);
+        assert_eq!(runs.get(1).unwrap(), None);
+        assert!(runs.get(2).unwrap().is_some(), "its row stays, so the next sweep tries again");
     }
 
     #[test]

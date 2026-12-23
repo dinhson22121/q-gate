@@ -35,6 +35,10 @@ impl RunStore for MemoryRuns {
         Ok(self.rows.lock().unwrap().iter().rev().take(limit).cloned().collect())
     }
 
+    fn list_before(&self, id: i64, limit: usize) -> Result<Vec<EvidenceRun>, EvidenceError> {
+        Ok(self.rows.lock().unwrap().iter().rev().filter(|row| row.id() < id).take(limit).cloned().collect())
+    }
+
     fn delete(&self, id: i64) -> Result<(), EvidenceError> {
         self.rows.lock().unwrap().retain(|row| row.id() != id);
         Ok(())

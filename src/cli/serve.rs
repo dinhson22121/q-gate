@@ -130,7 +130,7 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         settings_deps.credential_store(),
         &context.paths.data_dir.join(HISTORY_DB_FILE),
     )?;
-    let _ = evidence_retention.sweep(chrono::Utc::now());
+    sweep_evidence(&evidence_retention);
     let toolchains_dir = std::env::var_os("QGATE_TOOLCHAINS_DIR")
         .filter(|v| !v.is_empty())
         .map_or_else(|| PathBuf::from("/toolchains"), PathBuf::from);
@@ -262,7 +262,7 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
                 tokio::select! {
                     _ = tick.tick() => {
                         let r = retention.clone();
-                        let _ = tokio::task::spawn_blocking(move || r.sweep(chrono::Utc::now())).await;
+                        let _ = tokio::task::spawn_blocking(move || sweep_evidence(&r)).await;
                     }
                     _ = stop.changed() => break,
                 }
@@ -445,6 +445,12 @@ impl ManualScanner for PipelineScanner {
             });
             Ok(resolved)
         })
+    }
+}
+
+fn sweep_evidence(retention: &RetentionService) {
+    if let Err(e) = retention.sweep(chrono::Utc::now()) {
+        eprintln!("qgate: warning: some old Evidence runs could not be deleted: {e}");
     }
 }
 
