@@ -1,12 +1,12 @@
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+use tokio::process::{Child, Command};
 
 use super::config::AgyConfig;
 use super::env::scrub_agy_env;
@@ -92,10 +92,10 @@ impl AgyCliModel {
         command.args(["login", "--status"]);
         scrub_agy_env(&mut command);
         command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
-        let child = spawn_with_retry(&mut command)
+        let mut child = spawn_with_retry(&mut command)
             .await
             .map_err(|e| LlmError::Unavailable(format!("cannot start {}: {e}", self.config.agy_bin.display())))?;
-        let output = tokio::time::timeout(PREFLIGHT_TIMEOUT, child.wait_with_output())
+        let output = tokio::time::timeout(PREFLIGHT_TIMEOUT, capped_output(&mut child))
             .await
             .map_err(|_| LlmError::Unavailable("agy login --status timed out".into()))?
             .map_err(|e| LlmError::Unavailable(format!("agy login --status failed: {e}")))?;
@@ -193,7 +193,16 @@ fn format_stdin_event(system: &str, user_prompt: &str) -> String {
     format!("{line}\n")
 }
 
-async fn spawn_with_retry(command: &mut Command) -> std::io::Result<tokio::process::Child> {
+async fn capped_output(child: &mut Child) -> std::io::Result<Output> {
+    let (Some(stdout), Some(stderr)) = (child.stdout.take(), child.stderr.take()) else {
+        return Err(std::io::Error::other("output unavailable"));
+    };
+    let (stdout, stderr) =
+        tokio::try_join!(read_capped(stdout, MAX_OUTPUT_BYTES), read_capped(stderr, MAX_OUTPUT_BYTES))?;
+    Ok(Output { status: child.wait().await?, stdout, stderr })
+}
+
+async fn spawn_with_retry(command: &mut Command) -> std::io::Result<Child> {
     let mut attempts_left = SPAWN_RETRIES;
     loop {
         match command.spawn() {

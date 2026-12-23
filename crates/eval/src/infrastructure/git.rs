@@ -1,14 +1,15 @@
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::time::Duration;
 
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, Command};
 
 use crate::application::EvalError;
 
 const GIT: &str = "git";
 const GIT_TIMEOUT: Duration = Duration::from_secs(300);
+const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 const IDENTITY_ARGS: &[&str] = &[
     "-c",
     "user.name=qgate-eval",
@@ -86,7 +87,7 @@ async fn run_git_with_input(
         }
         _ => None,
     };
-    let output = tokio::time::timeout(GIT_TIMEOUT, child.wait_with_output())
+    let output = tokio::time::timeout(GIT_TIMEOUT, output_up_to(&mut child, MAX_OUTPUT_BYTES))
         .await
         .map_err(|_| EvalError::Workspace(format!("git {} timed out", args.join(" "))))?
         .map_err(|e| EvalError::Workspace(format!("cannot run git: {e}")))?;
@@ -100,6 +101,24 @@ async fn run_git_with_input(
     }
     written.map_err(|e| EvalError::Workspace(format!("cannot feed git: {e}")))?;
     Ok(output.stdout)
+}
+
+async fn output_up_to(child: &mut Child, max_bytes: u64) -> std::io::Result<Output> {
+    let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    let (stdout, stderr) = tokio::try_join!(read_up_to(stdout, max_bytes), read_up_to(stderr, max_bytes))?;
+    Ok(Output { status: child.wait().await?, stdout, stderr })
+}
+
+async fn read_up_to(stream: Option<impl AsyncRead + Unpin>, max_bytes: u64) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    if let Some(stream) = stream {
+        stream.take(max_bytes + 1).read_to_end(&mut bytes).await?;
+    }
+    if bytes.len() as u64 > max_bytes {
+        let message = format!("git printed more than {max_bytes} bytes");
+        return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, message));
+    }
+    Ok(bytes)
 }
 
 pub(super) async fn git_text(cwd: &Path, args: &[&str]) -> Result<String, EvalError> {
