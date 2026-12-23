@@ -88,34 +88,28 @@ async fn global_rules_are_added_edited_and_removed() {
 }
 
 #[tokio::test]
-async fn a_repository_turns_a_global_rule_off_only_for_itself() {
+async fn global_rules_apply_to_every_repository_and_cannot_be_turned_off() {
     let server = TestServer::start().await;
     add_global(&server, "No comments").await;
 
-    let off = server.post(&switch(&server.repo, "G1")).json(&json!({ "enabled": false })).send().await.unwrap();
-    assert_eq!(off.status(), StatusCode::OK);
-    let view: Value = off.json().await.unwrap();
-    assert_eq!(view["global"][0]["enabled"], false);
+    let path = switch(&server.repo, "G1");
+    let off = server.post(&path).json(&json!({ "enabled": false })).send().await.unwrap();
+    assert_eq!(off.status(), StatusCode::NOT_FOUND);
+
+    let (_, view) = server.get_json(&repo_view(&server.repo)).await;
+    assert_eq!(view["global"][0]["title"], "No comments");
     assert_eq!(view["rulebook"]["rules"].as_array().unwrap().len(), 2);
 
     let (status, other) = server.get_json(&repo_view("/repos/not-reviewed-yet")).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(other["global"][0]["enabled"], true);
+    assert_eq!(other["global"][0]["title"], "No comments");
     assert_eq!(other["rulebook"], Value::Null);
-
-    let on = server.post(&switch(&server.repo, "G1")).json(&json!({ "enabled": true })).send().await.unwrap();
-    assert_eq!(on.json::<Value>().await.unwrap()["global"][0]["enabled"], true);
 }
 
 #[tokio::test]
-async fn repository_requests_are_validated() {
+async fn a_repository_view_needs_a_repository() {
     let server = TestServer::start().await;
     assert_eq!(server.get_json("/api/rules/repo").await.0, StatusCode::BAD_REQUEST);
-    let path = switch(&server.repo, "G9");
-    let unknown = server.post(&path).json(&json!({ "enabled": false })).send().await.unwrap();
-    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
-    let garbage = server.post(&path).body("{}").send().await.unwrap();
-    assert_eq!(garbage.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[tokio::test]
@@ -132,8 +126,7 @@ async fn a_repository_rule_is_made_global() {
     let response = server.post(&path).json(&body).send().await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let view: Value = response.json().await.unwrap();
-    assert_eq!(view["global"][0]["rule"]["title"], rule["title"]);
-    assert_eq!(view["global"][0]["enabled"], true);
+    assert_eq!(view["global"][0]["title"], rule["title"]);
     assert_eq!(view["rulebook"]["rules"].as_array().unwrap().len(), 1);
     assert_eq!(server.post(&path).json(&body).send().await.unwrap().status(), StatusCode::CONFLICT);
 }

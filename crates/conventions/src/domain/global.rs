@@ -47,13 +47,8 @@ impl GlobalRules {
         Some(Self { rules: self.rules.iter().filter(|r| r.id != id).cloned().collect() })
     }
 
-    pub fn applied_to(&self, book: Rulebook, turned_off: &HashSet<String>) -> Rulebook {
-        let active: Vec<Rule> = self
-            .rules
-            .iter()
-            .filter(|r| r.status != RuleStatus::Rejected && !turned_off.contains(&r.id))
-            .cloned()
-            .collect();
+    pub fn applied_to(&self, book: Rulebook) -> Rulebook {
+        let active: Vec<Rule> = self.rules.iter().filter(|r| r.status != RuleStatus::Rejected).cloned().collect();
         let titles: HashSet<String> = active.iter().map(|r| normalize_title(&r.title)).collect();
         let own = book.rules.iter().filter(|r| !titles.contains(&normalize_title(&r.title))).cloned();
         let rules = active.iter().cloned().chain(own).collect();
@@ -156,20 +151,16 @@ mod tests {
 
     #[test]
     fn global_rules_come_first_and_replace_repository_rules_with_the_same_title() {
-        let merged = global(&["No comments"]).applied_to(book(&["no  COMMENTS", "Money is decimal"]), &HashSet::new());
+        let merged = global(&["No comments"]).applied_to(book(&["no  COMMENTS", "Money is decimal"]));
         assert_eq!(ids(&merged), ["G1", "R2"]);
         assert_eq!(merged.repo, "/repos/a");
     }
 
     #[test]
-    fn a_global_rule_turned_off_or_rejected_leaves_the_repository_rule_in_place() {
-        let off = HashSet::from(["G1".to_string()]);
-        let merged = global(&["No comments", "Domain is pure"]).applied_to(book(&["No comments"]), &off);
-        assert_eq!(ids(&merged), ["G2", "R1"]);
-
+    fn a_rejected_global_rule_leaves_the_repository_rule_in_place() {
         let rejected = GlobalRules::default()
             .with_rules(&[TeamRule { status: RuleStatus::Rejected, ..write("No comments") }])
             .unwrap();
-        assert_eq!(ids(&rejected.applied_to(book(&["No comments"]), &HashSet::new())), ["R1"]);
+        assert_eq!(ids(&rejected.applied_to(book(&["No comments"]))), ["R1"]);
     }
 }

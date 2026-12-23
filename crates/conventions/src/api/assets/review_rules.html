@@ -36,8 +36,6 @@ main { grid-template-columns: minmax(0, 1fr); }
 .rule-head .actions button, .form .actions button { height: 32px; padding: 0 14px; font-size: 13px; }
 .rule p { margin: 0; font-size: 14px; }
 .rule .meta { font-size: 12.5px; color: var(--muted); }
-.rule.off .title, .rule.off p { color: var(--rule-off-fg); }
-.rule.off .title { text-decoration: line-through; }
 .chip.src-global { background: var(--rule-global-bg); color: var(--rule-global-fg); }
 .chip.src-learned { background: var(--rule-learned-bg); color: var(--rule-learned-fg); }
 .chip.src-team { background: var(--rule-team-bg); color: var(--rule-team-fg); }
@@ -234,16 +232,16 @@ th { color: var(--muted); font-weight: 600; white-space: nowrap; }
     render();
   }
 
-  function ruleRow(rule, source, actions, off) {
+  function ruleRow(rule, source, actions) {
     if (state.editing === rule.id) return ruleForm(rule);
     const files = rule.scope_globs.length ? rule.scope_globs.join(", ") : "all files";
     const detail = rule.examples.length || rule.lint_suggestion;
-    return el("article", { class: "rule" + (off ? " off" : "") },
+    return el("article", { class: "rule" },
       el("div", { class: "rule-head" },
         el("span", { class: "title" }, rule.title),
         chip(source, "src-" + source),
         testing.score(rule, source),
-        off ? chip("off here", "neutral") : rule.status !== "approved" && chip(rule.status, rule.status === "proposed" ? "warn" : "neutral"),
+        rule.status !== "approved" && chip(rule.status, rule.status === "proposed" ? "warn" : "neutral"),
         el("div", { class: "actions" }, actions)),
       el("p", {}, rule.description),
       el("p", { class: "meta" }, "Files: ", el("span", { class: "mono" }, files)),
@@ -272,13 +270,7 @@ th { color: var(--muted); font-weight: 600; white-space: nowrap; }
   function globalRow(rule) {
     const remove = confirmButton("Remove", "Remove for all repositories?", "danger",
       async () => showGlobal(await call("DELETE", "/api/rules/global/" + encodeURIComponent(rule.id))));
-    return ruleRow(rule, "global", [button("Edit", () => edit(rule.id)), remove], false);
-  }
-
-  function inheritedRow(entry) {
-    const path = "/api/rules/repo/" + encodeURIComponent(state.repo) + "/global/" + encodeURIComponent(entry.rule.id);
-    const toggle = attempt(async () => showRepository(await call("POST", path, { enabled: !entry.enabled })));
-    return ruleRow(entry.rule, "global", [button(entry.enabled ? "Turn off here" : "Turn on here", toggle)], !entry.enabled);
+    return ruleRow(rule, "global", [button("Edit", () => edit(rule.id)), remove]);
   }
 
   function ownRow(rule) {
@@ -293,7 +285,7 @@ th { color: var(--muted); font-weight: 600; white-space: nowrap; }
       button("Edit", () => edit(rule.id)),
       rule.status !== "rejected" && confirmButton("Make global", "Apply to all repositories?", "primary", makeGlobal),
       rule.status !== "rejected" && button("Reject", decide("rejected")),
-    ], false);
+    ]);
   }
 
   function renderRepository() {
@@ -306,12 +298,12 @@ th { color: var(--muted); font-weight: 600; white-space: nowrap; }
     $("rules-hint").textContent = view.rulebook
       ? "Global rules plus this repository's own. A learned rule blocks a merge only after you approve it."
       : "Global rules apply already. Learn from the repository now, or qgate does it on the first review.";
-    return [view.global.map(inheritedRow), own.map(ownRow)];
+    return [view.global.map((rule) => ruleRow(rule, "global", [])), own.map(ownRow)];
   }
 
   function renderGlobal() {
     $("status").hidden = true;
-    $("rules-hint").textContent = "Applied to every repository, including ones you import later. A repository can turn a rule off for itself.";
+    $("rules-hint").textContent = "Applied to every repository, including ones you import later. A repository can add rules of its own, never turn these off.";
     return state.global.map(globalRow);
   }
 

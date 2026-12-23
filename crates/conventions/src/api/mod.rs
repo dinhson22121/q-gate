@@ -42,7 +42,6 @@ pub fn router(state: RulebookApiState) -> Router {
         .route("/api/rules/global", get(review_rules::global).post(review_rules::save_global))
         .route("/api/rules/global/{id}", delete(review_rules::remove_global))
         .route("/api/rules/repo", get(review_rules::repository))
-        .route("/api/rules/repo/{repo}/global/{id}", post(review_rules::set_enabled))
         .route("/api/rules/repo/{repo}/rules/{id}/make-global", post(review_rules::make_global))
         .route_layer(middleware::from_fn_with_state(state.clone(), guard::protect_mutations))
         .route_layer(DefaultBodyLimit::max(MAX_BODY_BYTES))

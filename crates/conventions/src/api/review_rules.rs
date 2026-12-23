@@ -23,7 +23,6 @@ static REVIEW_RULES_HTML: LazyLock<String> = LazyLock::new(|| {
     );
     include_str!("assets/review_rules.html").replacen(SCRIPTS_SLOT, scripts, 1)
 });
-const ENABLED_HINT: &str = "body must be {\"enabled\": boolean}";
 const MAKE_GLOBAL_HINT: &str = "body must be {\"title\": string}";
 
 pub(super) async fn page(State(state): State<RulebookApiState>) -> Html<String> {
@@ -61,17 +60,11 @@ pub(super) async fn remove_global(State(state): State<RulebookApiState>, Path(id
 }
 
 fn repository_view(state: &RulebookApiState, repo: &str, rules: &RepositoryRules) -> Result<Value, ApiError> {
-    let global = rules
-        .global
-        .rules
-        .iter()
-        .map(|rule| Ok(json!({ "rule": to_json(rule)?, "enabled": !rules.turned_off.contains(&rule.id) })))
-        .collect::<Result<Vec<Value>, ApiError>>()?;
     let build = state.service.build_state(repo);
     Ok(json!({
         "repo": repo,
         "rulebook": to_json(&rules.rulebook)?,
-        "global": global,
+        "global": to_json(&rules.global.rules)?,
         "building": build.building,
         "last_error": build.last_error,
     }))
@@ -79,24 +72,6 @@ fn repository_view(state: &RulebookApiState, repo: &str, rules: &RepositoryRules
 
 pub(super) async fn repository(State(state): State<RulebookApiState>, Query(query): Query<RepoQuery>) -> ApiResult {
     let repo = query.required()?;
-    let rules = state.service.repository_rules(&repo).await?;
-    Ok(Json(repository_view(&state, &repo, &rules)?).into_response())
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EnabledBody {
-    enabled: bool,
-}
-
-pub(super) async fn set_enabled(
-    State(state): State<RulebookApiState>,
-    Path((repo, id)): Path<(String, String)>,
-    body: Bytes,
-) -> ApiResult {
-    let parsed: EnabledBody =
-        serde_json::from_slice(&body).map_err(|_| ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, ENABLED_HINT))?;
-    state.service.set_global_rule_enabled(&repo, &id, parsed.enabled).await?;
     let rules = state.service.repository_rules(&repo).await?;
     Ok(Json(repository_view(&state, &repo, &rules)?).into_response())
 }

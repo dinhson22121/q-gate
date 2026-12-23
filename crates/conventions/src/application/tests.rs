@@ -455,7 +455,7 @@ fn global_rule(title: &str) -> TeamRule {
 }
 
 #[tokio::test]
-async fn reviews_apply_global_rules_until_the_repository_turns_them_off() {
+async fn reviews_apply_global_rules_to_every_repository() {
     let h = harness("global-review", FakeModel::drafting(standard_drafts()));
     let reviewer = RulebookReviewer::with_service(h.service.clone(), true, 7);
     h.service.save_global_rules(vec![global_rule("No comments")]).await.unwrap();
@@ -467,10 +467,6 @@ async fn reviews_apply_global_rules_until_the_repository_turns_them_off() {
     assert!(review.violations[0].approved);
     assert_eq!(*h.model.last_selected.lock().unwrap(), ["G1", "R1", "R2"]);
 
-    h.service.set_global_rule_enabled(&repo_key(&h.root), "G1", false).await.unwrap();
-    let review = reviewer.review(&input(&files, &h.root)).await.unwrap();
-    assert!(review.violations.is_empty());
-    assert_eq!(*h.model.last_selected.lock().unwrap(), ["R1", "R2"]);
     assert_eq!(h.model.draft_calls(), 1, "global changes never rebuild the rulebook");
 }
 
@@ -493,8 +489,6 @@ async fn global_rules_never_end_up_in_the_stored_rulebook() {
 async fn unknown_global_rules_are_reported() {
     let h = harness("global-unknown", FakeModel::default());
     assert!(matches!(h.service.remove_global_rule("G1").await, Err(ConventionsError::NotFound(_))));
-    let switched = h.service.set_global_rule_enabled("/repos/a", "G1", false).await;
-    assert!(matches!(switched, Err(ConventionsError::NotFound(_))));
 }
 
 #[tokio::test]
@@ -508,7 +502,6 @@ async fn a_repository_rule_made_global_leaves_the_repository_for_good() {
     let rules = h.service.make_rule_global(&key, target.clone()).await.unwrap();
 
     assert_eq!(rules.global.rules[0].title, rule.title);
-    assert!(rules.turned_off.is_empty());
     assert!(rules.rulebook.unwrap().rules.iter().all(|r| r.title != rule.title));
     let other = effective_rulebook(h.store.as_ref(), "/repos/other").unwrap().unwrap();
     assert_eq!(other.rules[0].title, rule.title, "every repository gets the rule");

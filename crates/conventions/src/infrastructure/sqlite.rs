@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
@@ -116,25 +116,12 @@ fn upsert_decision(conn: &Connection, repo: &str, decision: &RuleDecision) -> Re
 
 fn write_global_rules(conn: &Connection, rules: &GlobalRules) -> Result<(), ConventionsError> {
     let json = serde_json::to_string(rules).map_err(storage)?;
-    for removed in read_global_rules(conn)?.rules.iter().filter(|r| rules.rule(&r.id).is_none()) {
-        conn.execute("DELETE FROM global_rules_turned_off WHERE rule_id = ?1", [&removed.id]).map_err(storage)?;
-    }
     conn.execute(
         "INSERT INTO global_rules (id, rules_json) VALUES (1, ?1)
          ON CONFLICT(id) DO UPDATE SET rules_json = excluded.rules_json",
         [json],
     )
     .map_err(storage)?;
-    Ok(())
-}
-
-fn write_turned_off(conn: &Connection, repo: &str, rule_id: &str, off: bool) -> Result<(), ConventionsError> {
-    let sql = if off {
-        "INSERT OR IGNORE INTO global_rules_turned_off (repo, rule_id) VALUES (?1, ?2)"
-    } else {
-        "DELETE FROM global_rules_turned_off WHERE repo = ?1 AND rule_id = ?2"
-    };
-    conn.execute(sql, params![repo, rule_id]).map_err(storage)?;
     Ok(())
 }
 
@@ -208,25 +195,10 @@ impl RulebookStore for SqliteRulebookStore {
         tx.commit().map_err(storage)
     }
 
-    fn turned_off(&self, repo: &str) -> Result<HashSet<String>, ConventionsError> {
-        let conn = self.lock()?;
-        let mut stmt =
-            conn.prepare_cached("SELECT rule_id FROM global_rules_turned_off WHERE repo = ?1").map_err(storage)?;
-        let rows = stmt.query_map([repo], |r| r.get::<_, String>(0)).map_err(storage)?;
-        rows.map(|r| r.map_err(storage)).collect()
-    }
-
-    fn set_turned_off(&self, repo: &str, rule_id: &str, off: bool) -> Result<(), ConventionsError> {
-        write_turned_off(&*self.lock()?, repo, rule_id, off)
-    }
-
     fn save_shared_rule(&self, change: SharedRule<'_>) -> Result<(), ConventionsError> {
         let mut conn = self.lock()?;
         let tx = conn.transaction().map_err(storage)?;
         write_global_rules(&tx, change.global)?;
-        if let Some(rule_id) = change.shared_id {
-            write_turned_off(&tx, &change.remaining.repo, rule_id, false)?;
-        }
         upsert_rulebook(&tx, change.remaining)?;
         upsert_decision(&tx, &change.remaining.repo, change.replaced)?;
         tx.commit().map_err(storage)
@@ -297,12 +269,7 @@ mod tests {
             status: RuleStatus::Rejected,
             decided_at: Utc::now(),
         };
-        store.save_shared_rule(SharedRule {
-            global: &global,
-            shared_id: Some("G1"),
-            remaining: &remaining,
-            replaced: &replaced,
-        })
+        store.save_shared_rule(SharedRule { global: &global, remaining: &remaining, replaced: &replaced })
     }
 
     #[test]
@@ -310,14 +277,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SqliteRulebookStore::open(dir.path().join("qgate.db")).unwrap();
         store.save(&rulebook("/repos/a")).unwrap();
-        store.set_turned_off("/repos/a", "G1", true).unwrap();
 
         shared_rule_change(&store).unwrap();
 
         assert_eq!(store.global_rules().unwrap().rules.len(), 1);
         assert!(store.load("/repos/a").unwrap().unwrap().rules.is_empty());
         assert_eq!(store.decisions("/repos/a").unwrap()["domain is pure"], RuleStatus::Rejected);
-        assert!(store.turned_off("/repos/a").unwrap().is_empty());
     }
 
     #[test]
@@ -326,7 +291,6 @@ mod tests {
         let store = SqliteRulebookStore::open(dir.path().join("qgate.db")).unwrap();
         let before = rulebook("/repos/a");
         store.save(&before).unwrap();
-        store.set_turned_off("/repos/a", "G1", true).unwrap();
         store
             .lock()
             .unwrap()
@@ -339,11 +303,10 @@ mod tests {
 
         assert_eq!(store.global_rules().unwrap(), GlobalRules::default());
         assert_eq!(store.load("/repos/a").unwrap().unwrap(), before);
-        assert_eq!(store.turned_off("/repos/a").unwrap().len(), 1);
     }
 
     #[test]
-    fn round_trips_global_rules_and_forgets_exceptions_of_removed_rules() {
+    fn round_trips_global_rules() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("qgate.db");
         let store = SqliteRulebookStore::open(&path).unwrap();
@@ -353,21 +316,14 @@ mod tests {
             rules: ids.iter().map(|id| Rule { id: id.to_string(), ..rulebook("/r").rules.remove(0) }).collect(),
         };
         store.save_global_rules(&global(&["G1", "G2"])).unwrap();
-        store.set_turned_off("/repos/a", "G1", true).unwrap();
-        store.set_turned_off("/repos/a", "G1", true).unwrap();
-        store.set_turned_off("/repos/a", "G2", true).unwrap();
-        store.set_turned_off("/repos/b", "G1", true).unwrap();
-        store.set_turned_off("/repos/b", "G1", false).unwrap();
         drop(store);
 
         let reopened = SqliteRulebookStore::open(&path).unwrap();
         assert_eq!(reopened.global_rules().unwrap(), global(&["G1", "G2"]));
-        assert_eq!(reopened.turned_off("/repos/a").unwrap(), HashSet::from(["G1".to_string(), "G2".to_string()]));
-        assert!(reopened.turned_off("/repos/b").unwrap().is_empty());
         assert!(reopened.repos().unwrap().is_empty());
 
         reopened.save_global_rules(&global(&["G1"])).unwrap();
-        assert_eq!(reopened.turned_off("/repos/a").unwrap(), HashSet::from(["G1".to_string()]));
+        assert_eq!(reopened.global_rules().unwrap(), global(&["G1"]));
     }
 
     #[test]
