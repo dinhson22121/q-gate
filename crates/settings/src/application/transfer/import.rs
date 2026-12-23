@@ -3,7 +3,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::ports::{GlobalRulesPort, KeyRing};
-use crate::application::server_settings::{Applied, GetSettings, UpdateSettings, WebhookChange, latest_version};
+use crate::application::server_settings::{
+    Applied, Confirmation, GetSettings, UpdateSettings, WebhookChange, latest_version,
+};
 use crate::application::{SettingsDeps, SettingsError};
 use crate::domain::diff::{FieldChange, changes};
 use crate::domain::transfer::{
@@ -156,12 +158,6 @@ impl<'a> PreviewImport<'a> {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ImportConfirmation {
-    pub loosening: bool,
-    pub checks: bool,
-}
-
 pub struct ApplyImport<'a> {
     deps: &'a SettingsDeps,
     keys: &'a dyn KeyRing,
@@ -177,7 +173,7 @@ impl<'a> ApplyImport<'a> {
         &self,
         file: &[u8],
         file_name: Option<&str>,
-        confirmation: ImportConfirmation,
+        confirmation: Confirmation,
     ) -> Result<Applied, TransferError> {
         let verified = VerifyImport::new(self.keys).execute(file)?;
         let current = GetSettings::new(self.deps).execute().map_err(storage)?.config;
@@ -189,7 +185,7 @@ impl<'a> ApplyImport<'a> {
         let changed_by = import_changed_by(file_name, &verified.export.key_id);
         let expected = latest_version(self.deps).map_err(storage)?;
         let applied = UpdateSettings::new(self.deps)
-            .execute_as(patch, WebhookChange::Keep, &changed_by, expected, confirmation.loosening)
+            .execute_as(patch, WebhookChange::Keep, &changed_by, expected, confirmation)
             .map_err(|e| match e {
                 SettingsError::Invalid(error) => TransferError::Invalid(error),
                 other => TransferError::Storage(other.to_string()),

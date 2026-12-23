@@ -9,6 +9,7 @@ function createAssistant({ $, el, replace, chip, call, words, scope, repos, appl
     mcp_command: "changes the program qgate runs with your Jira credentials",
     repo_checks: "changes whether qgate runs commands from repository files",
     webhook: "changes where review results are posted",
+    output_location: "changes where qgate writes its report and rule files",
     check_commands: "adds or changes commands that qgate runs on your code",
     gate_loosening: "loosens the gate or review coverage: fewer problems will be examined or block a merge",
   };

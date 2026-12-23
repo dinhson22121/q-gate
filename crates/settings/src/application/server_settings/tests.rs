@@ -139,11 +139,17 @@ fn update_as_records_the_author_and_refuses_a_stale_version() {
     assert_eq!(latest_version(&f.deps).unwrap(), 1);
     let mut patch = page_patch(&f);
     patch.agents.max_parallel = 6;
-    let stale =
-        UpdateSettings::new(&f.deps).execute_as(patch.clone(), WebhookChange::Keep, "policy-assistant:p1", 0, false);
+    let stale = UpdateSettings::new(&f.deps).execute_as(
+        patch.clone(),
+        WebhookChange::Keep,
+        "policy-assistant:p1",
+        0,
+        Confirmation::default(),
+    );
     assert!(matches!(stale, Err(SettingsError::Conflict(m)) if m.contains("version 0 → 1")));
-    let applied =
-        UpdateSettings::new(&f.deps).execute_as(patch, WebhookChange::Keep, "policy-assistant:p1", 1, false).unwrap();
+    let applied = UpdateSettings::new(&f.deps)
+        .execute_as(patch, WebhookChange::Keep, "policy-assistant:p1", 1, Confirmation::default())
+        .unwrap();
     assert_eq!(applied.version, Some(2));
     assert_eq!(f.store.rows.lock().unwrap()[1].changed_by, "policy-assistant:p1");
     assert_eq!(latest_version(&f.deps).unwrap(), 2);
@@ -327,7 +333,13 @@ fn admin_only_fields_cannot_change_over_http() {
         assert!(err.to_string().contains("admin-only"));
     }
     let err = UpdateSettings::new(&f.deps)
-        .execute_as(page_patch(&f), WebhookChange::Set("https://x.example".into()), "policy-assistant:p1", 1, false)
+        .execute_as(
+            page_patch(&f),
+            WebhookChange::Set("https://x.example".into()),
+            "policy-assistant:p1",
+            1,
+            Confirmation::default(),
+        )
         .unwrap_err();
     assert!(matches!(err, SettingsError::AdminOnly { .. }));
     assert_eq!(f.store.rows.lock().unwrap().len(), 1, "nothing was saved");
@@ -498,6 +510,40 @@ fn widened_loosenings_need_confirmation_on_save_and_rollback_and_reach_the_histo
     let SettingsError::LooseningUnconfirmed(reasons) = refused else { panic!("expected a loosening refusal") };
     assert!(reasons.iter().any(|r| r.starts_with("review.guidelines")), "{reasons:?}");
     assert!(RollbackSettings::new(&f.deps).execute(1, true).is_ok());
+}
+
+#[test]
+fn a_new_or_changed_check_command_needs_confirmation_on_save_and_rollback() {
+    let f = fixture(&[]);
+    let with_command = |command: &str| {
+        let mut patch = page_patch(&f);
+        patch.checks = vec![crate::domain::CheckConfig {
+            name: "lint".into(),
+            command: vec![command.into()],
+            ..Default::default()
+        }];
+        patch
+    };
+    let save = |command: &str, confirmed: bool| {
+        UpdateSettings::new(&f.deps).execute(with_command(command), WebhookChange::Keep, confirmed)
+    };
+
+    let refused = save("make", false).unwrap_err();
+    assert_eq!(refused, SettingsError::LooseningUnconfirmed(vec!["check lint runs: make".into()]));
+    save("make", true).unwrap();
+    save("make", false).expect("an unchanged command needs no confirmation");
+    save("ninja", true).unwrap();
+
+    let first_saved = SettingsHistory::new(&f.deps).execute(20).unwrap()[1].version;
+    let refused = RollbackSettings::new(&f.deps).execute(first_saved, false).unwrap_err();
+    assert_eq!(refused, SettingsError::LooseningUnconfirmed(vec!["check lint runs: make".into()]));
+
+    let only_loosening = Confirmation { loosening: true, checks: false };
+    let latest = latest_version(&f.deps).unwrap();
+    let refused = UpdateSettings::new(&f.deps)
+        .execute_as(with_command("sh"), WebhookChange::Keep, "x", latest, only_loosening)
+        .unwrap_err();
+    assert!(matches!(refused, SettingsError::LooseningUnconfirmed(_)));
 }
 
 struct NeverMeasured;

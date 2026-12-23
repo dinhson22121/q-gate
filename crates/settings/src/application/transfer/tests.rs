@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::application::credentials::fakes::MemoryStore;
+use crate::application::server_settings::Confirmation;
 use crate::application::server_settings::fakes::{FixedSeed, MemoryConfigStore, env};
 use crate::application::{LoadEffectiveSettings, ServerConfigStore, SettingsDeps, SettingsError};
 use crate::domain::transfer::{
@@ -214,7 +215,7 @@ async fn applying_an_import_overwrites_the_portable_keys_as_a_new_version_and_ke
     let before = f.store.rows.lock().unwrap().len();
     let signed = resign(&f.own, edited(&f, |e| e["settings"]["report"]["min_severity"] = json!("major")).await);
     let applied = ApplyImport::new(&f.deps, &f.own, &f.rules)
-        .execute(&signed, Some("team export.json"), ImportConfirmation::default())
+        .execute(&signed, Some("team export.json"), Confirmation::default())
         .await
         .unwrap();
     assert_eq!(applied.changed_fields, vec!["report.min_severity".to_string()]);
@@ -236,20 +237,18 @@ async fn a_loosening_import_needs_confirmation_and_a_locked_field_cannot_be_over
     };
     f.store.save_raw(&strict, "t").unwrap();
     *f.shared.write().unwrap() = strict;
-    let refused = ApplyImport::new(&f.deps, &f.own, &f.rules)
-        .execute(&signed, None, ImportConfirmation::default())
-        .await
-        .unwrap_err();
+    let refused =
+        ApplyImport::new(&f.deps, &f.own, &f.rules).execute(&signed, None, Confirmation::default()).await.unwrap_err();
     assert!(refused.to_string().contains("loosens the quality gate"), "{refused}");
     ApplyImport::new(&f.deps, &f.own, &f.rules)
-        .execute(&signed, None, ImportConfirmation { loosening: true, checks: false })
+        .execute(&signed, None, Confirmation { loosening: true, checks: false })
         .await
         .unwrap();
 
     let locked = fixture(&[("QGATE_JIRA_ENABLED", "false")]);
     let enable = resign(&locked.own, edited(&locked, |e| e["settings"]["jira"]["enabled"] = json!(true)).await);
     let err = ApplyImport::new(&locked.deps, &locked.own, &locked.rules)
-        .execute(&enable, None, ImportConfirmation { loosening: true, checks: false })
+        .execute(&enable, None, Confirmation { loosening: true, checks: false })
         .await
         .unwrap_err();
     assert!(err.to_string().contains("QGATE_JIRA_ENABLED"), "{err}");
@@ -290,13 +289,11 @@ async fn added_or_changed_check_commands_are_flagged_and_need_their_own_confirma
     let preview = PreviewImport::new(&f.deps, &f.own, &f.rules).execute(&signed).await.unwrap();
     assert_eq!(preview.check_commands, ["check lint runs: make"]);
 
-    let refused = ApplyImport::new(&f.deps, &f.own, &f.rules)
-        .execute(&signed, None, ImportConfirmation::default())
-        .await
-        .unwrap_err();
+    let refused =
+        ApplyImport::new(&f.deps, &f.own, &f.rules).execute(&signed, None, Confirmation::default()).await.unwrap_err();
     assert!(matches!(&refused, TransferError::ChecksUnconfirmed(found) if found.len() == 1), "{refused}");
     assert_eq!(refused.code(), "checks_unconfirmed");
-    let confirmed = ImportConfirmation { loosening: false, checks: true };
+    let confirmed = Confirmation { loosening: false, checks: true };
     ApplyImport::new(&f.deps, &f.own, &f.rules).execute(&signed, None, confirmed).await.unwrap();
 
     let same = PreviewImport::new(&f.deps, &f.own, &f.rules).execute(&with_check(base.clone(), "make")).await.unwrap();
@@ -314,10 +311,8 @@ async fn removing_a_check_or_ignoring_files_in_an_import_is_a_flagged_loosening(
     let signed = resign(&f.own, edited(&f, |e| e["settings"]["review"]["ignore"] = json!(["src/**"])).await);
     let preview = PreviewImport::new(&f.deps, &f.own, &f.rules).execute(&signed).await.unwrap();
     assert_eq!(preview.loosened, ["review.ignore now skips src/**"]);
-    let refused = ApplyImport::new(&f.deps, &f.own, &f.rules)
-        .execute(&signed, None, ImportConfirmation::default())
-        .await
-        .unwrap_err();
+    let refused =
+        ApplyImport::new(&f.deps, &f.own, &f.rules).execute(&signed, None, Confirmation::default()).await.unwrap_err();
     assert!(refused.to_string().contains("needs confirmation"), "{refused}");
 }
 
@@ -334,7 +329,7 @@ async fn export_includes_global_rules_without_ids_and_import_replaces_them() {
 
     let target_rules = MemoryGlobalRules::with(vec![sample_rule("Old rule")]);
     ApplyImport::new(&f.deps, &f.own, &target_rules)
-        .execute(&bytes, Some("rules.json"), ImportConfirmation::default())
+        .execute(&bytes, Some("rules.json"), Confirmation::default())
         .await
         .unwrap();
     assert_eq!(target_rules.current(), exported_rules);
@@ -361,7 +356,7 @@ async fn v1_export_imports_and_leaves_global_rules_untouched() {
     assert!(preview.global_rules.removed.is_empty());
 
     ApplyImport::new(&f.deps, &f.own, &target_rules)
-        .execute(&v1, Some("legacy.json"), ImportConfirmation::default())
+        .execute(&v1, Some("legacy.json"), Confirmation::default())
         .await
         .unwrap();
     assert_eq!(target_rules.current(), existing);
@@ -447,9 +442,7 @@ async fn partial_failure_when_replacing_global_rules_returns_storage_error() {
     let failing = MemoryGlobalRules::default();
     *failing.fail_replace.lock().unwrap() = Some("disk full".into());
 
-    let err = ApplyImport::new(&f.deps, &f.own, &failing)
-        .execute(&signed, None, ImportConfirmation::default())
-        .await
-        .unwrap_err();
+    let err =
+        ApplyImport::new(&f.deps, &f.own, &failing).execute(&signed, None, Confirmation::default()).await.unwrap_err();
     assert!(matches!(err, TransferError::Storage(msg) if msg.contains("disk full")));
 }

@@ -5,6 +5,7 @@ pub mod key_ring;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub mod keyring_store;
 pub mod paths;
+mod private_file;
 pub mod seed_file;
 pub mod sqlite_store;
 pub mod templates;
