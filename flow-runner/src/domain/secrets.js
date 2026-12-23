@@ -36,6 +36,9 @@ export function secretValues(secrets) {
     } catch {
       // Ignore unpaired surrogates.
     }
+    const formEncoded = new URLSearchParams([['', v]]).toString().slice(1);
+    forms.add(formEncoded);
+    forms.add(formEncoded.replaceAll('+', '%20'));
     addBase64Forms(forms, v);
   }
   if (typeof secrets?.username === 'string' && secrets.username.length > 0
