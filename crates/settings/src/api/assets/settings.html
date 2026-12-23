@@ -800,7 +800,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
       return await send(preConfirmed);
     } catch (err) {
       if (preConfirmed || err.code !== "loosening_unconfirmed") throw err;
-      const confirmed = await askConfirm("This change can lower the quality of reviews", err.loosening || [], "Confirm", true);
+      const confirmed = await askConfirm("This change can lower the quality of reviews or run new commands", err.loosening || [], "Confirm", true);
       return confirmed ? send(true) : null;
     }
   }

@@ -12,6 +12,7 @@ pub enum Sensitivity {
     Webhook,
     GateLoosening,
     CheckCommands,
+    OutputLocation,
 }
 
 impl Sensitivity {
@@ -24,6 +25,7 @@ impl Sensitivity {
             Self::GateLoosening => {
                 "loosens the gate or review coverage: fewer problems will be examined or block a commit"
             }
+            Self::OutputLocation => "changes where qgate writes its report and rule files",
             Self::CheckCommands => "changes the commands qgate runs in its sandbox on every reviewed repository",
         }
     }
@@ -86,6 +88,9 @@ const SETTABLE_FIELDS: &[(&str, Option<Sensitivity>)] = &[
     ("jira.ac_field", None),
     ("jira.key_pattern_projects", None),
     ("notify.webhook_url", Some(Sensitivity::Webhook)),
+    ("output.dir", Some(Sensitivity::OutputLocation)),
+    ("output.path_template", Some(Sensitivity::OutputLocation)),
+    ("output.rules_file", Some(Sensitivity::OutputLocation)),
     ("watch.run_repo_checks", Some(Sensitivity::RepoChecks)),
 ];
 
@@ -140,6 +145,9 @@ mod tests {
         assert_eq!(classify("figma.mcp_url"), FieldAccess::AdminOnly);
         assert_eq!(classify("watch.run_repo_checks"), FieldAccess::Settable(Some(Sensitivity::RepoChecks)));
         assert_eq!(classify("output.formats"), FieldAccess::Settable(None));
+        for path in ["output.dir", "output.path_template", "output.rules_file"] {
+            assert_eq!(classify(path), FieldAccess::Settable(Some(Sensitivity::OutputLocation)), "{path}");
+        }
         assert_eq!(classify("secrets.jira_api_token"), FieldAccess::Credential);
         assert_eq!(classify("figma.token"), FieldAccess::Credential);
         assert_eq!(classify("dashboard.allowed_hosts"), FieldAccess::NotAllowed);
@@ -157,6 +165,7 @@ mod tests {
             Sensitivity::Webhook,
             Sensitivity::GateLoosening,
             Sensitivity::CheckCommands,
+            Sensitivity::OutputLocation,
         ] {
             assert!(!s.warning().is_empty());
         }

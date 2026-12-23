@@ -9,7 +9,8 @@ use super::pipeline::AppContext;
 use qgate_changeover::application::{AppliedChange, ChangeApplier, ChangeLimits, ChangeNotifier};
 use qgate_changeover::domain::{Job, JobKind};
 use qgate_settings::application::SettingsDeps;
-use qgate_settings::application::transfer::{ApplyImport, GlobalRulesPort, ImportConfirmation, KeyRing};
+use qgate_settings::application::server_settings::Confirmation;
+use qgate_settings::application::transfer::{ApplyImport, GlobalRulesPort, KeyRing};
 use qgate_settings::domain::{RESTART_REQUIRED_FIELDS, ReposConfig, ServerConfig, ServerWatchConfig};
 use qgate_watch::application::ports::{Notifier, RepoSource, WatchError, WatchedRepo};
 use qgate_watch::application::watch_commits::{LiveWatchConfig, WatchConfig};
@@ -158,7 +159,7 @@ pub struct ChangeDispatcher {
 
 impl ChangeDispatcher {
     async fn import(&self, job: &Job) -> Result<AppliedChange, String> {
-        let confirmation = ImportConfirmation { loosening: job.confirm_loosening, checks: job.confirm_checks };
+        let confirmation = Confirmation { loosening: job.confirm_loosening, checks: job.confirm_checks };
         let applied = ApplyImport::new(&self.deps, self.keys.as_ref(), self.global_rules.as_ref())
             .execute(job.payload.as_bytes(), Some(&job.label), confirmation)
             .await

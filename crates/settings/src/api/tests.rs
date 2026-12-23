@@ -9,8 +9,9 @@ use tokio::sync::oneshot;
 
 use super::*;
 use crate::application::credentials::fakes::MemoryStore;
+use crate::application::server_settings::Confirmation;
 use crate::application::server_settings::fakes::{FixedSeed, env};
-use crate::application::transfer::{ApplyImport, GlobalRulesPort, ImportConfirmation};
+use crate::application::transfer::{ApplyImport, GlobalRulesPort};
 use crate::application::{
     CredentialName, CredentialStore, LoadEffectiveSettings, Secret, ServerConfigStore, SettingsError,
 };
@@ -65,7 +66,7 @@ impl ChangeApplier for ImportApplier {
                 .execute(
                     job.payload.as_bytes(),
                     Some(&job.label),
-                    ImportConfirmation { loosening: job.confirm_loosening, checks: job.confirm_checks },
+                    Confirmation { loosening: job.confirm_loosening, checks: job.confirm_checks },
                 )
                 .await
                 .map(|applied| AppliedChange { version: applied.version })

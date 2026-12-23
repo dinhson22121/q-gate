@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -40,8 +40,6 @@ impl FileStore {
     fn write_entries(&self, entries: &Entries) -> Result<(), CredentialError> {
         let text =
             toml::to_string(entries).map_err(|_| CredentialError::Store("cannot serialize credentials".into()))?;
-        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
-        create_private_dir(dir).map_err(|e| self.io_error("create the directory of", &e))?;
         let temp = self.temp_path();
         let result = write_private(&temp, text.as_bytes()).and_then(|()| fs::rename(&temp, &self.path));
         if let Err(e) = result {
@@ -51,9 +49,21 @@ impl FileStore {
         Ok(())
     }
 
-    fn temp_path(&self) -> PathBuf {
+    fn lock(&self) -> Result<File, CredentialError> {
+        let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
+        create_private_dir(dir).map_err(|e| self.io_error("create the directory of", &e))?;
+        let file = open_private(&self.sibling("lock")).map_err(|e| self.io_error("lock", &e))?;
+        file.lock().map_err(|e| self.io_error("lock", &e))?;
+        Ok(file)
+    }
+
+    fn sibling(&self, suffix: &str) -> PathBuf {
         let file_name = self.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.path.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()))
+        self.path.with_file_name(format!(".{file_name}.{suffix}"))
+    }
+
+    fn temp_path(&self) -> PathBuf {
+        self.sibling(&format!("{}.tmp", std::process::id()))
     }
 
     fn io_error(&self, action: &str, error: &io::Error) -> CredentialError {
@@ -67,18 +77,34 @@ impl CredentialStore for FileStore {
     }
 
     fn set(&self, name: CredentialName, secret: &Secret) -> Result<(), CredentialError> {
+        let _lock = self.lock()?;
         let mut entries = self.read_entries()?;
         entries.insert(name.as_str().to_string(), secret.expose().to_string());
         self.write_entries(&entries)
     }
 
     fn delete(&self, name: CredentialName) -> Result<(), CredentialError> {
+        if !self.path.exists() {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
         let mut entries = self.read_entries()?;
         if entries.remove(name.as_str()).is_none() {
             return Ok(());
         }
         self.write_entries(&entries)
     }
+}
+
+fn open_private(path: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.append(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(FILE_MODE);
+    }
+    options.open(path)
 }
 
 fn write_private(path: &Path, content: &[u8]) -> io::Result<()> {
@@ -144,9 +170,30 @@ mod tests {
     fn leaves_no_temp_file_behind() {
         let (_dir, store) = store();
         store.set(KEY, &Secret::new("v")).unwrap();
-        let names: Vec<_> =
+        let mut names: Vec<_> =
             fs::read_dir(store.path().parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, vec![std::ffi::OsString::from("credentials.toml")]);
+        names.sort();
+        assert_eq!(names, [".credentials.toml.lock", "credentials.toml"]);
+    }
+
+    const NAMES: [CredentialName; 3] =
+        [CredentialName::JiraApiToken, CredentialName::FigmaToken, CredentialName::JiraOauth];
+
+    #[test]
+    fn concurrent_writes_keep_every_entry() {
+        let (_dir, store) = store();
+        for round in 0..20 {
+            let value = format!("v{round}");
+            std::thread::scope(|scope| {
+                for name in NAMES {
+                    let (store, value) = (store.clone(), &value);
+                    scope.spawn(move || store.set(name, &Secret::new(value)).unwrap());
+                }
+            });
+            for name in NAMES {
+                assert_eq!(store.get(name).unwrap().unwrap().expose(), value, "{}", name.as_str());
+            }
+        }
     }
 
     #[cfg(unix)]

@@ -7,7 +7,8 @@ use super::ports::{SettingsError, StoredSettings};
 use super::secrets::{SecretStatus, secret_status};
 use crate::domain::{
     ADMIN_ONLY_FIELDS, CONTAINER_RESTART_FIELDS, CredentialName, RESTART_REQUIRED_FIELDS, RUN_REPO_CHECKS_FIELD,
-    ServerConfig, ValidationError, WEBHOOK_URL_FIELD, active_env_overrides, admin_env_var, config_loosenings,
+    ServerConfig, ValidationError, WEBHOOK_URL_FIELD, active_env_overrides, admin_env_var, check_command_changes,
+    config_loosenings,
 };
 
 pub const PAGE_CHANGED_BY: &str = "settings-page";
@@ -39,6 +40,18 @@ pub enum WebhookChange {
     Keep,
     Clear,
     Set(String),
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Confirmation {
+    pub loosening: bool,
+    pub checks: bool,
+}
+
+impl Confirmation {
+    pub fn all(confirmed: bool) -> Self {
+        Self { loosening: confirmed, checks: confirmed }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -136,14 +149,21 @@ fn commit(
     raw: ServerConfig,
     changed_by: &str,
     force: bool,
-    confirmed: bool,
+    confirmation: Confirmation,
 ) -> Result<Applied, SettingsError> {
     let effective = deps.effective(raw.clone());
     validate(&effective)?;
     let loosened = config_loosenings(previous, &raw);
     let unmeasured_models = deps.unmeasured_models(previous, &raw);
-    if !confirmed && !(loosened.is_empty() && unmeasured_models.is_empty()) {
-        return Err(SettingsError::LooseningUnconfirmed([loosened, unmeasured_models].concat()));
+    let mut unconfirmed = Vec::new();
+    if !confirmation.loosening {
+        unconfirmed.extend(loosened.iter().chain(&unmeasured_models).cloned());
+    }
+    if !confirmation.checks {
+        unconfirmed.extend(check_command_changes(&previous.checks, &raw.checks));
+    }
+    if !unconfirmed.is_empty() {
+        return Err(SettingsError::LooseningUnconfirmed(unconfirmed));
     }
     let changed_fields = changed_paths(&to_json(previous)?, &to_json(&raw)?);
     let version = if force || !changed_fields.is_empty() {
@@ -199,7 +219,7 @@ impl<'a> UpdateSettings<'a> {
         confirmed: bool,
     ) -> Result<Applied, SettingsError> {
         let _guard = self.deps.write_guard();
-        self.save(patch, webhook, PAGE_CHANGED_BY, confirmed)
+        self.save(patch, webhook, PAGE_CHANGED_BY, Confirmation::all(confirmed))
     }
 
     pub fn execute_as(
@@ -208,7 +228,7 @@ impl<'a> UpdateSettings<'a> {
         webhook: WebhookChange,
         changed_by: &str,
         expected_version: i64,
-        confirmed: bool,
+        confirmation: Confirmation,
     ) -> Result<Applied, SettingsError> {
         let _guard = self.deps.write_guard();
         let latest = latest_version(self.deps)?;
@@ -217,7 +237,7 @@ impl<'a> UpdateSettings<'a> {
                 "the settings changed (version {expected_version} → {latest}); reload and try again"
             )));
         }
-        self.save(patch, webhook, changed_by, confirmed)
+        self.save(patch, webhook, changed_by, confirmation)
     }
 
     fn save(
@@ -225,7 +245,7 @@ impl<'a> UpdateSettings<'a> {
         patch: ServerConfig,
         webhook: WebhookChange,
         changed_by: &str,
-        confirmed: bool,
+        confirmation: Confirmation,
     ) -> Result<Applied, SettingsError> {
         let raw = current_raw(self.deps)?;
         let current = to_json(&self.deps.effective(raw.clone()))?;
@@ -252,7 +272,7 @@ impl<'a> UpdateSettings<'a> {
             WebhookChange::Clear => String::new(),
             WebhookChange::Set(url) => url.trim().to_string(),
         };
-        commit(self.deps, &raw, next, changed_by, false, confirmed)
+        commit(self.deps, &raw, next, changed_by, false, confirmation)
     }
 }
 
@@ -311,6 +331,6 @@ impl<'a> RollbackSettings<'a> {
         let target = self.deps.store.version(version)?.ok_or(SettingsError::VersionNotFound(version))?;
         let raw = current_raw(self.deps)?;
         let config = pin_admin_only(&raw, target.config)?;
-        commit(self.deps, &raw, config, &format!("{ROLLBACK_PREFIX}{version}"), true, confirmed)
+        commit(self.deps, &raw, config, &format!("{ROLLBACK_PREFIX}{version}"), true, Confirmation::all(confirmed))
     }
 }

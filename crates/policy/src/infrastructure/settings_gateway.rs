@@ -5,7 +5,9 @@ use serde_json::Value;
 use crate::application::{PolicyError, SettingsApplied, SettingsGateway, SettingsSnapshot};
 use crate::domain::WEBHOOK_FIELD;
 use crate::domain::json::set;
-use qgate_settings::application::server_settings::{GetSettings, UpdateSettings, WebhookChange, latest_version};
+use qgate_settings::application::server_settings::{
+    Confirmation, GetSettings, UpdateSettings, WebhookChange, latest_version,
+};
 use qgate_settings::application::{ServerConfig, SettingsDeps, SettingsError};
 
 pub struct SettingsUseCases {
@@ -75,7 +77,7 @@ impl SettingsGateway for SettingsUseCases {
         }
         let patch = from_json(config).map_err(PolicyError::Invalid)?;
         let applied = UpdateSettings::new(&self.deps)
-            .execute_as(patch, webhook, changed_by, expected_version, true)
+            .execute_as(patch, webhook, changed_by, expected_version, Confirmation::all(true))
             .map_err(policy_error)?;
         Ok(SettingsApplied {
             version: applied.version,

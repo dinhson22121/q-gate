@@ -17,8 +17,8 @@ pub use load::{DEFAULTS_ORIGIN, LoadEffectiveSettings};
 pub use ports::{EnvLookup, ModelEvidence, SeedConfigSource, ServerConfigStore, SettingsError, StoredSettings};
 pub use secrets::{ClearSecret, SecretSource, SecretStatus, SetSecret};
 pub use use_cases::{
-    Applied, GetSettings, HistoryEntry, LockedField, PAGE_CHANGED_BY, RollbackSettings, SettingsHistory, SettingsView,
-    UpdateSettings, WebhookChange, latest_version,
+    Applied, Confirmation, GetSettings, HistoryEntry, LockedField, PAGE_CHANGED_BY, RollbackSettings, SettingsHistory,
+    SettingsView, UpdateSettings, WebhookChange, latest_version,
 };
 
 use super::SharedServerConfig;

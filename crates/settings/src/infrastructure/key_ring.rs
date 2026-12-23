@@ -76,6 +76,7 @@ impl SqliteKeyRing {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(storage)?;
         }
+        make_database_private(path).map_err(storage)?;
         let conn = Connection::open(path).map_err(storage)?;
         conn.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
         conn.execute_batch(SCHEMA).map_err(storage)?;

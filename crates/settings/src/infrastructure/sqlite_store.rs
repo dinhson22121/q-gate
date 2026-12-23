@@ -8,6 +8,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use crate::application::{ServerConfigStore, SettingsError, StoredSettings};
 use crate::domain::ServerConfig;
 
+use super::private_file::make_database_private;
+
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const MIGRATIONS: &[&str] = &[
@@ -38,6 +40,7 @@ impl SqliteServerConfigStore {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir).map_err(storage)?;
         }
+        make_database_private(path).map_err(storage)?;
         let mut conn = Connection::open(path).map_err(storage)?;
         conn.busy_timeout(BUSY_TIMEOUT).map_err(storage)?;
         conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get::<_, String>(0)).map_err(storage)?;
