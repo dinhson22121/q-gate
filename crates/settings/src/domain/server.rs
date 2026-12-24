@@ -571,7 +571,7 @@ impl std::fmt::Debug for EnvOverride {
     }
 }
 
-pub const ENV_OVERRIDES: [EnvOverride; 20] = [
+pub const ENV_OVERRIDES: [EnvOverride; 18] = [
     EnvOverride { env_var: ENV_BIND, field: "dashboard.bind", apply: |c, v| c.dashboard.bind = v.into() },
     EnvOverride { env_var: ENV_REPOS_ROOT, field: "repos.roots", apply: |c, v| c.repos.roots = split_list(v) },
     EnvOverride {
