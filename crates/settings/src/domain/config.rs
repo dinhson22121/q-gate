@@ -42,6 +42,8 @@ pub const BUILTIN_IGNORE_PATTERNS: &[&str] = &[
     "**/build/**",
     "**/target/**",
     "**/*.min.js",
+    "**/*.min.mjs",
+    "**/*.min.cjs",
     "**/*.min.css",
     "**/*.map",
     "**/*.pb.go",
@@ -563,6 +565,12 @@ mod tests {
                 when_files: Vec::new(),
             }]
         );
+    }
+
+    #[test]
+    fn builtin_patterns_ignore_minified_modules() {
+        assert!(BUILTIN_IGNORE_PATTERNS.contains(&"**/*.min.mjs"));
+        assert!(BUILTIN_IGNORE_PATTERNS.contains(&"**/*.min.cjs"));
     }
 
     #[test]

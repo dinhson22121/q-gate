@@ -4,8 +4,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use futures::future::BoxFuture;
+use globset::GlobSet;
 
 use super::ports::ChangeSource;
+use super::review_changes::build_globset;
 use crate::domain::change_set::ChangeSet;
 use crate::domain::report::ReviewReport;
 use crate::domain::requirements::Requirements;
@@ -141,18 +143,10 @@ impl ReviewPreflight {
         plan: AgentPlan,
         requirements: Option<&Requirements>,
         guidelines: &str,
+        ignore_patterns: &[String],
     ) {
         let Ok(changes) = changes.load().await else { return };
-        let criteria = requirements.map_or(&[][..], |r| r.criteria.as_slice());
-        let scope = ReviewScope {
-            changed_bytes: changed_bytes(&changes),
-            guideline_bytes: guidelines.len(),
-            ticket_bytes: criteria.iter().map(|c| c.text.len()).sum(),
-            has_criteria: plan.agents_enabled && !criteria.is_empty(),
-            scenarios: plan.scenarios,
-            tests_enabled: plan.agents_enabled && plan.tests_enabled,
-            architecture_enabled: plan.agents_enabled && plan.architecture_enabled,
-        };
+        let scope = review_scope(&changes, plan, requirements, guidelines, ignore_patterns);
         eprintln!("qgate: estimated ~{} input tokens for this review", self.estimate_review_tokens(&scope));
     }
 
@@ -173,8 +167,27 @@ impl ReviewPreflight {
     }
 }
 
-fn changed_bytes(changes: &ChangeSet) -> usize {
-    changes.files.iter().map(|f| f.review_weight()).sum()
+fn review_scope(
+    changes: &ChangeSet,
+    plan: AgentPlan,
+    requirements: Option<&Requirements>,
+    guidelines: &str,
+    ignore_patterns: &[String],
+) -> ReviewScope {
+    let criteria = requirements.map_or(&[][..], |r| r.criteria.as_slice());
+    ReviewScope {
+        changed_bytes: changed_bytes(changes, &build_globset(ignore_patterns).unwrap_or_default()),
+        guideline_bytes: guidelines.len(),
+        ticket_bytes: criteria.iter().map(|c| c.text.len()).sum(),
+        has_criteria: plan.agents_enabled && !criteria.is_empty(),
+        scenarios: plan.scenarios,
+        tests_enabled: plan.agents_enabled && plan.tests_enabled,
+        architecture_enabled: plan.agents_enabled && plan.architecture_enabled,
+    }
+}
+
+fn changed_bytes(changes: &ChangeSet, ignored: &GlobSet) -> usize {
+    changes.files.iter().filter(|f| !ignored.is_match(&f.path)).map(|f| f.review_weight()).sum()
 }
 
 fn looks_like_auth_problem(message: &str) -> bool {
@@ -188,6 +201,8 @@ mod tests {
 
     use super::*;
     use crate::domain::agent_results::AgentReport;
+    use crate::domain::change_set::FileChange;
+    use crate::domain::change_set::fixtures::{added, file};
 
     const MARKER: &str = "Claude usage limit reached";
 
@@ -332,6 +347,47 @@ mod tests {
         assert!(with_arch > plain);
         let with_ticket = subject.estimate_review_tokens(&ReviewScope { has_criteria: true, ..base });
         assert!(with_ticket > plain + subject.model.tokens_for_chars(3 * TEST_SESSION_CHARS) - 1);
+    }
+
+    fn no_agents() -> AgentPlan {
+        AgentPlan { agents_enabled: false, scenarios: 0, tests_enabled: false, architecture_enabled: false }
+    }
+
+    fn changes_of(files: Vec<FileChange>) -> ChangeSet {
+        ChangeSet { files, notes: Vec::new() }
+    }
+
+    #[test]
+    fn ignored_files_do_not_change_the_estimated_bytes() {
+        let kept = file("src/a.rs", 1, vec![added(1, "let x = 1;")], None);
+        let minified = file("web/app.min.mjs", 1, vec![added(1, &"x".repeat(5_000))], None);
+        let changes = changes_of(vec![kept.clone(), minified]);
+
+        let scope = review_scope(&changes, no_agents(), None, "", &["**/*.min.mjs".to_string()]);
+
+        assert_eq!(scope.changed_bytes, kept.review_weight());
+    }
+
+    #[test]
+    fn without_ignored_files_the_estimated_bytes_count_every_file() {
+        let files = vec![
+            file("src/a.rs", 1, vec![added(1, "abc")], None),
+            file("src/b.rs", 1, vec![added(1, "de")], Some("de")),
+        ];
+        let expected: usize = files.iter().map(FileChange::review_weight).sum();
+        let changes = changes_of(files);
+
+        assert_eq!(review_scope(&changes, no_agents(), None, "", &[]).changed_bytes, expected);
+        assert_eq!(review_scope(&changes, no_agents(), None, "", &["vendor/**".to_string()]).changed_bytes, expected);
+    }
+
+    #[test]
+    fn invalid_ignore_pattern_leaves_every_file_in_the_estimate() {
+        let changes = changes_of(vec![file("src/a.rs", 1, vec![added(1, "abc")], None)]);
+
+        let scope = review_scope(&changes, no_agents(), None, "", &["a[".to_string()]);
+
+        assert_eq!(scope.changed_bytes, changes.files[0].review_weight());
     }
 
     fn report_with_agent_notes(notes: Vec<String>, estimated_cost_usd: Option<f64>) -> ReviewReport {

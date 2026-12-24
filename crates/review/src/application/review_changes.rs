@@ -490,7 +490,7 @@ fn clarifications_of(requirements: Option<&Requirements>, human: &[HumanInput]) 
         .collect()
 }
 
-fn build_globset(patterns: &[String]) -> Result<GlobSet, ReviewError> {
+pub(super) fn build_globset(patterns: &[String]) -> Result<GlobSet, ReviewError> {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
         let glob = Glob::new(pattern)
