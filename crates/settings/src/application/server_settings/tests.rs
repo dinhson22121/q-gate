@@ -96,7 +96,7 @@ fn view_masks_webhook_and_lists_locks_and_secrets() {
     assert!(view.webhook_configured);
     assert_eq!(view.config.jira.base_url, "https://acme.atlassian.net");
     assert_eq!(view.locked, vec![LockedField { field: "jira.base_url", env_var: "JIRA_BASE_URL" }]);
-    assert_eq!(view.admin_only.len(), 14);
+    assert_eq!(view.admin_only.len(), 12);
     assert!(view.admin_only.contains(&LockedField { field: "llm.claude_bin", env_var: "QGATE_CLAUDE_BIN" }));
     assert!(view.admin_only.contains(&LockedField { field: "llm.agy_bin", env_var: "QGATE_AGY_BIN" }));
     assert!(view.admin_only.contains(&LockedField { field: "watch.base_branch", env_var: "QGATE_WATCH_BASE_BRANCH" }));

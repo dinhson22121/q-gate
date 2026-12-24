@@ -896,7 +896,7 @@ mod tests {
             ("jira.base_url", ENV_JIRA_BASE_URL, "https://a.atlassian.net")
         );
         assert!(format!("{:?}", active[0].0).contains("jira.base_url"));
-        assert_eq!(ENV_OVERRIDES.len(), 20);
+        assert_eq!(ENV_OVERRIDES.len(), 18);
     }
 
     #[test]
