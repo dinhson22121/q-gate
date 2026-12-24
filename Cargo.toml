@@ -24,7 +24,6 @@ qgate-impact = { path = "crates/impact" }
 qgate-llm = { path = "crates/llm" }
 qgate-policy = { path = "crates/policy" }
 qgate-quality = { path = "crates/quality" }
-qgate-redteam = { path = "crates/redteam" }
 qgate-review = { path = "crates/review" }
 qgate-sandbox = { path = "crates/sandbox" }
 qgate-settings = { path = "crates/settings" }
@@ -93,7 +92,6 @@ qgate-impact.workspace = true
 qgate-llm.workspace = true
 qgate-policy.workspace = true
 qgate-quality.workspace = true
-qgate-redteam.workspace = true
 qgate-review.workspace = true
 qgate-sandbox.workspace = true
 qgate-settings.workspace = true

@@ -17,9 +17,6 @@ use qgate_design::infrastructure::{
     FigmaDesignReviewer, FigmaRestConfig, FigmaRestSource, FigmaToken, SqliteDesignCache,
 };
 use qgate_llm::{CliConfig, MeteredModel, StructuredModel, UsageMeter};
-use qgate_redteam::application::{AttackModel, RedteamError, RedteamService, RunPentest, TargetPolicy};
-use qgate_redteam::domain::{AttackSurface, Endpoint, Hypothesis, ScanBudget};
-use qgate_redteam::infrastructure::{AllowlistTargetPolicy, ClaudeAttackModel, ReqwestProbe, SqliteScanStore};
 use qgate_review::application::{AgentSuite, Category, DesignMismatchKind, GatePolicy};
 use qgate_sandbox::application::ExecBackend;
 use qgate_settings::application::{
@@ -36,7 +33,6 @@ use qgate_tickets::infrastructure::{ClaudeCriteriaInferrer, ClaudeTicketAnalyst,
 
 const TEST_AGENT_MAX_TURNS: u32 = 30;
 const TEST_AGENT_MODEL_TIME: Duration = Duration::from_secs(600);
-const REDTEAM_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub struct Agents {
     pub suite: AgentSuite,
@@ -139,53 +135,6 @@ pub fn metered_rulebook_service(context: Arc<AppContext>, meter: UsageMeter) -> 
         Arc::new(FsRepoReader),
         Arc::new(store),
     )))
-}
-
-pub fn redteam_service(context: Arc<AppContext>) -> Result<Arc<RedteamService>> {
-    let server = context.server();
-    let policy: Arc<dyn TargetPolicy> =
-        Arc::new(AllowlistTargetPolicy::new(&server.redteam.allowed_targets, &server.redteam.isolated_targets));
-    let probe = ReqwestProbe::new(policy.clone(), REDTEAM_PROBE_TIMEOUT)
-        .map_err(|e| anyhow::anyhow!("cannot build the red team probe: {e}"))?;
-    let run = RunPentest::new(
-        Arc::new(LiveAttackModel { context: context.clone() }),
-        Arc::new(probe),
-        policy,
-        ScanBudget::default(),
-    );
-    let db = context.paths.data_dir.join(HISTORY_DB_FILE);
-    let store = SqliteScanStore::open(&db)
-        .map_err(|e| anyhow::anyhow!("cannot open red team scans in {}: {e}", db.display()))?;
-    Ok(Arc::new(RedteamService::new(run, Arc::new(store))))
-}
-
-struct LiveAttackModel {
-    context: Arc<AppContext>,
-}
-
-impl LiveAttackModel {
-    fn model(&self) -> Result<ClaudeAttackModel, RedteamError> {
-        let server = self.context.server();
-        let model = self
-            .context
-            .structured_model(&server.agents.model, effort_name(&server))
-            .map_err(|e| RedteamError::Model(e.to_string()))?;
-        Ok(ClaudeAttackModel::new(model))
-    }
-}
-
-impl AttackModel for LiveAttackModel {
-    fn propose_attacks<'a>(
-        &'a self,
-        endpoint: &'a Endpoint,
-        surface: &'a AttackSurface,
-    ) -> BoxFuture<'a, Result<Vec<Hypothesis>, RedteamError>> {
-        Box::pin(async move { self.model()?.propose_attacks(endpoint, surface).await })
-    }
-
-    fn preflight(&self) -> BoxFuture<'_, Result<(), RedteamError>> {
-        Box::pin(async move { self.model()?.preflight().await })
-    }
 }
 
 struct LiveRuleModel {
@@ -451,7 +400,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serve_time_wiring_builds_with_no_cli_ready_and_redteam_fails_lazily() {
+    async fn serve_time_wiring_builds_and_the_model_fails_lazily_with_no_cli_ready() {
         use std::sync::RwLock;
 
         use crate::cli::eval::bases::eval_base_service;
@@ -474,10 +423,9 @@ mod tests {
         let rulebooks = rulebook_service(ctx.clone()).expect("rulebook_service must build with no CLI ready");
         let _policy = policy_service(ctx.clone(), ctx.settings_deps(), rulebooks, history)
             .expect("policy_service must build with no CLI ready");
-        let _redteam = redteam_service(ctx.clone()).expect("redteam_service must build with no CLI ready");
         let _eval_bases = eval_base_service(ctx.clone());
 
-        let err = LiveAttackModel { context: ctx }.preflight().await.unwrap_err();
+        let err = ctx.structured_model("claude-opus-5-5", "high").err().expect("no model without a CLI");
         assert!(err.to_string().contains("no AI provider ready: enable one in Settings"), "{err}");
     }
 }

@@ -7,7 +7,7 @@ use futures::future::BoxFuture;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
-use super::agents::{redteam_service, rulebook_service};
+use super::agents::rulebook_service;
 use super::dashboard_url::{dashboard_url, exposure_warning};
 use super::eval::ServerEvalExecutor;
 use super::eval::runner::{ContextProvenance, RegisteredRepoModels};
@@ -49,7 +49,6 @@ use qgate_feedback::{FeedbackApiState, router as feedback_router};
 use qgate_history::api::{DashboardState, serve_on_with};
 use qgate_history::application::{RunRepository, Trigger};
 use qgate_policy::{PolicyApiState, router as policy_router};
-use qgate_redteam::api::{RedteamApiState, redteam_router};
 use qgate_review::application::{IncludedCommit, NoProgress};
 use qgate_review::infrastructure::local_git::{DiffTarget, ExcludedCommit, GIT_HARDENING_ARGS, GIT_HARDENING_ENV};
 use qgate_review::infrastructure::snapshot::sweep_stale_snapshots;
@@ -107,7 +106,6 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
     let settings_deps = context.settings_deps();
     let rulebooks = rulebook_service(context.clone())?;
     let policy = policy_service(context.clone(), settings_deps.clone(), rulebooks.clone(), history.clone())?;
-    let redteam = redteam_service(context.clone())?;
     let scanner: Arc<dyn ManualScanner> = Arc::new(PipelineScanner {
         context: context.clone(),
         history: history.clone(),
@@ -228,7 +226,6 @@ pub async fn serve(context: Arc<AppContext>) -> Result<()> {
         )
         .with_scanner(scanner),
     ))
-    .merge(redteam_router(RedteamApiState::new(redteam, hosts.clone(), token.clone())))
     .merge(feedback_router(FeedbackApiState::new(feedback, criteria, history.clone(), hosts.clone(), token.clone())))
     .merge(evidence_router(
         EvidenceApiState::new(environments, hosts.clone(), token.clone())

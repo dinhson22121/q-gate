@@ -25,8 +25,6 @@ const ART: &[(&str, &[u8])] = &[
     ("empty-rulebook-night.jpg", include_bytes!("assets/art/empty-rulebook-night.jpg")),
     ("empty-eval.jpg", include_bytes!("assets/art/empty-eval.jpg")),
     ("empty-eval-night.jpg", include_bytes!("assets/art/empty-eval-night.jpg")),
-    ("empty-redteam.jpg", include_bytes!("assets/art/empty-redteam.jpg")),
-    ("empty-redteam-night.jpg", include_bytes!("assets/art/empty-redteam-night.jpg")),
     ("folder.svg", include_bytes!("assets/art/folder.svg")),
 ];
 

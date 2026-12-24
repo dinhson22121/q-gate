@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const AGENT_MODULES: [&str; 6] = ["tickets", "testing", "conventions", "design", "redteam", "policy"];
+const AGENT_MODULES: [&str; 5] = ["tickets", "testing", "conventions", "design", "policy"];
 // The policy assistant edits the rulebook through its application layer; it does not run the architecture agent.
 const ALLOWED: [(&str, &str); 1] = [("policy", "qgate_conventions::application::")];
 const ANALYST_MODULE: &str = "tickets";

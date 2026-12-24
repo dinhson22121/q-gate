@@ -18,7 +18,6 @@ GIT_WRAPPERS = {
     "src/cli/serve.rs",
 }
 STARTS_PER_WRAPPER = 1
-UNCHECKED = ("crates/redteam/",)
 
 UNCAPPED_BODY = re.compile(r"\b(?:res|resp|response|reply)\s*\.(?:text|json|bytes)(?:::<[^;]*?>)?\(\)|\.(?:text|json|bytes)(?:::<[^;]*?>)?\(\)\s*\.await")
 STARTS_GIT = re.compile(r'Command::new\(\s*(?:GIT|"git")\s*\)')
@@ -70,7 +69,7 @@ def main(root: Path) -> int:
     failed = False
     for path in files:
         name = path.relative_to(root).as_posix()
-        if is_test_file(path.relative_to(root)) or name.startswith(UNCHECKED):
+        if is_test_file(path.relative_to(root)):
             continue
         for line, problem in problems(name, product_code(path.read_text(encoding="utf-8"))):
             failed = True

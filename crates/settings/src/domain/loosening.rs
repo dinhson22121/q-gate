@@ -252,7 +252,6 @@ mod tests {
         "llm.",
         "notify.",
         "output.",
-        "redteam.",
         "report.",
         "repos.",
         "runner.",
