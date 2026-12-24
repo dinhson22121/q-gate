@@ -13,7 +13,6 @@ pub enum Nav {
     Evidence,
     Settings,
     ReviewRules,
-    RedTeam,
 }
 
 struct Link {
@@ -23,7 +22,7 @@ struct Link {
     icon: &'static str,
 }
 
-const LINKS: [Link; 6] = [
+const LINKS: [Link; 5] = [
     Link {
         nav: Nav::Dashboard,
         href: "/",
@@ -53,12 +52,6 @@ const LINKS: [Link; 6] = [
         href: "/rules",
         label: "Review rules",
         icon: r#"<path d="M4 6l1.5 1.5L8 5M4 12l1.5 1.5L8 11M4 18l1.5 1.5L8 17"/><path d="M11 6h9M11 12h9M11 18h9"/>"#,
-    },
-    Link {
-        nav: Nav::RedTeam,
-        href: "/redteam",
-        label: "Red team",
-        icon: r#"<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M12 8l1.2 2.5 2.8.4-2 2 .5 2.8-2.5-1.3-2.5 1.3.5-2.8-2-2 2.8-.4z"/>"#,
     },
 ];
 

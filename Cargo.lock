@@ -1602,7 +1602,6 @@ dependencies = [
  "qgate-llm",
  "qgate-policy",
  "qgate-quality",
- "qgate-redteam",
  "qgate-review",
  "qgate-sandbox",
  "qgate-settings",
@@ -1899,27 +1898,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
-]
-
-[[package]]
-name = "qgate-redteam"
-version = "0.1.0"
-dependencies = [
- "axum",
- "chrono",
- "futures",
- "qgate-history",
- "qgate-llm",
- "qgate-web",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror",
- "tokio",
- "url",
- "wiremock",
 ]
 
 [[package]]

@@ -30,7 +30,7 @@
   --radius: 14px; --shadow: var(--shadow-soft);
   --art-hero: url(/ui/art/hero.jpg); --art-side: url(/ui/art/side.jpg); --art-logo: url(/ui/art/logo.jpg);
   --art-mark: url(/ui/art/leaf.png); --art-git: url(/ui/art/git.png); --art-empty-repos: url(/ui/art/empty-repos.jpg);
-  --art-empty-runs: url(/ui/art/empty-runs.jpg); --art-empty-rulebook: url(/ui/art/empty-rulebook.jpg); --art-empty-eval: url(/ui/art/empty-eval.jpg); --art-empty-redteam: url(/ui/art/empty-redteam.jpg); --art-empty-blend: multiply;
+  --art-empty-runs: url(/ui/art/empty-runs.jpg); --art-empty-rulebook: url(/ui/art/empty-rulebook.jpg); --art-empty-eval: url(/ui/art/empty-eval.jpg); --art-empty-blend: multiply;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -56,7 +56,7 @@
   --score-good-fg: #9fd0bb; --score-warn-fg: #ecc985;
   --art-hero: url(/ui/art/hero-night.jpg); --art-side: url(/ui/art/side-night.jpg); --art-logo: url(/ui/art/logo-night.jpg);
   --art-mark: url(/ui/art/firefly.png); --art-git: url(/ui/art/git-night.png); --art-empty-repos: url(/ui/art/empty-repos-night.jpg);
-  --art-empty-runs: url(/ui/art/empty-runs-night.jpg); --art-empty-rulebook: url(/ui/art/empty-rulebook-night.jpg); --art-empty-eval: url(/ui/art/empty-eval-night.jpg); --art-empty-redteam: url(/ui/art/empty-redteam-night.jpg); --art-empty-blend: lighten;
+  --art-empty-runs: url(/ui/art/empty-runs-night.jpg); --art-empty-rulebook: url(/ui/art/empty-rulebook-night.jpg); --art-empty-eval: url(/ui/art/empty-eval-night.jpg); --art-empty-blend: lighten;
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
@@ -83,7 +83,7 @@
     --score-good-fg: #9fd0bb; --score-warn-fg: #ecc985;
     --art-hero: url(/ui/art/hero-night.jpg); --art-side: url(/ui/art/side-night.jpg); --art-logo: url(/ui/art/logo-night.jpg);
   --art-mark: url(/ui/art/firefly.png); --art-git: url(/ui/art/git-night.png); --art-empty-repos: url(/ui/art/empty-repos-night.jpg);
-  --art-empty-runs: url(/ui/art/empty-runs-night.jpg); --art-empty-rulebook: url(/ui/art/empty-rulebook-night.jpg); --art-empty-eval: url(/ui/art/empty-eval-night.jpg); --art-empty-redteam: url(/ui/art/empty-redteam-night.jpg); --art-empty-blend: lighten;
+  --art-empty-runs: url(/ui/art/empty-runs-night.jpg); --art-empty-rulebook: url(/ui/art/empty-rulebook-night.jpg); --art-empty-eval: url(/ui/art/empty-eval-night.jpg); --art-empty-blend: lighten;
   }
 }
 
@@ -144,7 +144,6 @@ section.panel > h2::before { content: ""; flex: 0 0 32px; height: 32px; backgrou
 .empty-state .art.runs { width: min(400px, 100%); aspect-ratio: 1000 / 768; background-image: var(--art-empty-runs); }
 .empty-state .art.rulebook { width: min(480px, 100%); aspect-ratio: 1000 / 500; background-image: var(--art-empty-rulebook); }
 .empty-state .art.eval { width: min(560px, 100%); aspect-ratio: 1000 / 308; background-image: var(--art-empty-eval); }
-.empty-state .art.redteam { width: min(420px, 100%); aspect-ratio: 1000 / 650; background-image: var(--art-empty-redteam); }
 .empty-state .title { margin: 0; font: 600 24px/1.3 var(--serif); }
 .empty-state .text { margin: 0; color: var(--muted); }
 .icon-folder { display: inline-block; flex: 0 0 auto; width: 22px; height: 22px; background: currentColor;

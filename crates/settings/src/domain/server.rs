@@ -60,8 +60,6 @@ pub const ENV_RUN_REPO_CHECKS: &str = "QGATE_RUN_REPO_CHECKS";
 pub const ENV_WATCH_BASE_BRANCH: &str = "QGATE_WATCH_BASE_BRANCH";
 pub const ENV_QUALITY_ENABLED: &str = "QGATE_QUALITY_ENABLED";
 pub const ENV_REGRESSION_ENABLED: &str = "QGATE_REGRESSION_ENABLED";
-pub const ENV_REDTEAM_ALLOWED_TARGETS: &str = "QGATE_REDTEAM_ALLOWED_TARGETS";
-pub const ENV_REDTEAM_ISOLATED_TARGETS: &str = "QGATE_REDTEAM_ISOLATED_TARGETS";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -415,42 +413,6 @@ impl RunnerConfig {
     }
 }
 
-const DEFAULT_REDTEAM_ALLOWED_TARGETS: [&str; 3] = ["127.0.0.1", "localhost", "::1"];
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct RedteamConfig {
-    pub allowed_targets: Vec<String>,
-    pub isolated_targets: Vec<String>,
-}
-
-impl Default for RedteamConfig {
-    fn default() -> Self {
-        Self {
-            allowed_targets: DEFAULT_REDTEAM_ALLOWED_TARGETS.iter().map(|h| h.to_string()).collect(),
-            isolated_targets: Vec::new(),
-        }
-    }
-}
-
-impl RedteamConfig {
-    fn validate(&self) -> ValidationResult {
-        if self.allowed_targets.iter().any(|h| h.trim().is_empty() || h.contains(char::is_whitespace)) {
-            return Err(ValidationError::new(
-                "redteam.allowed_targets",
-                "hosts must be non-empty and contain no spaces",
-            ));
-        }
-        if self.isolated_targets.iter().any(|h| h.trim().is_empty() || h.contains(char::is_whitespace)) {
-            return Err(ValidationError::new(
-                "redteam.isolated_targets",
-                "hosts must be non-empty and contain no spaces",
-            ));
-        }
-        Ok(())
-    }
-}
-
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 struct LearnConfigWire {
@@ -472,7 +434,8 @@ struct ServerConfigWire {
     agents: AgentsConfig,
     figma: FigmaConfig,
     output: OutputConfig,
-    redteam: RedteamConfig,
+    #[serde(rename = "redteam")]
+    _legacy_redteam: LegacyField,
     runner: RunnerConfig,
     eval: EvalConfig,
     learn: LearnConfigWire,
@@ -497,7 +460,6 @@ pub struct ServerConfig {
     pub agents: AgentsConfig,
     pub figma: FigmaConfig,
     pub output: OutputConfig,
-    pub redteam: RedteamConfig,
     pub runner: RunnerConfig,
     pub eval: EvalConfig,
     pub learn: LearnConfig,
@@ -529,7 +491,6 @@ impl From<ServerConfigWire> for ServerConfig {
             agents: wire.agents,
             figma: wire.figma,
             output: wire.output,
-            redteam: wire.redteam,
             runner: wire.runner,
             eval: wire.eval,
             learn,
@@ -583,7 +544,6 @@ impl ServerConfig {
         self.agents.validate()?;
         self.figma.validate()?;
         self.output.validate()?;
-        self.redteam.validate()?;
         self.runner.validate()?;
         self.eval.validate()?;
         self.learn.validate()?;
@@ -666,19 +626,9 @@ pub const ENV_OVERRIDES: [EnvOverride; 20] = [
         field: "regression.enabled",
         apply: |c, v| c.regression.enabled = parse_flag(v),
     },
-    EnvOverride {
-        env_var: ENV_REDTEAM_ALLOWED_TARGETS,
-        field: "redteam.allowed_targets",
-        apply: |c, v| c.redteam.allowed_targets = split_list(v),
-    },
-    EnvOverride {
-        env_var: ENV_REDTEAM_ISOLATED_TARGETS,
-        field: "redteam.isolated_targets",
-        apply: |c, v| c.redteam.isolated_targets = split_list(v),
-    },
 ];
 
-pub const ADMIN_ONLY_FIELDS: [&str; 12] = [
+pub const ADMIN_ONLY_FIELDS: [&str; 10] = [
     "repos.auto_scan",
     "llm.claude_bin",
     "llm.agy_bin",
@@ -689,8 +639,6 @@ pub const ADMIN_ONLY_FIELDS: [&str; 12] = [
     "figma.api_base_url",
     "figma.mcp_url",
     "watch.base_branch",
-    "redteam.allowed_targets",
-    "redteam.isolated_targets",
 ];
 pub const WEBHOOK_URL_FIELD: &str = "notify.webhook_url";
 pub const RUN_REPO_CHECKS_FIELD: &str = "watch.run_repo_checks";
@@ -979,6 +927,16 @@ mod tests {
         assert!(config.scanned_roots().is_empty());
         let scanning = ReposConfig { auto_scan: true, ..config };
         assert_eq!(scanning.scanned_roots(), [DEFAULT_REPOS_ROOT.to_string()]);
+    }
+
+    #[test]
+    fn settings_saved_with_a_red_team_section_still_load_and_drop_it() {
+        let saved = "[redteam]\nallowed_targets = [\"10.0.0.5\"]\nisolated_targets = []\n[watch]\nenabled = true\n";
+        let config: ServerConfig = toml::from_str(saved).unwrap();
+        assert!(config.watch.enabled);
+        assert!(!toml::to_string(&config).unwrap().contains("redteam"));
+        let json = r#"{"redteam":{"allowed_targets":["10.0.0.5"],"isolated_targets":[]}}"#;
+        assert_eq!(serde_json::from_str::<ServerConfig>(json).unwrap(), ServerConfig::default());
     }
 
     #[test]
