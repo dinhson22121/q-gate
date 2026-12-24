@@ -451,7 +451,8 @@ impl ReviewPipeline {
             tests_enabled: server.agents.tests.enabled,
             architecture_enabled: server.agents.architecture.enabled,
         };
-        preflight.log_estimate(ids.as_ref(), plan, requirements.as_ref(), &guidelines).await;
+        let ignore_patterns = config.ignore_patterns();
+        preflight.log_estimate(ids.as_ref(), plan, requirements.as_ref(), &guidelines, &ignore_patterns).await;
 
         let snapshot = match &request.target {
             DiffTarget::Commit(sha)
@@ -480,7 +481,7 @@ impl ReviewPipeline {
         let in_progress = request.ticket_in_progress || ticket_in_progress_from_range(&request.target, meta);
         let policy = apply_agent_policy(config.gate_policy(), &server);
         let settings = ReviewSettings {
-            ignore_patterns: config.ignore_patterns(),
+            ignore_patterns,
             max_file_bytes: config.max_file_bytes(),
             concurrency: config.llm.concurrency,
             guidelines,
