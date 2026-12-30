@@ -2,14 +2,17 @@ import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createRouteGuard } from './route-guard.js';
 import { createUiDriver } from './ui-driver.js';
+import { browserNetworkArgs } from './proxy.js';
 
 const VIDEO_NAME = 'video.webm';
 const TRACE_NAME = 'trace.zip';
 const RAW_VIDEO_DIR = '.video-raw';
 const CLOSE_STEP_TIMEOUT_MS = 15_000;
 
-export async function openBrowserSession(chromium, { outputDir, allowedHosts, timeoutMs, recordTrace, log }) {
-  const args = [resolverRules(allowedHosts), '--disable-dev-shm-usage'];
+// Playwright routes do not see redirected requests, so Chromium itself must not reach any other host.
+export async function openBrowserSession(chromium, options, proxy = null) {
+  const { outputDir, allowedHosts, timeoutMs, recordTrace, log } = options;
+  const args = [...browserNetworkArgs(allowedHosts, proxy), '--disable-dev-shm-usage'];
   if (process.env.FLOW_RUNNER_IN_CONTAINER === '1') {
     args.push('--no-sandbox');
   }
@@ -20,12 +23,6 @@ export async function openBrowserSession(chromium, { outputDir, allowedHosts, ti
     await browser.close().catch(() => {});
     throw error;
   }
-}
-
-// Playwright routes do not see redirected requests, so Chromium itself must not resolve any other host.
-function resolverRules(allowedHosts) {
-  const exclusions = [...allowedHosts].map((host) => `EXCLUDE ${host}`);
-  return `--host-resolver-rules=${['MAP * ~NOTFOUND', ...exclusions].join(', ')}`;
 }
 
 async function startSession(browser, { outputDir, allowedHosts, timeoutMs, recordTrace, log }) {

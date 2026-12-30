@@ -152,3 +152,9 @@ describe("stepRisk and flowRisk", () => {
     });
   });
 });
+
+test("every POST and PUT of the page sends a JSON body", () => {
+  const calls = fs.readFileSync(HTML_PATH, "utf8").match(/call\("(?:POST|PUT)",[^\n]*/g);
+  assert.ok(calls.length >= 3);
+  for (const line of calls) assert.match(line, /, \{.*\}\)/, line);
+});

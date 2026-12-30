@@ -394,7 +394,7 @@
 
   async function approvePart(part, textarea, saved) {
     if (textarea.value !== saved) await storeDraft(part, textarea);
-    await call("POST", flowPath(part) + "/approve");
+    await call("POST", flowPath(part) + "/approve", {});
     await loadParts();
   }
 

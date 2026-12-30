@@ -19,6 +19,7 @@ fn sub(key: &str, criteria: &[&str]) -> AcPart {
     AcPart {
         label: PartLabel::parse(key).unwrap(),
         title: format!("{key} title"),
+        description: String::new(),
         criteria: criteria.iter().map(|c| c.to_string()).collect(),
         problem: None,
     }
@@ -28,6 +29,7 @@ fn e2e(criteria: &[&str]) -> AcPart {
     AcPart {
         label: PartLabel::E2e,
         title: "Story title".into(),
+        description: String::new(),
         criteria: criteria.iter().map(|c| c.to_string()).collect(),
         problem: None,
     }

@@ -68,18 +68,20 @@ seed_pkgs=(
   libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libdbus-1-3
   libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1
   libasound2 libpango-1.0-0 libcairo2 libexpat1 libglib2.0-0 libfontconfig1
-  fonts-liberation libxcb1 libx11-6 libxext6 libxshmfence1
+  fonts-liberation libxcb1 libx11-6 libxext6 libxshmfence1 libudev1
 )
 
-installed_file="$apt_work/installed.txt"
-dpkg-query -W -f='${Package}\n' | sort -u > "$installed_file"
+# Chromium runs in another container than this script, so only the C runtime of the shared base image counts as present.
+base_file="$apt_work/base.txt"
+printf '%s\n' gcc-12-base libc6 libgcc-s1 libstdc++6 | sort -u > "$base_file"
 
 candidates_file="$apt_work/candidates.txt"
 apt-cache "${apt_opts[@]}" depends --recurse --no-recommends --no-suggests \
   --no-conflicts --no-breaks --no-replaces --no-enhances "${seed_pkgs[@]}" \
   | awk '/^[[:alnum:]][[:alnum:].+:-]*$/ { sub(/:.*/, "", $1); print $1 }' \
+  | awk '/^(lib|fonts-|zlib1g$|shared-mime-info$)/' \
   | sort -u \
-  | comm -23 - "$installed_file" > "$candidates_file"
+  | comm -23 - "$base_file" > "$candidates_file"
 
 # Keep only concrete (non-virtual) packages present in the APT cache.
 mapfile -t real_pkgs < <(
@@ -112,12 +114,22 @@ cat > "$staged/libs/etc/fonts/qgate-fonts.conf" <<EOF
 </fontconfig>
 EOF
 
+stage verify "checking that Chromium finds every library in the component"
+shell_bin="$(find "$staged/browsers" -type f -name chrome-headless-shell | head -n 1)"
+[[ -n "$shell_bin" ]] || qg_die "Chromium headless shell is missing after the download"
+lib_dirs="$(find "$staged"/libs/usr/lib/*-linux-gnu "$staged"/libs/lib/*-linux-gnu -maxdepth 1 -type d \( -name '*-linux-gnu' -o -name nss \) | paste -sd: -)"
+missing_libs="$(LD_LIBRARY_PATH="$lib_dirs" ldd "$shell_bin" | awk -v root="$staged/libs/" '
+  $2 == "=>" && index($3, root) != 1 \
+    && $1 !~ /^(libc|libm|libdl|libpthread|librt|libresolv|libgcc_s|libstdc\+\+)\.so/ { print $1 }')"
+[[ -z "$missing_libs" ]] || qg_die "Chromium libraries missing from the component: ${missing_libs//$'\n'/ }"
+
 stage verify "writing manifest and committing component"
 jq -n \
   --arg node_version "$NODE_VERSION" \
   --arg playwright_version "$playwright_version" \
   --arg arch "$arch" \
-  '{node_version: $node_version, playwright_version: $playwright_version, arch: $arch, ready: true}' \
+  --arg fingerprint "$(cat "$0" "$FLOW_RUNNER_SRC/package-lock.json" | sha256sum | cut -d' ' -f1)" \
+  '{node_version: $node_version, playwright_version: $playwright_version, arch: $arch, fingerprint: $fingerprint, ready: true}' \
   > "$staged/manifest.json"
 
 qg_commit_install evidence "$playwright_version" "$staged" "$playwright_version"

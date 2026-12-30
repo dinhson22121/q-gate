@@ -26,7 +26,13 @@ impl TicketAcSource for FakeTickets {
     fn parts<'a>(&'a self, _: &'a TicketKey) -> BoxFuture<'a, Result<Vec<AcPart>, EvidenceError>> {
         Box::pin(async move {
             let criteria = self.criteria.lock().unwrap().clone();
-            Ok(vec![AcPart { label: PartLabel::E2e, title: "Story".into(), criteria, problem: None }])
+            Ok(vec![AcPart {
+                label: PartLabel::E2e,
+                title: "Story".into(),
+                description: String::new(),
+                criteria,
+                problem: None,
+            }])
         })
     }
 }

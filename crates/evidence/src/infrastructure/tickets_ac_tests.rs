@@ -38,6 +38,7 @@ fn ticket(key: &str, issue_type: &str, criteria: &[&str]) -> Ticket {
     serde_json::from_value(json!({
         "key": key,
         "title": format!("{key} title"),
+        "description": format!("{key} description"),
         "criteria": criteria,
         "issue_type": issue_type,
     }))
@@ -79,6 +80,8 @@ async fn sub_tasks_come_first_then_the_story_criteria_as_the_e2e_part() {
     assert_eq!(parts[0].criteria, vec!["Cart saves"]);
     assert_eq!(parts[1].criteria, vec!["Buy works", "Stock drops"]);
     assert_eq!(parts[1].title, "SHOP-12 title");
+    assert_eq!(parts[0].description, "SHOP-13 description\n\nSHOP-12 description");
+    assert_eq!(parts[1].description, "SHOP-12 description");
     assert_eq!(parts[1].problem, None);
 }
 

@@ -19,6 +19,8 @@ pub struct EvidenceManifest {
     pub node_version: String,
     pub playwright_version: String,
     pub arch: String,
+    #[serde(default)]
+    pub fingerprint: String,
     pub ready: bool,
 }
 

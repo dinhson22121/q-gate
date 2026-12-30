@@ -7,6 +7,7 @@ import { runFlowFromText } from '../../src/application/run-flow.js';
 import { createPorts } from '../../src/compose.js';
 import { apiCall, checkStatus, environment, runText, step } from '../support/builders.js';
 import { startRecorder, startTestApp } from '../support/test-app.js';
+import { startTestProxy } from '../support/test-proxy.js';
 
 const TIMEOUT_MS = 30000;
 
@@ -18,10 +19,10 @@ function capture() {
   };
 }
 
-async function runWith(text) {
+async function runWith(text, env = {}) {
   const stdout = capture();
   const stderr = capture();
-  const ports = createPorts({ stdout, stderr });
+  const ports = createPorts({ stdout, stderr, env });
   const result = await runFlowFromText(text, { ports, signal: new AbortController().signal, inContainer: false });
   return { result, events: stdout.events() };
 }
@@ -152,6 +153,27 @@ describe('flow runner against a real app and Chromium', () => {
     assert.equal(result.outcome, 'blocked');
     assert.equal(stepResult(events, 'leave').outcome, 'blocked');
     assert.equal(foreign.hits(), before);
+  });
+
+  test('behind a proxy, page and API reach the app through it and nothing else does', { timeout: TIMEOUT_MS }, async () => {
+    const shop = await startTestApp({ foreignUrl: 'http://foreign.test' });
+    const proxy = await startTestProxy({ 'shop.test': Number(new URL(shop.url).port) });
+    const shopEnv = environment({
+      ui_url: 'http://shop.test', api_url: 'http://shop.test', allowed_hosts: ['shop.test'], allowed_risk: 'writes',
+    });
+    const leaving = [
+      step('leave', { kind: 'open_page', path: '/leave' }),
+      step('seen', { kind: 'check', check: { type: 'text_visible', text: 'x' } }),
+    ];
+    const run = (steps) => runWith(runText({ steps, environment: shopEnv, outputDir }), { HTTP_PROXY: proxy.url });
+    const ordered = await run(shopSteps());
+    const left = await run(leaving);
+    await shop.close();
+    await proxy.close();
+
+    assert.equal(ordered.result.outcome, 'passed', JSON.stringify(ordered.events));
+    assert.equal(left.result.outcome, 'blocked');
+    assert.deepEqual([...new Set(proxy.seen)], ['shop.test']);
   });
 
   test('an ambiguous target is failed with the match count', { timeout: TIMEOUT_MS }, async () => {
