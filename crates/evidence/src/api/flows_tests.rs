@@ -26,7 +26,13 @@ impl TicketAcSource for FakeTickets {
     fn parts<'a>(&'a self, _: &'a TicketKey) -> BoxFuture<'a, Result<Vec<AcPart>, EvidenceError>> {
         Box::pin(async move {
             let criteria = self.criteria.lock().unwrap().clone();
-            Ok(vec![AcPart { label: PartLabel::E2e, title: "Story".into(), criteria, problem: None }])
+            Ok(vec![AcPart {
+                label: PartLabel::E2e,
+                title: "Story".into(),
+                description: String::new(),
+                criteria,
+                problem: None,
+            }])
         })
     }
 }
@@ -109,10 +115,12 @@ async fn generated_drafts_are_listed_edited_and_approved() {
 
     let (status, listed) = server.call(Method::GET, &format!("{LIST}?ticket={TICKET}"), None).await;
     assert_eq!((status, listed[0]["state"].as_str()), (StatusCode::OK, Some("missing")));
+    assert_eq!(listed[0]["criteria"], json!(["Buy works"]));
 
     let (status, report) =
         server.call(Method::POST, &format!("{LIST}/generate"), Some(json!({"ticket": TICKET}))).await;
     assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["parts"][0]["criteria"], json!(["Buy works"]));
     assert_eq!(
         (report["failures"].as_array().map(Vec::len), report["parts"][0]["state"].as_str()),
         (Some(0), Some("draft"))
@@ -238,6 +246,8 @@ async fn the_flows_page_is_served_without_external_resources_or_html_sinks() {
         assert!(!html.contains(forbidden), "page must not contain {forbidden}");
     }
     assert!(html.contains("/api/evidence/flows") && html.contains("/api/tickets/testable"));
+    assert!(html.contains("Acceptance criteria") && html.contains("Edit as JSON") && html.contains("Discard changes"));
+    assert!(html.contains("Save and approve"));
     assert!(!html.contains("qgate:sidebar") && html.contains("href=\"/settings\""), "the sidebar is rendered");
     assert!(html.contains(&server.token.expose().to_string()));
 }

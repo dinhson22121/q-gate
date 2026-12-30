@@ -1,5 +1,8 @@
-export async function openApiAdapter(playwrightRequest, { timeoutMs }) {
-  const context = await playwrightRequest.newContext({ timeout: timeoutMs });
+export async function openApiAdapter(playwrightRequest, { timeoutMs }, proxy = null) {
+  const context = await playwrightRequest.newContext({
+    timeout: timeoutMs,
+    ...(proxy ? { proxy: { server: proxy.server } } : {}),
+  });
   return {
     async send(request) {
       const response = await context.fetch(request.url, {

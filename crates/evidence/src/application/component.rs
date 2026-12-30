@@ -5,10 +5,15 @@ use futures::future::BoxFuture;
 use super::error::EvidenceError;
 use crate::domain::component::{EvidenceComponentState, EvidenceComponentStatus, EvidenceRuntime};
 
+const OUTDATED: &str =
+    "The Evidence runtime was installed by an older qgate. Click Enable to download the current one.";
+
 pub type StageSink = Box<dyn Fn(String, String) + Send + Sync>;
 
 pub trait ComponentInstaller: Send + Sync {
     fn detect(&self) -> Option<EvidenceRuntime>;
+    fn is_outdated(&self) -> bool;
+    fn refresh_runner(&self) -> Result<(), EvidenceError>;
     fn install(&self, on_stage: StageSink) -> BoxFuture<'_, Result<EvidenceRuntime, EvidenceError>>;
     fn uninstall(&self) -> Result<(), EvidenceError>;
 }
@@ -21,6 +26,7 @@ pub struct EvidenceComponentManager {
 
 impl EvidenceComponentManager {
     pub fn new(installer: Arc<dyn ComponentInstaller>) -> Arc<Self> {
+        let refresh_error = installer.refresh_runner().err();
         let detected = installer.detect();
         let status = match &detected {
             Some(rt) => EvidenceComponentStatus {
@@ -29,9 +35,12 @@ impl EvidenceComponentManager {
                 message: Some("Evidence runtime ready".into()),
                 node_version: rt.manifest.as_ref().map(|m| m.node_version.clone()),
                 playwright_version: rt.manifest.as_ref().map(|m| m.playwright_version.clone()),
-                last_error: None,
+                last_error: refresh_error.map(|err| err.to_string()),
             },
-            None => EvidenceComponentStatus::default(),
+            None => EvidenceComponentStatus {
+                last_error: installer.is_outdated().then(|| OUTDATED.to_string()),
+                ..EvidenceComponentStatus::default()
+            },
         };
         Arc::new(Self { installer, status: Mutex::new(status), runtime: Mutex::new(detected) })
     }
@@ -118,7 +127,9 @@ mod tests {
     use super::*;
     use crate::domain::component::EvidenceManifest;
 
+    #[derive(Default)]
     struct FakeInstaller {
+        outdated: bool,
         installed: AtomicBool,
         fail: bool,
     }
@@ -137,6 +148,7 @@ mod tests {
                     node_version: "22.14.0".into(),
                     playwright_version: "1.66.0".into(),
                     arch: "arm64".into(),
+                    fingerprint: String::new(),
                     ready: true,
                 }),
             }
@@ -146,6 +158,14 @@ mod tests {
     impl ComponentInstaller for FakeInstaller {
         fn detect(&self) -> Option<EvidenceRuntime> {
             self.installed.load(Ordering::SeqCst).then(Self::runtime)
+        }
+
+        fn is_outdated(&self) -> bool {
+            self.outdated
+        }
+
+        fn refresh_runner(&self) -> Result<(), EvidenceError> {
+            Ok(())
         }
 
         fn install(&self, on_stage: StageSink) -> BoxFuture<'_, Result<EvidenceRuntime, EvidenceError>> {
@@ -168,8 +188,7 @@ mod tests {
 
     #[tokio::test]
     async fn enable_transitions_to_ready_and_disable_clears_it() {
-        let mgr =
-            EvidenceComponentManager::new(Arc::new(FakeInstaller { installed: AtomicBool::new(false), fail: false }));
+        let mgr = EvidenceComponentManager::new(Arc::new(FakeInstaller::default()));
         assert_eq!(mgr.status().state, EvidenceComponentState::Off);
         mgr.enable();
         for _ in 0..50 {
@@ -188,10 +207,18 @@ mod tests {
         assert!(mgr.runtime().is_none());
     }
 
+    #[test]
+    fn a_runtime_of_an_older_qgate_is_off_and_says_why() {
+        let mgr = EvidenceComponentManager::new(Arc::new(FakeInstaller { outdated: true, ..FakeInstaller::default() }));
+
+        assert_eq!(mgr.status().state, EvidenceComponentState::Off);
+        assert!(mgr.status().last_error.unwrap().contains("older qgate"));
+        assert!(mgr.runtime().is_none());
+    }
+
     #[tokio::test]
     async fn failed_install_records_error_state() {
-        let mgr =
-            EvidenceComponentManager::new(Arc::new(FakeInstaller { installed: AtomicBool::new(false), fail: true }));
+        let mgr = EvidenceComponentManager::new(Arc::new(FakeInstaller { fail: true, ..FakeInstaller::default() }));
         mgr.enable();
         for _ in 0..50 {
             if mgr.status().state == EvidenceComponentState::Error {

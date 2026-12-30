@@ -17,6 +17,7 @@ const NO_CRITERIA: &str = "no acceptance criteria to test";
 pub struct AcPart {
     pub label: PartLabel,
     pub title: String,
+    pub description: String,
     pub criteria: Vec<String>,
     pub problem: Option<String>,
 }
@@ -35,6 +36,7 @@ impl AcPart {
 pub struct FlowRequest {
     pub part: PartLabel,
     pub title: String,
+    pub description: String,
     pub criteria: Vec<String>,
 }
 
@@ -56,6 +58,7 @@ pub trait FlowPlanStore: Send + Sync {
 pub struct PartView {
     pub part: PartLabel,
     pub title: String,
+    pub criteria: Vec<String>,
     pub problem: Option<String>,
     pub state: PlanState,
     pub plan: Option<FlowPlan>,
@@ -112,8 +115,12 @@ impl FlowPlans {
         if let Some(problem) = part.untestable() {
             return Ok(Some(problem));
         }
-        let request =
-            FlowRequest { part: part.label.clone(), title: part.title.clone(), criteria: part.criteria.clone() };
+        let request = FlowRequest {
+            part: part.label.clone(),
+            title: part.title.clone(),
+            description: part.description.clone(),
+            criteria: part.criteria.clone(),
+        };
         let flow = match self.generator.generate(&request).await {
             Ok(flow) => flow,
             Err(error) => return Ok(Some(error.to_string())),
@@ -166,6 +173,7 @@ impl FlowPlans {
                 PartView {
                     part: part.label.clone(),
                     title: part.title.clone(),
+                    criteria: part.criteria.clone(),
                     problem: part.untestable(),
                     state,
                     plan,

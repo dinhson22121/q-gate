@@ -48,6 +48,7 @@ pub struct PlannedSubtask {
     pub key: TicketKey,
     pub title: String,
     pub status: Option<String>,
+    pub description: String,
     pub criteria: Vec<String>,
     pub error: Option<String>,
 }

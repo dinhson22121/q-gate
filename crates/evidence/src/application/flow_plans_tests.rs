@@ -19,6 +19,7 @@ fn sub(key: &str, criteria: &[&str]) -> AcPart {
     AcPart {
         label: PartLabel::parse(key).unwrap(),
         title: format!("{key} title"),
+        description: String::new(),
         criteria: criteria.iter().map(|c| c.to_string()).collect(),
         problem: None,
     }
@@ -28,6 +29,7 @@ fn e2e(criteria: &[&str]) -> AcPart {
     AcPart {
         label: PartLabel::E2e,
         title: "Story title".into(),
+        description: String::new(),
         criteria: criteria.iter().map(|c| c.to_string()).collect(),
         problem: None,
     }
@@ -148,6 +150,8 @@ async fn generate_stores_one_draft_per_part_in_plan_order() {
     assert!(report.failures.is_empty());
     let states: Vec<(PartLabel, PlanState)> = report.parts.iter().map(|view| (view.part.clone(), view.state)).collect();
     assert_eq!(states, vec![(label("SHOP-13"), PlanState::Draft), (PartLabel::E2e, PlanState::Draft)]);
+    assert_eq!(report.parts[0].criteria, vec!["Buy works"]);
+    assert_eq!(report.parts[1].criteria, vec!["Buy works", "Stock drops"]);
     let requests = h.generator.requests.lock().unwrap();
     assert_eq!(requests[1].criteria, vec!["Buy works", "Stock drops"]);
     assert_eq!(requests[1].title, "Story title");

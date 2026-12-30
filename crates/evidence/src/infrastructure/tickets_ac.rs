@@ -26,10 +26,15 @@ impl TicketAcSource for TicketsAcSource {
                 .map_err(|err| EvidenceError::Tickets(TicketError::Invalid(err.to_string())))?;
             let pick = (self.pick)().map_err(EvidenceError::Tickets)?;
             let plan = pick.plan(&key).await.map_err(EvidenceError::Tickets)?;
-            let mut parts = plan.subtasks.into_iter().map(sub_task_part).collect::<Result<Vec<_>, _>>()?;
+            let mut parts = plan
+                .subtasks
+                .into_iter()
+                .map(|sub| sub_task_part(sub, &plan.target.description))
+                .collect::<Result<Vec<_>, _>>()?;
             parts.push(AcPart {
                 label: PartLabel::E2e,
                 title: plan.target.title,
+                description: plan.target.description,
                 criteria: plan.target.criteria,
                 problem: None,
             });
@@ -38,10 +43,11 @@ impl TicketAcSource for TicketsAcSource {
     }
 }
 
-fn sub_task_part(sub: PlannedSubtask) -> Result<AcPart, EvidenceError> {
+fn sub_task_part(sub: PlannedSubtask, story: &str) -> Result<AcPart, EvidenceError> {
     Ok(AcPart {
         label: PartLabel::parse(&sub.key.to_string())?,
         title: sub.title,
+        description: format!("{}\n\n{story}", sub.description),
         criteria: sub.criteria,
         problem: sub.error,
     })
