@@ -39,6 +39,7 @@
     </form>
     <p id="current-ticket" class="sub"></p>
     <button id="generate" type="button" disabled>Generate flows</button>
+    <p id="generate-status" class="sub" role="status"></p>
     <ul id="generate-failures" class="flow-failures"></ul>
   </section>
   <section class="panel">
@@ -142,23 +143,29 @@
     if (!plan) return el("article", { class: "flow-part" }, ...children);
     children.push(el("p", { class: "sub" }, "risk: " + flowRisk(plan.flow).replace("_", " ") + " \u00b7 criteria hash " + plan.ac_hash.slice(0, 12)));
     children.push(el("details", null, el("summary", null, "View steps"), stepsList(plan.flow)));
-    const textarea = el("textarea", { class: "flow-json", "aria-label": "Flow JSON for " + view.part }, JSON.stringify(plan.flow, null, 2));
+    const saved = JSON.stringify(plan.flow, null, 2);
+    const textarea = el("textarea", { class: "flow-json", "aria-label": "Flow JSON for " + view.part }, saved);
     const save = el("button", { type: "button" }, "Save draft");
     save.addEventListener("click", withLock(save, guarded(() => saveDraft(view.part, textarea))));
     const approve = el("button", { type: "button" }, "Approve");
-    approve.addEventListener("click", withLock(approve, guarded(() => approvePart(view.part))));
+    approve.addEventListener("click", withLock(approve, guarded(() => approvePart(view.part, textarea, saved))));
     children.push(textarea, el("div", { class: "flow-actions" }, save, approve));
     return el("article", { class: "flow-part" }, ...children);
   }
 
-  async function saveDraft(part, textarea) {
+  async function storeDraft(part, textarea) {
     let flow;
     try { flow = JSON.parse(textarea.value); } catch (err) { throw new Error("the flow is not valid JSON: " + err.message); }
     await call("PUT", flowPath(part), { flow });
+  }
+
+  async function saveDraft(part, textarea) {
+    await storeDraft(part, textarea);
     await loadParts();
   }
 
-  async function approvePart(part) {
+  async function approvePart(part, textarea, saved) {
+    if (textarea.value !== saved) await storeDraft(part, textarea);
     await call("POST", flowPath(part) + "/approve");
     await loadParts();
   }
@@ -195,7 +202,18 @@
 
   const generateBtn = $("generate");
   const generate = withLock(generateBtn, guarded(async () => {
-    const report = await call("POST", "/api/evidence/flows/generate", { ticket });
+    const started = Date.now();
+    const status = $("generate-status");
+    const tick = () => { status.textContent = "Claude is writing the flows for " + ticket + "\u2026 " + Math.round((Date.now() - started) / 1000) + " s"; };
+    const timer = setInterval(tick, 1000);
+    tick();
+    let report;
+    try {
+      report = await call("POST", "/api/evidence/flows/generate", { ticket });
+    } finally {
+      clearInterval(timer);
+      status.textContent = "";
+    }
     renderParts(report.parts);
     replace($("generate-failures"), list(report.failures).map((failure) => el("li", null, failure.part + ": " + failure.message)));
   }));
