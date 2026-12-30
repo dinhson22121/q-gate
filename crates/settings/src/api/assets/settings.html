@@ -527,11 +527,11 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
   function renderJiraOauth() {
     const input = el("input", { type: "text", id: "jira-oauth-site", autocomplete: "off", spellcheck: "false", placeholder: "yourcompany.atlassian.net" });
     const badge = el("span", { class: "chip neutral" }, "Checking…");
-    const error = el("p", { class: "field-error", id: "jira-oauth-err", hidden: true });
+    const error = el("p", { class: "field-error", id: "jira-oauth-err", role: "alert", hidden: true });
     const connect = el("button", { type: "button" }, "Connect");
     connect.addEventListener("click", withLock(connect, () => startJiraOauth(input, error)));
     const returned = new URLSearchParams(window.location.search).get("jira");
-    loadJiraOauthStatus(badge, returned === "connected");
+    loadJiraOauthStatus(badge, error, returned === "connected");
     return el("div", { class: "secret", "data-field": "jira.oauth" },
       el("div", { class: "secret-head" }, el("label", { for: "jira-oauth-site" }, el("strong", {}, "Connect Jira (MCP)")), badge),
       returned === "error" ? el("p", { class: "note chip bad", style: "white-space: normal" }, "Jira authorization failed. Try connecting again.") : null,
@@ -548,15 +548,27 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     history.replaceState(null, "", window.location.pathname);
   }
 
-  async function loadJiraOauthStatus(badge, justConnected) {
+  async function loadJiraOauthStatus(badge, error, justConnected) {
     try {
       const status = await request("GET", "/api/jira/oauth/status");
       badge.className = "chip " + (status.connected ? "ok" : "warn");
       badge.textContent = status.connected ? "Connected to " + status.site : "Not connected";
       if (justConnected && status.connected) showJiraConnected(status.site);
+      if (status.connected) await checkJiraAccess(badge, error, status.site);
     } catch (err) {
       badge.className = "chip bad";
       badge.textContent = "Status unavailable";
+    }
+  }
+
+  async function checkJiraAccess(badge, error, site) {
+    try {
+      await request("GET", "/api/tickets/testable?q=");
+    } catch (err) {
+      badge.className = "chip warn";
+      badge.textContent = "Connected to " + site + ", but Jira cannot be read";
+      error.textContent = err.message;
+      error.hidden = false;
     }
   }
 

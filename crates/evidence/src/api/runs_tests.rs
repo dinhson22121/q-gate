@@ -223,3 +223,23 @@ async fn the_run_page_is_served_without_external_resources_or_html_sinks() {
     }
     assert!(html.contains("/api/evidence/runs/") && html.contains("/files"));
 }
+
+#[tokio::test]
+async fn the_run_page_offers_copy_buttons_and_step_results() {
+    let server = start(None).await;
+
+    let response = reqwest::get(format!("{}/evidence/runs/1", server.base)).await.unwrap();
+
+    let html = response.text().await.unwrap();
+    for required in [
+        "Copy path",
+        "Copy summary",
+        "Relative to the folder of your compose.yml",
+        "aria-live",
+        "result.json",
+        "const FETCH_TIMEOUT_MS = 10000;",
+        "/api/evidence/storage",
+    ] {
+        assert!(html.contains(required), "run page must contain {required}");
+    }
+}
