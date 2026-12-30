@@ -96,13 +96,7 @@ impl EvidenceFolder for FsEvidenceFolder {
     }
 
     fn host_path(&self) -> Option<String> {
-        self.host_path.as_deref().map(|raw| {
-            if !raw.starts_with('/') && !raw.contains(":\\") && !raw.contains(":/") {
-                format!("{raw} (next to compose.yml)")
-            } else {
-                raw.to_string()
-            }
-        })
+        self.host_path.clone()
     }
 
     fn create_run_dir(&self, folder: &str) -> Result<String, EvidenceError> {

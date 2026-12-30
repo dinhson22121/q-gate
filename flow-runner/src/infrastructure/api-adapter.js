@@ -1,3 +1,5 @@
+import { assertFromApp } from './proxy.js';
+
 export async function openApiAdapter(playwrightRequest, { timeoutMs }, proxy = null) {
   const context = await playwrightRequest.newContext({
     timeout: timeoutMs,
@@ -13,7 +15,9 @@ export async function openApiAdapter(playwrightRequest, { timeoutMs }, proxy = n
         failOnStatusCode: false,
         timeout: timeoutMs,
       });
-      return { status: response.status(), headers: response.headers(), text: await response.text() };
+      const text = await response.text();
+      assertFromApp(response.headers(), text);
+      return { status: response.status(), headers: response.headers(), text };
     },
     close: () => context.dispose(),
   };

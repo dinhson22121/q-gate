@@ -15,7 +15,7 @@
 .field { display: grid; gap: 4px; margin-bottom: 10px; }
 .field label { font-size: 13px; font-weight: 600; color: var(--text); }
 .field input, .field select { height: 40px; padding: 0 12px; border: 1.5px solid var(--border); border-radius: 10px; background: var(--input-bg); color: var(--text); font-size: 14px; }
-.field input:focus, .field select:focus { outline: none; border-color: var(--primary); }
+.field input:focus, .field select:focus { border-color: var(--primary); }
 .list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .card-item { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
 .card-item:hover { background: var(--selected); }
@@ -30,10 +30,12 @@
 .picker-btn:hover, .picker-btn.selected { background: var(--selected); border-color: var(--primary); }
 .login-panel { width: 100%; margin-top: 8px; padding-top: 10px; border-top: 1px solid var(--line); display: grid; gap: 8px; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 12px; }
-.table-wrap table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.table-wrap table { width: 100%; min-width: 680px; border-collapse: collapse; font-size: 14px; }
 .table-wrap th { padding: 10px 12px; text-align: left; background: var(--selected); font-weight: 600; }
 .table-wrap td { padding: 9px 12px; border-top: 1px solid var(--line); }
-.inline-check { display: inline-flex; gap: 8px; align-items: center; font-size: 13.5px; color: var(--text); }
+.picker-btn strong { flex: none; white-space: nowrap; }
+label.inline-check { display: inline-flex; flex-direction: row; gap: 8px; align-items: center; font-size: 13.5px; color: var(--text); }
+.inline-check input { flex: none; width: 16px; height: 16px; margin: 0; }
 </style>
 </head>
 <body>
@@ -55,7 +57,7 @@
       <div>
         <div class="field">
           <label for="ticket-search">Search Story or Bug</label>
-          <input id="ticket-search" type="search" maxlength="100" placeholder="Type ticket key or title (e.g. QES-36)…" autocomplete="off" spellcheck="false">
+          <input id="ticket-search" type="search" maxlength="100" placeholder="Key or title, e.g. QES-36" autocomplete="off" spellcheck="false">
         </div>
         <div id="ticket-selected" class="hint">No ticket selected.</div>
         <div id="ticket-results"></div>
@@ -105,7 +107,7 @@
   </div>
 
   <section class="panel">
-    <h2>Environments &amp; Login v1</h2>
+    <h2>Environments &amp; test login</h2>
     <p class="hint">Configure test servers and optional per-environment test accounts (stored encrypted; secrets are never returned by the API).</p>
     <div id="env-list"><p class="empty">Loading…</p></div>
     <div style="margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line);">
@@ -121,7 +123,7 @@
             <option value="production">production</option>
           </select>
         </div>
-        <div class="field"><label for="env-ui">UI URL</label><input id="env-ui" type="text" placeholder="localhost:3000 (include scheme)"></div>
+        <div class="field"><label for="env-ui">UI URL</label><input id="env-ui" type="text" placeholder="Full address, with http or https"></div>
         <div class="field"><label for="env-api">API URL</label><input id="env-api" type="text" placeholder="Optional API base URL"></div>
       </div>
       <div class="field"><label for="env-extra">Extra allowed hosts (comma-separated)</label><input id="env-extra" type="text" placeholder="cdn.example.com"></div>
@@ -229,12 +231,13 @@
     ]);
     $("retention-days").value = String(ret.retention_days);
     const nodes = [];
+    const hostPath = storage.host_path || "./evidence";
     if (!storage.ready) {
       nodes.push(el("div", { class: "banner warn" }, storage.message));
     } else {
       nodes.push(el("div", { class: "row" }, chip("ready", "ok"), el("span", { class: "item-meta" }, storage.message)));
     }
-    nodes.push(el("p", { class: "item-meta", style: "margin-top: 8px;" }, "Host folder: ", el("span", { class: "mono" }, storage.host_path || "./evidence (next to compose.yml)")));
+    nodes.push(el("p", { class: "item-meta", style: "margin-top: 8px;" }, "Host folder: ", el("span", { class: "mono" }, hostPath), hostPath.startsWith(".") && " (next to compose.yml)"));
     nodes.push(el("p", { class: "item-meta" }, "To change the folder, set PLAYWRIGHT_EVIDENCE_PATH in qgate.env and recreate the container."));
     replace($("storage-box"), nodes);
   }
@@ -348,7 +351,7 @@
             el("td", {}, r.environment),
             el("td", {}, statusChip(r.status)),
             el("td", { class: "item-meta" }, parts),
-            el("td", { class: "item-meta mono" }, (r.started_at || "").replace("T", " ").slice(0, 19)),
+            el("td", { class: "item-meta mono" }, new Date(r.started_at).toLocaleString()),
             el("td", {}, el("a", { href: "/evidence/runs/" + r.id }, "View →")));
         })))));
     }

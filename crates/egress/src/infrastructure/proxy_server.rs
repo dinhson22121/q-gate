@@ -24,6 +24,7 @@ const GRANT_WATCH_INTERVAL: Duration = Duration::from_millis(250);
 const ACCEPT_RETRY_DELAY: Duration = Duration::from_millis(200);
 const FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 const HEAD_END: &[u8] = b"\r\n\r\n";
+const OWN_ANSWER_HEADER: &str = "X-Qgate-Proxy-Error";
 const ESTABLISHED: &[u8] = b"HTTP/1.1 200 Connection established\r\n\r\n";
 
 pub struct ProxyServer {
@@ -340,7 +341,7 @@ async fn wait_grant_revoked(exchange: &ExchangeDir, run_id: &str) {
 
 async fn respond(client: &mut TcpStream, status: &str, message: &str) -> std::io::Result<()> {
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{message}\n",
+        "HTTP/1.1 {status}\r\n{OWN_ANSWER_HEADER}: 1\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{message}\n",
         message.len() + 1
     );
     client.write_all(response.as_bytes()).await?;

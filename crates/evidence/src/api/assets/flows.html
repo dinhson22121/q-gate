@@ -345,7 +345,7 @@
     };
     textarea.addEventListener("input", sync);
     discardBtn.addEventListener("click", () => { textarea.value = saved; sync(); });
-    saveBtn.addEventListener("click", withLock(saveBtn, guarded(async () => { await saveDraft(part, textarea); })));
+    saveBtn.addEventListener("click", withLock(saveBtn, guarded(async () => { await saveDraft(part, textarea, saved); })));
     approveBtn.addEventListener("click", withLock(approveBtn, guarded(async () => { await approvePart(part, textarea, saved); })));
     sync();
   }
@@ -381,20 +381,27 @@
     return el("article", { class: "flow-part" }, ...children);
   }
 
-  async function storeDraft(part, textarea) {
+  async function storeDraft(part, textarea, saved) {
     const parsed = parseFlowText(textarea.value);
     if (parsed.error) throw new Error(parsed.error);
-    await call("PUT", flowPath(part), { flow: parsed.flow });
+    await call("PUT", flowPath(part), { flow: parsed.flow, seen: JSON.parse(saved) });
+    return parsed.flow;
   }
 
-  async function saveDraft(part, textarea) {
-    await storeDraft(part, textarea);
+  async function saveDraft(part, textarea, saved) {
+    await storeDraft(part, textarea, saved);
     await loadParts();
   }
 
   async function approvePart(part, textarea, saved) {
-    if (textarea.value !== saved) await storeDraft(part, textarea);
-    await call("POST", flowPath(part) + "/approve", {});
+    const dirty = textarea.value !== saved;
+    const seen = dirty ? await storeDraft(part, textarea, saved) : JSON.parse(saved);
+    try {
+      await call("POST", flowPath(part) + "/approve", { seen });
+    } catch (err) {
+      if (dirty) await loadParts();
+      throw err;
+    }
     await loadParts();
   }
 

@@ -37,7 +37,11 @@ fn content_type(name: &str) -> &'static str {
 }
 
 pub fn router() -> Router {
-    Router::new().route("/ui/art/{name}", get(serve))
+    Router::new().route("/ui/art/{name}", get(serve)).route("/favicon.ico", get(favicon))
+}
+
+async fn favicon() -> Response {
+    serve(Path("logo.jpg".to_string())).await
 }
 
 async fn serve(Path(name): Path<String>) -> Response {
@@ -88,6 +92,13 @@ mod tests {
         for name in ["missing.jpg", "../secret", "hero.png", ""] {
             assert_eq!(get_art(name).await.status(), StatusCode::NOT_FOUND, "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_tab_icon_is_the_logo() {
+        let response = favicon().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "image/jpeg");
     }
 
     #[test]
