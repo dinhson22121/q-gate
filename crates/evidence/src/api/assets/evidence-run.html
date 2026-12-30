@@ -13,6 +13,12 @@
 .run-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 8px 16px; background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; margin-bottom: 16px; }
 .run-meta div { font-size: 13px; }
 .run-meta .name { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; font-weight: 700; }
+.copy-bar { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-bottom: 16px; }
+.copy-bar button { font-size: 13px; }
+.copy-bar .hint { color: var(--muted); font-size: 12px; margin: 0; width: 100%; }
+#copy-status { color: var(--muted); font-size: 13px; margin: 0; }
+#copy-fallback { width: 100%; }
+#copy-fallback textarea { width: 100%; min-height: 96px; font-family: monospace; font-size: 12px; }
 .part { background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
 .part-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .part-head h2 { font-size: 17px; margin: 0; }
@@ -20,6 +26,12 @@
 .badge.passed { background: var(--ok-bg); color: var(--ok-fg); }
 .badge.failed { background: var(--bad-bg); color: var(--bad-fg); }
 .badge.blocked, .badge.not_run { background: var(--warn-bg); color: var(--warn-fg); }
+.reason { font-size: 13px; margin: 0 0 10px; }
+.steps { list-style: none; padding: 0; margin: 0 0 10px; }
+.step { display: grid; grid-template-columns: 28px 1fr auto 72px; gap: 4px 10px; align-items: center; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; font-size: 13px; }
+.step.first-failed { border-color: var(--bad-fg); background: var(--bad-bg); color: var(--bad-fg); font-weight: 700; }
+.step-no, .step-duration { color: var(--muted); }
+.step-message { grid-column: 2 / -1; color: var(--bad-fg); font-size: 12px; white-space: pre-wrap; }
 .shots { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; margin-bottom: 10px; }
 .shots figure { margin: 0; font-size: 12px; color: var(--muted); }
 .shots img { width: 100%; border-radius: 8px; border: 1px solid var(--line); display: block; }
@@ -41,10 +53,27 @@ summary { cursor: pointer; font-size: 13px; }
 </header>
 <p id="error" role="alert" hidden></p>
 <section class="run-meta" id="meta" aria-label="Run"></section>
+<section class="copy-bar" aria-label="Copy">
+  <button type="button" id="copy-path">Copy path</button>
+  <button type="button" id="copy-summary">Copy summary</button>
+  <p class="hint" id="copy-path-hint" hidden>Relative to the folder of your compose.yml</p>
+  <p id="copy-status" role="status" aria-live="polite"></p>
+  <div id="copy-fallback"></div>
+</section>
 <main id="parts"><p class="empty">Loading…</p></main>
 </div>
 </div>
 <script>
+const POLL_MS = 2000;
+const FETCH_TIMEOUT_MS = 10000;
+const COPIED_MS = 2000;
+const MS_PER_SECOND = 1000;
+const FAILED_OUTCOMES = ["failed", "blocked"];
+const SUMMARY_FILE_KINDS = ["png", "webm", "zip"];
+const RESULT_FILE = "result.json";
+const REASON_FILE = "reason.json";
+const HIDDEN_JSON_FILES = [RESULT_FILE, REASON_FILE];
+
 function parseRunId(pathname) {
   const segment = pathname.replace(/\/+$/, "").split("/").pop() || "";
   try {
@@ -54,7 +83,8 @@ function parseRunId(pathname) {
   }
 }
 const runId = parseRunId(location.pathname);
-const fileBase = "/api/evidence/runs/" + encodeURIComponent(runId) + "/files/";
+const runUrl = "/api/evidence/runs/" + encodeURIComponent(runId);
+const fileBase = runUrl + "/files/";
 
 function el(tag, attrs, children) {
   const node = document.createElement(tag);
@@ -68,10 +98,21 @@ function el(tag, attrs, children) {
   return node;
 }
 
+function fetchJson(url) {
+  return fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) }).then((response) => {
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    return response.json();
+  });
+}
+
 function showError(message) {
   const box = document.getElementById("error");
   box.textContent = message;
   box.hidden = false;
+}
+
+function clearError() {
+  document.getElementById("error").hidden = true;
 }
 
 function fileUrl(part, name) {
@@ -82,6 +123,10 @@ function metaCell(label, value) {
   return el("div", {}, [el("div", { className: "name" }, [label]), el("div", {}, [value || "—"])]);
 }
 
+function localTime(iso) {
+  return new Date(iso).toLocaleString();
+}
+
 function renderHeader(run) {
   document.getElementById("title").textContent = run.ticket + " · " + run.environment;
   const meta = document.getElementById("meta");
@@ -89,14 +134,58 @@ function renderHeader(run) {
     metaCell("Ticket", run.ticket),
     metaCell("Environment", run.environment),
     metaCell("Status", run.status),
-    metaCell("Started", run.started_at),
-    metaCell("Finished", run.finished_at || "running")
+    metaCell("Started", localTime(run.started_at)),
+    metaCell("Finished", run.finished_at ? localTime(run.finished_at) : "running")
   );
 }
 
 function outcomeBadge(outcome) {
   const label = outcome || "pending";
   return el("span", { className: "badge " + label }, [label.replace("_", " ")]);
+}
+
+function formatDuration(ms) {
+  if (typeof ms !== "number") return "—";
+  return ms < MS_PER_SECOND ? ms + " ms" : (ms / MS_PER_SECOND).toFixed(1) + " s";
+}
+
+function failingStep(result) {
+  return result.steps.find((step) => FAILED_OUTCOMES.includes(step.outcome)) || null;
+}
+
+function stepItem(step, index, failing) {
+  const children = [
+    el("span", { className: "step-no" }, [String(index + 1)]),
+    el("span", { className: "step-title" }, [step.title]),
+    outcomeBadge(step.outcome),
+    el("span", { className: "step-duration" }, [formatDuration(step.duration_ms)]),
+  ];
+  if (FAILED_OUTCOMES.includes(step.outcome) && step.message) {
+    children.push(el("div", { className: "step-message" }, [step.message]));
+  }
+  return el("li", { className: step === failing ? "step first-failed" : "step" }, children);
+}
+
+function notRunItem(item, index) {
+  return el("li", { className: "step" }, [
+    el("span", { className: "step-no" }, [String(index + 1)]),
+    el("span", { className: "step-title" }, [item.title]),
+    outcomeBadge("not_run"),
+  ]);
+}
+
+function stepList(result) {
+  const failing = failingStep(result);
+  const items = result.steps.map((step, index) => stepItem(step, index, failing));
+  const notRun = result.not_run.map((item, index) => notRunItem(item, result.steps.length + index));
+  return el("ol", { className: "steps" }, [...items, ...notRun]);
+}
+
+function renderStatus(part, details) {
+  const nodes = [];
+  if (details.reason) nodes.push(el("p", { className: "reason" }, ["Reason: " + details.reason]));
+  if (details.result) nodes.push(stepList(details.result));
+  return nodes;
 }
 
 function screenshot(part, file) {
@@ -115,7 +204,7 @@ function downloadLink(part, file) {
   return el("p", {}, [el("a", { href: fileUrl(part, file.name), download: file.name }, ["Download " + file.name])]);
 }
 
-async function jsonViewer(part, file) {
+function jsonViewer(part, file) {
   const block = el("pre", {}, ["Loading…"]);
   const details = el("details", {}, [el("summary", {}, [file.name]), block]);
   details.addEventListener("toggle", async () => {
@@ -123,9 +212,7 @@ async function jsonViewer(part, file) {
     block.dataset.loading = "1";
     block.textContent = "Loading…";
     try {
-      const response = await fetch(fileUrl(part, file.name));
-      if (!response.ok) throw new Error(response.status + "");
-      block.textContent = JSON.stringify(await response.json(), null, 2);
+      block.textContent = JSON.stringify(await fetchJson(fileUrl(part, file.name)), null, 2);
       block.dataset.loaded = "1";
     } catch (err) {
       block.textContent = "Cannot load " + file.name;
@@ -136,52 +223,231 @@ async function jsonViewer(part, file) {
   return details;
 }
 
-function renderFiles(part, files) {
-  const shots = files.filter((file) => file.kind === "png");
-  const videos = files.filter((file) => file.kind === "webm");
-  const zips = files.filter((file) => file.kind === "zip");
-  const children = [];
-  if (shots.length) children.push(el("div", { className: "shots" }, shots.map((file) => screenshot(part.label, file))));
-  for (const file of videos) children.push(video(part.label, file));
-  for (const file of zips) children.push(downloadLink(part.label, file));
-  return children;
+function renderMedia(part) {
+  if (!part.files.length) return [el("p", { className: "empty" }, ["No evidence recorded for this part."])];
+  const shots = part.files.filter((file) => file.kind === "png");
+  const videos = part.files.filter((file) => file.kind === "webm");
+  const zips = part.files.filter((file) => file.kind === "zip");
+  const jsonFiles = part.files.filter((file) => file.kind === "json" && !HIDDEN_JSON_FILES.includes(file.name));
+  const nodes = [];
+  if (shots.length) nodes.push(el("div", { className: "shots" }, shots.map((file) => screenshot(part.label, file))));
+  for (const file of videos) nodes.push(video(part.label, file));
+  for (const file of zips) nodes.push(downloadLink(part.label, file));
+  for (const file of jsonFiles) nodes.push(jsonViewer(part.label, file));
+  return nodes;
 }
 
-async function renderPart(part, container) {
-  const head = el("div", { className: "part-head" }, [el("h2", {}, [part.label]), outcomeBadge(part.outcome)]);
-  const body = el("div", {}, []);
-  container.append(el("section", { className: "part" }, [head, body]));
-  if (!part.files.length) {
-    body.append(el("p", { className: "empty" }, ["No evidence recorded for this part."]));
+const partViews = new Map();
+
+function createPartView(label, container) {
+  const head = el("div", { className: "part-head" }, []);
+  const status = el("div", {}, []);
+  const media = el("div", {}, []);
+  container.append(el("section", { className: "part" }, [head, status, media]));
+  const view = { head, status, media, statusKey: null, mediaKey: null };
+  partViews.set(label, view);
+  return view;
+}
+
+function updatePart(view, part, details) {
+  view.head.replaceChildren(el("h2", {}, [part.label]), outcomeBadge(part.outcome));
+  const statusKey = JSON.stringify([part.outcome, details.result, details.reason]);
+  if (statusKey !== view.statusKey) {
+    view.statusKey = statusKey;
+    view.status.replaceChildren(...renderStatus(part, details));
+  }
+  const mediaKey = part.files.map((file) => file.name).join("|");
+  if (mediaKey !== view.mediaKey) {
+    view.mediaKey = mediaKey;
+    view.media.replaceChildren(...renderMedia(part));
+  }
+}
+
+function renderParts(parts, results) {
+  const container = document.getElementById("parts");
+  if (!parts.length) {
+    container.replaceChildren(el("p", { className: "empty" }, ["This run has no parts."]));
     return;
   }
-  body.append(...renderFiles(part, part.files));
-  for (const file of part.files.filter((item) => item.kind === "json")) {
-    body.append(await jsonViewer(part.label, file));
+  if (!partViews.size) container.replaceChildren();
+  for (const part of parts) {
+    const view = partViews.get(part.label) || createPartView(part.label, container);
+    updatePart(view, part, results[part.label]);
   }
 }
 
-async function load() {
+const detailCache = new Map();
+
+async function readJsonFile(part, name) {
+  if (!part.files.some((file) => file.name === name)) return null;
+  return fetchJson(fileUrl(part.label, name));
+}
+
+async function partDetails(part) {
+  const key = part.files.map((file) => file.name).join("|");
+  const cached = detailCache.get(part.label);
+  if (cached && cached.key === key) return cached.details;
+  const result = await readJsonFile(part, RESULT_FILE);
+  const reason = await readJsonFile(part, REASON_FILE);
+  const details = { result, reason: reason ? reason.reason : null };
+  detailCache.set(part.label, { key, details });
+  return details;
+}
+
+async function loadResults(parts) {
+  const entries = await Promise.all(parts.map(async (part) => [part.label, await partDetails(part)]));
+  return Object.fromEntries(entries);
+}
+
+function isAbsolutePath(path) {
+  return Boolean(path) && (path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path));
+}
+
+function joinPath(base, folder) {
+  return base.replace(/\/+$/, "") + "/" + folder.replace(/^\/+/, "");
+}
+
+function copyPathValue(hostPath, folder) {
+  return hostPath ? joinPath(hostPath, folder) : folder;
+}
+
+function partStatusText(outcome) {
+  return (outcome || "not_run").replace("_", " ");
+}
+
+function partSummary(part, details) {
+  const lines = [part.label + ": " + partStatusText(part.outcome)];
+  if (FAILED_OUTCOMES.includes(part.outcome)) {
+    const failing = details.result ? failingStep(details.result) : null;
+    if (failing) lines.push("  Failed step: " + failing.title + (failing.message ? " - " + failing.message : ""));
+    else if (details.reason) lines.push("  Reason: " + details.reason);
+  }
+  const names = part.files.filter((file) => SUMMARY_FILE_KINDS.includes(file.kind)).map((file) => file.name);
+  lines.push("  Files: " + (names.length ? names.join(", ") : "none"));
+  return lines;
+}
+
+function summaryText(run, parts, results, folderPath) {
+  const lines = [
+    "Ticket: " + run.ticket,
+    "Status: " + run.status,
+    "Environment: " + run.environment,
+    "Started: " + localTime(run.started_at),
+    "Finished: " + (run.finished_at ? localTime(run.finished_at) : "running"),
+    "",
+    "Parts:",
+  ];
+  for (const part of parts) lines.push(...partSummary(part, results[part.label]));
+  lines.push("", "Folder: " + folderPath);
+  return lines.join("\n");
+}
+
+let announceTimer = null;
+function announce(message) {
+  const region = document.getElementById("copy-status");
+  region.textContent = message;
+  clearTimeout(announceTimer);
+  announceTimer = setTimeout(() => {
+    region.textContent = "";
+  }, COPIED_MS);
+}
+
+async function writeClipboard(text) {
+  if (!navigator.clipboard || !navigator.clipboard.writeText) return false;
   try {
-    const [runResponse, filesResponse] = await Promise.all([
-      fetch("/api/evidence/runs/" + encodeURIComponent(runId)),
-      fetch("/api/evidence/runs/" + encodeURIComponent(runId) + "/files"),
-    ]);
-    if (!runResponse.ok || !filesResponse.ok) throw new Error("run not found");
-    const run = await runResponse.json();
-    const parts = await filesResponse.json();
-    renderHeader(run);
-    const container = document.getElementById("parts");
-    container.replaceChildren();
-    if (!parts.length) container.append(el("p", { className: "empty" }, ["This run has no parts."]));
-    for (const part of parts) await renderPart(part, container);
-  } catch (err) {
-    showError("Cannot load this evidence run.");
-    document.getElementById("parts").replaceChildren(el("p", { className: "empty" }, ["Cannot load this evidence run."]));
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (_) {
+    return false;
   }
 }
 
-load();
+function execCopy(text) {
+  const holder = document.getElementById("copy-fallback");
+  const area = el("textarea", { readonly: "", rows: "6" }, [text]);
+  holder.replaceChildren(area);
+  area.select();
+  let copied = false;
+  try {
+    copied = document.execCommand("copy");
+  } catch (_) {
+    copied = false;
+  }
+  if (copied) holder.replaceChildren();
+  return copied;
+}
+
+async function copyWithFeedback(text) {
+  const copied = (await writeClipboard(text)) || execCopy(text);
+  announce(copied ? "Copied" : "Copy failed. Select the text in the box below and copy it yourself.");
+}
+
+let current = { run: null, parts: [], results: {}, hostPath: null };
+
+function copyPathFor(state) {
+  return copyPathValue(state.hostPath, state.run.folder);
+}
+
+function bindCopyButtons() {
+  document.getElementById("copy-path").addEventListener("click", () => {
+    if (current.run) copyWithFeedback(copyPathFor(current));
+  });
+  document.getElementById("copy-summary").addEventListener("click", () => {
+    if (current.run) copyWithFeedback(summaryText(current.run, current.parts, current.results, copyPathFor(current)));
+  });
+}
+
+async function loadStorage() {
+  try {
+    const storage = await fetchJson("/api/evidence/storage");
+    current = { ...current, hostPath: storage.host_path || null };
+  } catch (_) {
+    current = { ...current, hostPath: null };
+  }
+  document.getElementById("copy-path-hint").hidden = isAbsolutePath(current.hostPath);
+}
+
+let pollTimer = null;
+let refreshing = false;
+
+function scheduleNext(run) {
+  clearTimeout(pollTimer);
+  pollTimer = null;
+  if (!run || run.status !== "running" || document.hidden) return;
+  pollTimer = setTimeout(refresh, POLL_MS);
+}
+
+async function refresh() {
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const run = await fetchJson(runUrl);
+    const parts = await fetchJson(runUrl + "/files");
+    const results = await loadResults(parts);
+    current = { ...current, run, parts, results };
+    renderHeader(run);
+    renderParts(parts, results);
+    clearError();
+  } catch (_) {
+    showError("Cannot load this evidence run.");
+  } finally {
+    refreshing = false;
+    scheduleNext(current.run);
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) {
+    clearTimeout(pollTimer);
+    pollTimer = null;
+  } else if (current.run) {
+    refresh();
+  }
+});
+
+bindCopyButtons();
+loadStorage();
+refresh();
 </script>
 </body>
 </html>

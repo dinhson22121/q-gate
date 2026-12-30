@@ -13,6 +13,7 @@ use super::run_flow::RunFlow;
 use super::runs::{RecordRuns, StartRun};
 use crate::domain::flow_event::{DEFAULT_STEP_TIMEOUT_MS, FlowRunRequest};
 use crate::domain::run::{EvidenceRun, PartOutcome, TicketKey};
+use crate::domain::run_result::{RunResult, build_run_result};
 
 pub struct RunTicketEvidence {
     records: Arc<RecordRuns>,
@@ -35,6 +36,12 @@ impl Drop for ActiveGuard {
 fn write_reason_json(dir: &Path, reason: &str) {
     if let Ok(bytes) = serde_json::to_vec_pretty(&json!({ "reason": reason })) {
         let _ = std::fs::write(dir.join("reason.json"), bytes);
+    }
+}
+
+fn write_result_json(dir: &Path, result: &RunResult) {
+    if let Ok(bytes) = serde_json::to_vec_pretty(result) {
+        let _ = std::fs::write(dir.join("result.json"), bytes);
     }
 }
 
@@ -120,6 +127,7 @@ impl RunTicketEvidence {
                                 if let Some(msg) = &res.error {
                                     write_reason_json(&temp_dir, msg);
                                 }
+                                write_result_json(&temp_dir, &build_run_result(flow, &res));
                                 PartOutcome::from(res.outcome)
                             }
                             Err(err) => {
@@ -154,7 +162,7 @@ mod tests {
     use crate::domain::auth::{AccountStatus, FlowSecrets};
     use crate::domain::environment::{EnvironmentDraft, EnvironmentKind};
     use crate::domain::flow::{Action, ApiRequest, Check, Flow, HttpMethod, Risk, Step};
-    use crate::domain::flow_event::{FlowOutcome, FlowRunResult};
+    use crate::domain::flow_event::{FlowOutcome, FlowRunResult, StepResult};
     use crate::domain::run::{PartLabel, RunStatus};
     use crate::infrastructure::{FsEvidenceFolder, SqliteEnvironmentStore, SqliteRunStore};
 
@@ -323,5 +331,151 @@ mod tests {
         let reason_json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&reason_file).unwrap()).unwrap();
         assert!(reason_json["reason"].as_str().unwrap().contains("keyring locked"));
+    }
+
+    struct ScriptedExecutor {
+        outcome: FlowOutcome,
+        steps: Vec<StepResult>,
+    }
+
+    impl FlowExecutor for ScriptedExecutor {
+        fn run<'a>(&'a self, request: FlowRunRequest) -> BoxFuture<'a, Result<FlowRunResult, EvidenceError>> {
+            Box::pin(async move {
+                std::fs::write(request.output_dir.join("result.json"), r#"{"from":"flow"}"#).unwrap();
+                Ok(FlowRunResult {
+                    outcome: self.outcome,
+                    steps: self.steps.clone(),
+                    video: None,
+                    trace: None,
+                    not_run: vec![],
+                    exit_code: Some(0),
+                    timed_out: false,
+                    error: None,
+                })
+            })
+        }
+    }
+
+    struct RefusingExecutor;
+    impl FlowExecutor for RefusingExecutor {
+        fn run<'a>(&'a self, _request: FlowRunRequest) -> BoxFuture<'a, Result<FlowRunResult, EvidenceError>> {
+            Box::pin(async move { Err(EvidenceError::Execution("runner refused".into())) })
+        }
+    }
+
+    fn step_result(id: &str, outcome: FlowOutcome, message: Option<&str>) -> StepResult {
+        StepResult { id: id.into(), outcome, message: message.map(str::to_string), duration_ms: 7, evidence: vec![] }
+    }
+
+    async fn run_to_end(
+        parts: Vec<PlannedPart>,
+        executor: Arc<dyn FlowExecutor>,
+    ) -> (tempfile::TempDir, PathBuf, crate::domain::run::EvidenceRun) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("qgate.db");
+        let ev_dir = dir.path().join("evidence");
+        std::fs::create_dir_all(&ev_dir).unwrap();
+        let envs = Arc::new(ManageEnvironments::new(Arc::new(SqliteEnvironmentStore::open(&db).unwrap())));
+        let env = envs
+            .create(EnvironmentDraft {
+                name: "dev".into(),
+                kind: EnvironmentKind::Dev,
+                ui_url: None,
+                api_url: Some("https://dev.example.com".into()),
+                extra_hosts: vec![],
+                production_enabled: false,
+            })
+            .unwrap();
+        let records = Arc::new(RecordRuns::new(
+            Arc::new(SqliteRunStore::open(&db).unwrap()),
+            Arc::new(FsEvidenceFolder::new(&ev_dir, None)),
+        ));
+        let flows = Arc::new(FakeFlowSource(parts));
+        let runner = Arc::new(RunFlow::new(executor, None, Arc::new(RwLock::new(())), false));
+        let svc = RunTicketEvidence::new(records.clone(), envs, flows, runner, None, dir.path().join("work"));
+
+        let started = svc.start("QES-100", env.id()).await.unwrap();
+        for _ in 0..100 {
+            if !svc.is_running() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        let finished = records.get(started.id()).unwrap();
+        (dir, ev_dir, finished)
+    }
+
+    fn read_part_json(
+        ev_dir: &Path,
+        run: &crate::domain::run::EvidenceRun,
+        part: &str,
+        file: &str,
+    ) -> Option<serde_json::Value> {
+        let path = ev_dir.join(run.folder()).join(part).join(file);
+        let raw = std::fs::read_to_string(path).ok()?;
+        Some(serde_json::from_str(&raw).unwrap())
+    }
+
+    #[tokio::test]
+    async fn writes_result_json_for_a_passed_part_and_replaces_the_flow_file() {
+        let executor = ScriptedExecutor {
+            outcome: FlowOutcome::Passed,
+            steps: vec![step_result("s1", FlowOutcome::Passed, None), step_result("s2", FlowOutcome::Passed, None)],
+        };
+        let parts = vec![PlannedPart { label: PartLabel::parse("QES-101").unwrap(), flow: Some(sample_flow()) }];
+
+        let (_dir, ev_dir, finished) = run_to_end(parts, Arc::new(executor)).await;
+
+        assert_eq!(finished.parts()[0].outcome, Some(PartOutcome::Passed));
+        let result = read_part_json(&ev_dir, &finished, "QES-101", "result.json").unwrap();
+        assert_eq!(result["outcome"], "passed");
+        assert_eq!(result["title"], "check");
+        assert_eq!(result["steps"].as_array().unwrap().len(), 2);
+        assert_eq!(result["steps"][0]["title"], "get");
+        assert!(result.get("from").is_none());
+    }
+
+    #[tokio::test]
+    async fn writes_result_json_for_a_failed_part_with_the_failing_step() {
+        let executor = ScriptedExecutor {
+            outcome: FlowOutcome::Failed,
+            steps: vec![
+                step_result("s1", FlowOutcome::Passed, None),
+                step_result("s2", FlowOutcome::Failed, Some("status 500")),
+            ],
+        };
+        let parts = vec![PlannedPart { label: PartLabel::parse("QES-101").unwrap(), flow: Some(sample_flow()) }];
+
+        let (_dir, ev_dir, finished) = run_to_end(parts, Arc::new(executor)).await;
+
+        assert_eq!(finished.parts()[0].outcome, Some(PartOutcome::Failed));
+        let result = read_part_json(&ev_dir, &finished, "QES-101", "result.json").unwrap();
+        assert_eq!(result["outcome"], "failed");
+        assert_eq!(result["steps"][1]["outcome"], "failed");
+        assert_eq!(result["steps"][1]["message"], "status 500");
+    }
+
+    #[tokio::test]
+    async fn writes_no_result_json_for_a_part_that_is_not_approved() {
+        let executor = ScriptedExecutor { outcome: FlowOutcome::Passed, steps: vec![] };
+        let parts = vec![PlannedPart { label: PartLabel::E2e, flow: None }];
+
+        let (_dir, ev_dir, finished) = run_to_end(parts, Arc::new(executor)).await;
+
+        assert_eq!(finished.parts()[0].outcome, Some(PartOutcome::Blocked));
+        assert!(read_part_json(&ev_dir, &finished, "E2E", "result.json").is_none());
+        assert!(read_part_json(&ev_dir, &finished, "E2E", "reason.json").is_some());
+    }
+
+    #[tokio::test]
+    async fn writes_no_result_json_when_the_runner_refuses_the_flow() {
+        let parts = vec![PlannedPart { label: PartLabel::parse("QES-101").unwrap(), flow: Some(sample_flow()) }];
+
+        let (_dir, ev_dir, finished) = run_to_end(parts, Arc::new(RefusingExecutor)).await;
+
+        assert_eq!(finished.parts()[0].outcome, Some(PartOutcome::Blocked));
+        assert!(read_part_json(&ev_dir, &finished, "QES-101", "result.json").is_none());
+        let reason = read_part_json(&ev_dir, &finished, "QES-101", "reason.json").unwrap();
+        assert!(reason["reason"].as_str().unwrap().contains("runner refused"));
     }
 }
