@@ -56,6 +56,7 @@ pub trait FlowPlanStore: Send + Sync {
 pub struct PartView {
     pub part: PartLabel,
     pub title: String,
+    pub criteria: Vec<String>,
     pub problem: Option<String>,
     pub state: PlanState,
     pub plan: Option<FlowPlan>,
@@ -166,6 +167,7 @@ impl FlowPlans {
                 PartView {
                     part: part.label.clone(),
                     title: part.title.clone(),
+                    criteria: part.criteria.clone(),
                     problem: part.untestable(),
                     state,
                     plan,

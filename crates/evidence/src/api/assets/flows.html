@@ -10,12 +10,50 @@
 <style>
 .flow-picker { display: grid; gap: 4px; margin: 8px 0; }
 .flow-picker button { text-align: left; }
-.flow-part { background: var(--main); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 10px 0; }
+.flow-part { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; margin: 12px 0; }
 .flow-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-#ticket-search { width: 33%; min-width: 240px; }
-.flow-json { width: 100%; min-height: 220px; font-family: ui-monospace, monospace; }
-.flow-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.flow-head h3 { margin: 0; font-size: 1rem; }
+.flow-part-title { color: var(--muted); min-width: 0; overflow-wrap: anywhere; }
+#ticket-search { width: 33%; min-width: 220px; max-width: 100%; }
+.flow-split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr); gap: 16px; margin-top: 12px; align-items: start; }
+.flow-col { min-width: 0; }
+.flow-col-title { margin: 0 0 8px; font-size: 0.85rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.ac-list { margin: 0; padding: 10px 12px 10px 28px; background: var(--main); border: 1px solid var(--line); border-radius: 10px; display: grid; gap: 8px; }
+.ac-list li { overflow-wrap: anywhere; line-height: 1.45; }
+.flow-diagram { position: relative; display: flex; flex-direction: column; align-items: stretch; gap: 10px; padding: 4px 0; }
+.flow-diagram::before { content: ""; position: absolute; left: 22px; top: 18px; bottom: 18px; width: 2px; background: var(--border-strong); z-index: 0; }
+.flow-node { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--border-strong); background: var(--main); font-size: 0.8rem; font-weight: 600; color: var(--muted); max-width: 100%; }
+.flow-node-title { font-weight: 500; color: var(--text); overflow-wrap: anywhere; }
+.step-card { position: relative; z-index: 1; margin-left: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--main); display: grid; gap: 6px; min-width: 0; }
+.step-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.step-num { display: inline-grid; place-items: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 999px; background: var(--accent); color: var(--on-accent); font-size: 0.75rem; font-weight: 700; flex: none; }
+.step-kind { display: inline-flex; align-items: center; padding: 1px 6px; border-radius: 6px; background: var(--info-bg); color: var(--info-fg); font-family: var(--mono); font-size: 0.72rem; font-weight: 700; letter-spacing: 0.03em; flex: none; }
+.step-title { font-weight: 600; min-width: 0; overflow-wrap: anywhere; flex: 1 1 140px; }
+.step-risk { display: inline-flex; align-items: center; padding: 1px 8px; border-radius: 999px; font-size: 0.74rem; font-weight: 600; flex: none; }
+.risk-read-only { background: var(--ok-bg); color: var(--ok-fg); }
+.risk-writes { background: var(--warn-bg); color: var(--warn-fg); }
+.risk-dangerous { background: var(--bad-bg); color: var(--bad-fg); }
+.step-sentence { margin: 0; font-size: 0.9rem; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.step-details { font-size: 0.82rem; }
+.step-details summary { cursor: pointer; color: var(--muted); }
+.step-pre { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--code-bg); border: 1px solid var(--line); font-family: var(--mono); font-size: 0.78rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+.flow-json-box { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; background: var(--main); }
+.flow-json-box summary { cursor: pointer; font-weight: 600; color: var(--muted); }
+.flow-json { box-sizing: border-box; width: 100%; min-height: 220px; margin-top: 8px; padding: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--input-bg); color: var(--text); font-family: var(--mono); font-size: 0.82rem; }
+.flow-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; }
 .flow-failures li { margin: 2px 0; }
+.flow-stale-note { margin: 8px 0 0; }
+.flow-json-error { margin: 8px 0 0; }
+[hidden] { display: none !important; }
+@media (max-width: 900px) {
+  .flow-split { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 520px) {
+  .flow-part { padding: 10px 10px; }
+  .step-card { margin-left: 4px; padding: 8px 10px; }
+  .flow-diagram::before { left: 16px; }
+  #ticket-search { width: 100%; min-width: 0; }
+}
 </style>
 </head>
 <body>
@@ -54,8 +92,148 @@
 (() => {
   const STATE_LABEL = { missing: "not generated", draft: "draft", approved: "approved", stale: "stale: re-approve" };
   const RISK_ORDER = ["read_only", "writes", "dangerous"];
+  const RISK_LABEL = { read_only: "read only", writes: "writes", dangerous: "dangerous" };
+  const RISK_CLASS = { read_only: "risk-read-only", writes: "risk-writes", dangerous: "risk-dangerous" };
   const METHOD_RISK = { GET: "read_only", POST: "writes", PUT: "writes", PATCH: "writes", DELETE: "dangerous" };
+  const KIND_ICON = { open_page: "GO", click: "CLK", fill: "IN", api_call: "API", remember: "MEM", check: "CHK", wait_until: "WAIT" };
   let ticket = "";
+
+  const list = (value) => (Array.isArray(value) ? value : []);
+  const asJson = (value) => { try { return JSON.stringify(value); } catch { return String(value); } };
+
+  function stepRisk(step) {
+    const action = step && step.action;
+    const kind = action && action.kind;
+    let risk = RISK_ORDER.includes(step && step.risk) ? step.risk : "read_only";
+    if (kind === "click") risk = RISK_ORDER[Math.max(RISK_ORDER.indexOf(risk), 1)];
+    if ((kind === "api_call" || kind === "wait_until") && action.request && METHOD_RISK[action.request.method]) {
+      risk = RISK_ORDER[Math.max(RISK_ORDER.indexOf(risk), RISK_ORDER.indexOf(METHOD_RISK[action.request.method]))];
+    }
+    return risk;
+  }
+
+  function flowRisk(flow) {
+    return list(flow && flow.steps).reduce((worst, step) => {
+      const risk = stepRisk(step);
+      return RISK_ORDER.indexOf(risk) > RISK_ORDER.indexOf(worst) ? risk : worst;
+    }, "read_only");
+  }
+
+  function riskLabel(risk) {
+    return RISK_LABEL[risk] || String(risk || "read only").replace("_", " ");
+  }
+
+  function stepKindMeta(step) {
+    const kind = step && step.action && step.action.kind;
+    return { kind: kind || "unknown", icon: KIND_ICON[kind] || "?" };
+  }
+
+  function formatTarget(target) {
+    if (target && typeof target === "object") {
+      if (target.role && typeof target.role === "object" && typeof target.role.role === "string" && typeof target.role.name === "string") {
+        return target.role.role + " " + target.role.name;
+      }
+      if (target.label && typeof target.label === "object" && typeof target.label.text === "string") {
+        return target.label.text;
+      }
+    }
+    return asJson(target);
+  }
+
+  function formatExpected(expected) {
+    if (expected && typeof expected === "object") {
+      if (expected.literal && typeof expected.literal === "object" && "value" in expected.literal) {
+        const val = expected.literal.value;
+        return typeof val === "string" ? "'" + val + "'" : asJson(val);
+      }
+      if (expected.remembered && typeof expected.remembered === "object" && typeof expected.remembered.name === "string") {
+        const plus = Number(expected.remembered.plus || 0);
+        if (plus > 0) return expected.remembered.name + " + " + plus;
+        if (plus < 0) return expected.remembered.name + " - " + Math.abs(plus);
+        return expected.remembered.name;
+      }
+    }
+    return asJson(expected);
+  }
+
+  function formatRequest(request) {
+    if (request && typeof request === "object" && typeof request.method === "string" && typeof request.path === "string") {
+      return request.method + " " + request.path;
+    }
+    return asJson(request);
+  }
+
+  function stepRef(stepId, titles) {
+    const title = titles && titles.get(stepId);
+    return "'" + (title || stepId) + "'";
+  }
+
+  function formatCheck(check, titles) {
+    if (!check || typeof check !== "object") return "Check: " + asJson(check);
+    if (check.type === "text_visible" && typeof check.text === "string") {
+      return "Check: text '" + check.text + "' is visible";
+    }
+    if (check.type === "status_is" && typeof check.step === "string" && typeof check.status === "number") {
+      return "Check: status of " + stepRef(check.step, titles) + " is " + check.status;
+    }
+    if (check.type === "value_is" && typeof check.step === "string" && typeof check.pointer === "string") {
+      return "Check: " + check.pointer + " of " + stepRef(check.step, titles) + " equals " + formatExpected(check.expected);
+    }
+    return "Check: " + asJson(check);
+  }
+
+  function stepSentence(step, titles) {
+    const action = step && step.action;
+    if (!action || typeof action !== "object") return asJson(step);
+    switch (action.kind) {
+      case "open_page":
+        return typeof action.path === "string" ? "Open page " + action.path : asJson(action);
+      case "click":
+        return action.target ? "Click " + formatTarget(action.target) : asJson(action);
+      case "fill":
+        return action.target && typeof action.value === "string" ? "Type " + action.value + " into " + formatTarget(action.target) : asJson(action);
+      case "api_call":
+        return action.request ? formatRequest(action.request) : asJson(action);
+      case "remember":
+        return typeof action.pointer === "string" && typeof action.step === "string" && typeof action.name === "string"
+          ? "Remember " + action.pointer + " of " + stepRef(action.step, titles) + " as " + action.name
+          : asJson(action);
+      case "check":
+        return formatCheck(action.check, titles);
+      case "wait_until":
+        return action.request && typeof action.pointer === "string"
+          ? "Wait until " + action.pointer + " of " + formatRequest(action.request) + " equals " + formatExpected(action.expected) + " (up to " + action.timeout_secs + "s)"
+          : asJson(action);
+      default:
+        return asJson(action);
+    }
+  }
+
+  function stepDetails(step) {
+    const action = step && step.action;
+    if (!action || (action.kind !== "api_call" && action.kind !== "wait_until")) return null;
+    const req = action.request;
+    if (!req || typeof req !== "object") return null;
+    const hasHeaders = req.headers && typeof req.headers === "object" && Object.keys(req.headers).length > 0;
+    const hasBody = req.body !== undefined && req.body !== null;
+    if (!hasHeaders && !hasBody) return null;
+    const out = {};
+    if (hasHeaders) out.headers = req.headers;
+    if (hasBody) out.body = req.body;
+    return out;
+  }
+
+  function parseFlowText(raw) {
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch (err) { return { error: "Invalid JSON: " + err.message }; }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { error: "Flow JSON must be an object." };
+    if (!Array.isArray(parsed.steps)) return { error: "Flow JSON must contain a steps array." };
+    return { flow: parsed };
+  }
+
+  globalThis.QgateFlows = { stepRisk, flowRisk, riskLabel, stepKindMeta, formatTarget, formatExpected, formatRequest, stepSentence, stepDetails, parseFlowText };
+
+  if (typeof document === "undefined" || !document.getElementById("ticket-form")) return;
 
   const $ = (id) => document.getElementById(id);
 
@@ -74,7 +252,6 @@
     return node;
   }
   const replace = (node, ...children) => { node.replaceChildren(); node.append(...children.flat()); };
-  const list = (value) => (Array.isArray(value) ? value : []);
 
   function showError(message) {
     $("error").hidden = !message;
@@ -102,61 +279,112 @@
     return async (...args) => {
       if (btn && btn.disabled) return;
       if (btn) btn.disabled = true;
-      try {
-        await fn(...args);
-      } finally {
-        if (btn) btn.disabled = false;
-      }
+      try { await fn(...args); } finally { if (btn) btn.disabled = false; }
     };
   }
 
-  function stepRisk(step) {
-    const kind = step.action && step.action.kind;
-    let risk = step.risk || "read_only";
-    if (kind === "click") risk = "writes";
-    if (kind === "api_call" || kind === "wait_until") {
-      const request = step.action.request;
-      if (request && METHOD_RISK[request.method]) risk = RISK_ORDER[Math.max(RISK_ORDER.indexOf(risk), RISK_ORDER.indexOf(METHOD_RISK[request.method]))];
+  function renderStepCard(step, index, titles) {
+    const risk = stepRisk(step);
+    const meta = stepKindMeta(step);
+    const head = el("div", { class: "step-head" },
+      el("span", { class: "step-num", "aria-hidden": "true" }, String(index + 1)),
+      el("span", { class: "step-kind", title: meta.kind }, meta.icon),
+      el("span", { class: "step-title" }, step && step.title ? step.title : "Step " + (index + 1)),
+      el("span", { class: "step-risk " + (RISK_CLASS[risk] || "risk-read-only") }, riskLabel(risk)),
+    );
+    const items = [head, el("p", { class: "step-sentence" }, stepSentence(step, titles))];
+    const details = stepDetails(step);
+    if (details) {
+      const blocks = [];
+      if (details.headers) blocks.push(el("pre", { class: "step-pre" }, "Headers:\n" + JSON.stringify(details.headers, null, 2)));
+      if (details.body !== undefined) blocks.push(el("pre", { class: "step-pre" }, "Body:\n" + JSON.stringify(details.body, null, 2)));
+      items.push(el("details", { class: "step-details" }, el("summary", null, "Headers & body"), ...blocks));
     }
-    return risk;
+    return el("div", { class: "step-card" }, ...items);
   }
 
-  function flowRisk(flow) {
-    return list(flow.steps).reduce((worst, step) => {
-      const risk = stepRisk(step);
-      return RISK_ORDER.indexOf(risk) > RISK_ORDER.indexOf(worst) ? risk : worst;
-    }, "read_only");
+  function renderDiagram(flow) {
+    const steps = list(flow && flow.steps);
+    const titles = new Map(steps.filter((s) => s && typeof s.id === "string").map((s) => [s.id, s.title || s.id]));
+    const startChildren = ["Start"];
+    if (flow && flow.title) startChildren.push(el("span", { class: "flow-node-title" }, "\u00b7 " + flow.title));
+    return el("div", { class: "flow-diagram" },
+      el("div", { class: "flow-node" }, ...startChildren),
+      steps.map((step, index) => renderStepCard(step, index, titles)),
+      el("div", { class: "flow-node" }, "End"),
+    );
   }
 
-  function stepsList(flow) {
-    return el("ol", { class: "flow-steps" }, list(flow.steps).map((step) =>
-      el("li", null, step.title + " (" + (step.action && step.action.kind) + ", " + stepRisk(step).replace("_", " ") + ")")));
+  function renderCriteria(criteria) {
+    const items = list(criteria);
+    if (!items.length) return el("p", { class: "empty" }, "No acceptance criteria.");
+    return el("ol", { class: "ac-list" }, items.map((line) => el("li", null, line)));
+  }
+
+  function bindPartControls(part, state, saved, metaLine, acHash, diagramHost, unsavedChip, jsonError, textarea, saveBtn, approveBtn, discardBtn) {
+    const sync = () => {
+      const dirty = textarea.value !== saved;
+      unsavedChip.hidden = !dirty;
+      discardBtn.hidden = !dirty;
+      const parsed = parseFlowText(textarea.value);
+      if (parsed.error) {
+        jsonError.hidden = false;
+        jsonError.textContent = parsed.error;
+        saveBtn.disabled = true;
+        approveBtn.disabled = true;
+        approveBtn.textContent = dirty ? "Save and approve" : "Approve";
+        return;
+      }
+      jsonError.hidden = true;
+      jsonError.textContent = "";
+      replace(diagramHost, renderDiagram(parsed.flow));
+      metaLine.textContent = "risk: " + riskLabel(flowRisk(parsed.flow)) + " \u00b7 criteria hash " + acHash.slice(0, 12);
+      saveBtn.disabled = !dirty;
+      approveBtn.textContent = dirty ? "Save and approve" : "Approve";
+      approveBtn.disabled = !dirty && state === "approved";
+    };
+    textarea.addEventListener("input", sync);
+    discardBtn.addEventListener("click", () => { textarea.value = saved; sync(); });
+    saveBtn.addEventListener("click", withLock(saveBtn, guarded(async () => { await saveDraft(part, textarea); })));
+    approveBtn.addEventListener("click", withLock(approveBtn, guarded(async () => { await approvePart(part, textarea, saved); })));
+    sync();
   }
 
   function partCard(view) {
     const plan = view.plan;
     const state = view.state || "missing";
     const badge = el("span", { class: "chip " + (state === "approved" ? "ok" : state === "stale" ? "bad" : "neutral") }, STATE_LABEL[state] || state);
-    const head = el("div", { class: "flow-head" }, el("h3", null, view.part), el("span", null, view.title), badge);
+    const unsavedChip = el("span", { class: "chip warn", hidden: true }, "not saved");
+    const head = el("div", { class: "flow-head" }, el("h3", null, view.part), el("span", { class: "flow-part-title" }, view.title), badge, unsavedChip);
     const children = [head];
     if (view.problem) children.push(el("p", { class: "banner warn" }, view.problem));
-    if (!plan) return el("article", { class: "flow-part" }, ...children);
-    children.push(el("p", { class: "sub" }, "risk: " + flowRisk(plan.flow).replace("_", " ") + " \u00b7 criteria hash " + plan.ac_hash.slice(0, 12)));
-    children.push(el("details", null, el("summary", null, "View steps"), stepsList(plan.flow)));
+    if (state === "stale") {
+      children.push(el("p", { class: "banner warn flow-stale-note" }, "Criteria changed since this flow was approved. Read the updated criteria and approve again."));
+    }
+    const leftCol = el("div", { class: "flow-col" }, el("h4", { class: "flow-col-title" }, "Acceptance criteria"), renderCriteria(view.criteria));
+    if (!plan) {
+      children.push(el("div", { class: "flow-split" }, leftCol, el("div", { class: "flow-col" }, el("h4", { class: "flow-col-title" }, "Flow"), el("p", { class: "empty" }, "No flow generated yet."))));
+      return el("article", { class: "flow-part" }, ...children);
+    }
+    const metaLine = el("p", { class: "sub" }, "");
+    const diagramHost = el("div", null);
+    const rightCol = el("div", { class: "flow-col" }, el("h4", { class: "flow-col-title" }, "Flow"), metaLine, diagramHost);
     const saved = JSON.stringify(plan.flow, null, 2);
     const textarea = el("textarea", { class: "flow-json", "aria-label": "Flow JSON for " + view.part }, saved);
-    const save = el("button", { type: "button" }, "Save draft");
-    save.addEventListener("click", withLock(save, guarded(() => saveDraft(view.part, textarea))));
-    const approve = el("button", { type: "button" }, "Approve");
-    approve.addEventListener("click", withLock(approve, guarded(() => approvePart(view.part, textarea, saved))));
-    children.push(textarea, el("div", { class: "flow-actions" }, save, approve));
+    const jsonError = el("p", { class: "banner bad flow-json-error", role: "alert", hidden: true });
+    const jsonBox = el("details", { class: "flow-json-box" }, el("summary", null, "Edit as JSON"), textarea, jsonError);
+    const saveBtn = el("button", { type: "button" }, "Save draft");
+    const approveBtn = el("button", { type: "button" }, "Approve");
+    const discardBtn = el("button", { type: "button", hidden: true }, "Discard changes");
+    bindPartControls(view.part, state, saved, metaLine, plan.ac_hash, diagramHost, unsavedChip, jsonError, textarea, saveBtn, approveBtn, discardBtn);
+    children.push(el("div", { class: "flow-split" }, leftCol, rightCol), jsonBox, el("div", { class: "flow-actions" }, saveBtn, approveBtn, discardBtn));
     return el("article", { class: "flow-part" }, ...children);
   }
 
   async function storeDraft(part, textarea) {
-    let flow;
-    try { flow = JSON.parse(textarea.value); } catch (err) { throw new Error("the flow is not valid JSON: " + err.message); }
-    await call("PUT", flowPath(part), { flow });
+    const parsed = parseFlowText(textarea.value);
+    if (parsed.error) throw new Error(parsed.error);
+    await call("PUT", flowPath(part), { flow: parsed.flow });
   }
 
   async function saveDraft(part, textarea) {
@@ -180,7 +408,7 @@
 
   async function loadParts() {
     if (!ticket) return;
-    replace($("parts"), el("p", { class: "empty" }, "Loading…"));
+    replace($("parts"), el("p", { class: "empty" }, "Loading\u2026"));
     try {
       const views = await call("GET", "/api/evidence/flows?ticket=" + encodeURIComponent(ticket));
       renderParts(views);
@@ -228,16 +456,10 @@
       : el("p", { class: "empty" }, "No testable tickets found."));
   }));
 
-  const onSubmit = (form, work) => $(form).addEventListener("submit", (event) => {
-    event.preventDefault();
-    work();
-  });
+  const onSubmit = (form, work) => $(form).addEventListener("submit", (event) => { event.preventDefault(); work(); });
   onSubmit("ticket-form", search);
   const keyBtn = $("key-form").querySelector('button[type="submit"]');
-  onSubmit("key-form", withLock(keyBtn, async () => {
-    const key = $("ticket-key").value.trim();
-    if (key) await choose(key);
-  }));
+  onSubmit("key-form", withLock(keyBtn, async () => { const key = $("ticket-key").value.trim(); if (key) await choose(key); }));
   generateBtn.addEventListener("click", generate);
 })();
 </script>
