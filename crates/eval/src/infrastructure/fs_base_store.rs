@@ -43,6 +43,14 @@ fn remove_dir(path: &Path) -> Result<(), EvalError> {
     }
 }
 
+struct BuildLock(File);
+
+impl Drop for BuildLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 impl BaseStore for FsBaseStore {
     fn lock(&self) -> Result<Box<dyn Send + Sync>, EvalError> {
         fs::create_dir_all(&self.root).map_err(|e| storage("create", &self.root, e))?;
@@ -50,7 +58,7 @@ impl BaseStore for FsBaseStore {
         let file = File::create(&path).map_err(|e| storage("create", &path, e))?;
         file.try_lock()
             .map_err(|_| EvalError::Busy("an eval base build is already running for this project".into()))?;
-        Ok(Box::new(file))
+        Ok(Box::new(BuildLock(file)))
     }
 
     fn load(&self) -> Result<Option<EvalBase>, EvalError> {
@@ -184,5 +192,18 @@ mod tests {
         drop(held);
 
         assert!(store.lock().is_ok());
+    }
+
+    #[test]
+    fn a_copy_of_the_lock_file_in_another_process_does_not_keep_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOCK_FILE);
+        let file = File::create(&path).unwrap();
+        let _inherited = file.try_clone().unwrap();
+        file.try_lock().unwrap();
+
+        drop(BuildLock(file));
+
+        assert!(File::open(&path).unwrap().try_lock().is_ok());
     }
 }
