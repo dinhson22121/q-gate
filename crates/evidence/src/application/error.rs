@@ -34,6 +34,10 @@ pub enum EvidenceError {
     InvalidFile(String),
     #[error("no flow for this part: generate the flows first")]
     FlowNotFound,
+    #[error(
+        "this flow was changed elsewhere since you opened it: copy your JSON if you want to keep it, then load the ticket again"
+    )]
+    FlowChanged,
     #[error("{0}")]
     FlowPlan(#[from] FlowPlanError),
     #[error("flow generation failed: {0}")]

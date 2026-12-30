@@ -9,6 +9,15 @@ export function proxyFromEnv(env) {
   return { server: url.origin, address: url.host, hostname: url.hostname };
 }
 
+const PROXY_ERROR_HEADER = 'x-qgate-proxy-error';
+
+/** The proxy marks its own answers, so an app that is down is not mistaken for an app that answers wrongly. */
+export function assertFromApp(headers, text) {
+  if (headers[PROXY_ERROR_HEADER]) {
+    throw new Error(`the app did not answer: ${text.trim()}`);
+  }
+}
+
 /** Only allowed hosts go to the proxy; the rest go direct, where the resolver rules let no name through. */
 export function browserNetworkArgs(allowedHosts, proxy) {
   const known = proxy ? [...allowedHosts, proxy.hostname] : [...allowedHosts];

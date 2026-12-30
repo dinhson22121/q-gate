@@ -1,14 +1,19 @@
 import { join } from 'node:path';
 import { BlockedError, FailedError } from '../domain/errors.js';
 import { truncate } from '../domain/messages.js';
+import { assertFromApp } from './proxy.js';
 
 export function createUiDriver(page, guard, { outputDir, timeoutMs }) {
   return {
     async openPage(href) {
+      let response = null;
       try {
-        await page.goto(href, { waitUntil: 'load', timeout: timeoutMs });
+        response = await page.goto(href, { waitUntil: 'load', timeout: timeoutMs });
       } finally {
         guard.assertContained();
+      }
+      if (response) {
+        assertFromApp(response.headers(), await response.text().catch(() => ''));
       }
       return `opened ${new URL(href).pathname}`;
     },

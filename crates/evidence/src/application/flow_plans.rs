@@ -138,24 +138,31 @@ impl FlowPlans {
         self.views(ticket, &parts)
     }
 
-    pub fn update_draft(&self, ticket: &TicketKey, part: &PartLabel, flow: Flow) -> Result<FlowPlan, EvidenceError> {
+    pub fn update_draft(
+        &self,
+        ticket: &TicketKey,
+        part: &PartLabel,
+        seen: &Flow,
+        flow: Flow,
+    ) -> Result<FlowPlan, EvidenceError> {
         validate(&flow).map_err(|problems| EvidenceError::InvalidFlow(describe(&problems)))?;
-        let plan = self.stored(ticket, part)?;
+        let plan = self.stored_as_seen(ticket, part, seen)?;
         let edited = plan.edited(flow);
         self.store.save(&edited)?;
         Ok(edited)
     }
 
-    pub async fn approve(&self, ticket: &TicketKey, part: &PartLabel) -> Result<FlowPlan, EvidenceError> {
+    pub async fn approve(&self, ticket: &TicketKey, part: &PartLabel, seen: &Flow) -> Result<FlowPlan, EvidenceError> {
         let current = self.current_part(ticket, part).await?;
-        let plan = self.stored(ticket, part)?;
+        let plan = self.stored_as_seen(ticket, part, seen)?;
         let approved = plan.approve(&current.hash(), (self.clock)())?;
         self.store.save(&approved)?;
         Ok(approved)
     }
 
-    fn stored(&self, ticket: &TicketKey, part: &PartLabel) -> Result<FlowPlan, EvidenceError> {
-        self.store.get(ticket, part)?.ok_or(EvidenceError::FlowNotFound)
+    fn stored_as_seen(&self, ticket: &TicketKey, part: &PartLabel, seen: &Flow) -> Result<FlowPlan, EvidenceError> {
+        let plan = self.store.get(ticket, part)?.ok_or(EvidenceError::FlowNotFound)?;
+        if &plan.flow == seen { Ok(plan) } else { Err(EvidenceError::FlowChanged) }
     }
 
     async fn current_part(&self, ticket: &TicketKey, part: &PartLabel) -> Result<AcPart, EvidenceError> {

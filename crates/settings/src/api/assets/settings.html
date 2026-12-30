@@ -19,6 +19,7 @@ nav.toc .nav-link:hover { background: var(--selected); color: var(--primary-dark
 nav.toc .nav-link[aria-current="true"], nav.toc .nav-link.active { background: var(--selected); color: var(--primary-dark); font-weight: 600; }
 main { padding-bottom: 96px; margin: 0 auto; width: 100%; }
 section.panel { scroll-margin-top: 12px; }
+.chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 input[type="text"], input[type="number"], input[type="password"], select, textarea { width: 100%; max-width: 100%; }
 input[type="checkbox"] { width: 20px; height: 20px; padding: 0; accent-color: var(--primary-dark); }
 input[type="file"] { padding: 6px 0; border: 0; background: none; }
@@ -267,7 +268,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     { id: "jira", title: "Jira", blocks: [
       f("jira.enabled", "Check commits against the Jira ticket's acceptance criteria", "bool"),
       f("jira.base_url", "Jira site (jira.base_url)", "text", { hint: "Your Jira Cloud site over https, e.g. yourcompany.atlassian.net." }),
-      sub("Provider: Atlassian Remote MCP (OAuth)", "Connect your Atlassian account below."),
+      sub("Provider: Atlassian Remote MCP (OAuth)", "The account qgate reads tickets with."),
       f("jira.ac_field", "Acceptance criteria field", "text", { hint: "Jira field id or name that holds the acceptance criteria." }),
       f("jira.key_pattern_projects", "Allowed project keys", "chips", { hint: "Only ticket keys of these projects are recognised (e.g. PROJ). Empty: any project." }),
       { jiraOauth: true },
@@ -531,7 +532,7 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     const connect = el("button", { type: "button" }, "Connect");
     connect.addEventListener("click", withLock(connect, () => startJiraOauth(input, error)));
     const returned = new URLSearchParams(window.location.search).get("jira");
-    loadJiraOauthStatus(badge, error, returned === "connected");
+    loadJiraOauthStatus(badge, connect, error, returned === "connected");
     return el("div", { class: "secret", "data-field": "jira.oauth" },
       el("div", { class: "secret-head" }, el("label", { for: "jira-oauth-site" }, el("strong", {}, "Connect Jira (MCP)")), badge),
       returned === "error" ? el("p", { class: "note chip bad", style: "white-space: normal" }, "Jira authorization failed. Try connecting again.") : null,
@@ -548,11 +549,12 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
     history.replaceState(null, "", window.location.pathname);
   }
 
-  async function loadJiraOauthStatus(badge, error, justConnected) {
+  async function loadJiraOauthStatus(badge, connect, error, justConnected) {
     try {
       const status = await request("GET", "/api/jira/oauth/status");
       badge.className = "chip " + (status.connected ? "ok" : "warn");
       badge.textContent = status.connected ? "Connected to " + status.site : "Not connected";
+      if (status.connected) connect.textContent = "Reconnect";
       if (justConnected && status.connected) showJiraConnected(status.site);
       if (status.connected) await checkJiraAccess(badge, error, status.site);
     } catch (err) {

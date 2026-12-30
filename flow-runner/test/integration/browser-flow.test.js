@@ -176,6 +176,25 @@ describe('flow runner against a real app and Chromium', () => {
     assert.deepEqual([...new Set(proxy.seen)], ['shop.test']);
   });
 
+  test('behind a proxy, an app that is down is blocked for page and API', { timeout: TIMEOUT_MS }, async (t) => {
+    const closed = await startTestApp({ foreignUrl: foreign.url });
+    const port = Number(new URL(closed.url).port);
+    await closed.close();
+    const proxy = await startTestProxy({ 'shop.test': port });
+    t.after(() => proxy.close());
+    const shopEnv = environment({ ui_url: 'http://shop.test', api_url: 'http://shop.test', allowed_hosts: ['shop.test'] });
+    const openPage = [
+      step('open', { kind: 'open_page', path: '/shop' }),
+      step('seen', { kind: 'check', check: { type: 'text_visible', text: 'x' } }),
+    ];
+    const callApi = [step('call', apiCall('/api/stock')), checkStatus('call', 200)];
+    for (const steps of [openPage, callApi]) {
+      const { result, events } = await runWith(runText({ steps, environment: shopEnv, outputDir }), { HTTP_PROXY: proxy.url });
+      assert.equal(result.outcome, 'blocked');
+      assert.match(stepResult(events, steps[0].id).message, /did not answer: cannot connect to shop\.test/);
+    }
+  });
+
   test('an ambiguous target is failed with the match count', { timeout: TIMEOUT_MS }, async () => {
     const steps = [
       step('open-ambiguous', { kind: 'open_page', path: '/ambiguous' }),

@@ -19,6 +19,9 @@ export function startTestProxy(targets) {
       res.writeHead(answer.statusCode, answer.headers);
       answer.pipe(res);
     });
+    upstream.on('error', () => {
+      res.writeHead(502, { 'x-qgate-proxy-error': '1' }).end(`cannot connect to ${url.host}\n`);
+    });
     req.pipe(upstream);
   });
   server.on('connect', (req, socket) => {
@@ -31,7 +34,10 @@ export function startTestProxy(targets) {
       socket.write('HTTP/1.1 200 Connection established\r\n\r\n');
       upstream.pipe(socket).pipe(upstream);
     });
-    upstream.on('error', () => socket.destroy());
+    upstream.on('error', () => {
+      const message = `cannot connect to ${req.url}\n`;
+      socket.end(`HTTP/1.1 502 Bad Gateway\r\nX-Qgate-Proxy-Error: 1\r\nContent-Length: ${message.length}\r\nConnection: close\r\n\r\n${message}`);
+    });
     socket.on('error', () => upstream.destroy());
   });
   return new Promise((resolve) => {

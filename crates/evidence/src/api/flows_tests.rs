@@ -102,7 +102,7 @@ impl TestServer {
 }
 
 fn flow_body() -> Value {
-    json!({ "flow": valid_flow_json() })
+    json!({ "flow": valid_flow_json(), "seen": valid_flow_json() })
 }
 
 fn draft_path() -> String {
@@ -128,10 +128,16 @@ async fn generated_drafts_are_listed_edited_and_approved() {
 
     let mut edited = valid_flow_json();
     edited["title"] = json!("Renamed flow");
-    let (status, saved) = server.call(Method::PUT, &draft_path(), Some(json!({ "flow": edited }))).await;
+    let (status, saved) =
+        server.call(Method::PUT, &draft_path(), Some(json!({ "flow": edited, "seen": valid_flow_json() }))).await;
     assert_eq!((status, saved["flow"]["title"].as_str()), (StatusCode::OK, Some("Renamed flow")));
 
-    let (status, approved) = server.call(Method::POST, &format!("{}/approve", draft_path()), None).await;
+    let approve = format!("{}/approve", draft_path());
+    let (status, body) = server.call(Method::POST, &approve, Some(json!({ "seen": valid_flow_json() }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(body["error"].as_str().unwrap().contains("changed elsewhere"), "{body}");
+
+    let (status, approved) = server.call(Method::POST, &approve, Some(json!({ "seen": edited }))).await;
     assert_eq!((status, approved["status"].as_str()), (StatusCode::OK, Some("approved")));
 }
 
@@ -142,7 +148,8 @@ async fn an_invalid_flow_is_rejected_with_a_bad_request() {
     let mut invalid = valid_flow_json();
     invalid["steps"] = json!([]);
 
-    let (status, body) = server.call(Method::PUT, &draft_path(), Some(json!({ "flow": invalid }))).await;
+    let (status, body) =
+        server.call(Method::PUT, &draft_path(), Some(json!({ "flow": invalid, "seen": valid_flow_json() }))).await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body["error"].as_str().unwrap().contains("1-50 steps"), "{body}");
@@ -154,7 +161,9 @@ async fn approval_after_the_criteria_changed_is_a_conflict() {
     server.call(Method::POST, &format!("{LIST}/generate"), Some(json!({"ticket": TICKET}))).await;
     *server.criteria.criteria.lock().unwrap() = vec!["Buy works differently".into()];
 
-    let (status, body) = server.call(Method::POST, &format!("{}/approve", draft_path()), None).await;
+    let (status, body) = server
+        .call(Method::POST, &format!("{}/approve", draft_path()), Some(json!({ "seen": valid_flow_json() })))
+        .await;
 
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body["error"].as_str().unwrap().contains("criteria changed"), "{body}");

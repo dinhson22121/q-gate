@@ -204,11 +204,11 @@ async fn update_draft_keeps_the_draft_and_rejects_an_invalid_flow() {
     let mut edited = valid_flow();
     edited.title = "Renamed".into();
 
-    let saved = h.plans.update_draft(&ticket(), &PartLabel::E2e, edited.clone()).unwrap();
+    let saved = h.plans.update_draft(&ticket(), &PartLabel::E2e, &valid_flow(), edited.clone()).unwrap();
 
     assert_eq!(saved.status, PlanStatus::Draft);
     assert_eq!(saved.flow, edited);
-    let rejected = h.plans.update_draft(&ticket(), &PartLabel::E2e, empty_flow()).unwrap_err();
+    let rejected = h.plans.update_draft(&ticket(), &PartLabel::E2e, &valid_flow(), empty_flow()).unwrap_err();
     assert!(matches!(rejected, EvidenceError::InvalidFlow(_)), "{rejected:?}");
 }
 
@@ -216,7 +216,7 @@ async fn update_draft_keeps_the_draft_and_rejects_an_invalid_flow() {
 async fn update_draft_for_a_part_without_a_flow_is_not_found() {
     let h = harness(vec![e2e(&["AC"])], vec![]);
 
-    let error = h.plans.update_draft(&ticket(), &PartLabel::E2e, valid_flow()).unwrap_err();
+    let error = h.plans.update_draft(&ticket(), &PartLabel::E2e, &valid_flow(), valid_flow()).unwrap_err();
 
     assert_eq!(error, EvidenceError::FlowNotFound);
 }
@@ -226,7 +226,7 @@ async fn approve_marks_the_flow_approved_when_the_criteria_are_unchanged() {
     let h = harness(vec![e2e(&["AC"])], vec![Ok(valid_flow())]);
     h.plans.generate(&ticket()).await.unwrap();
 
-    let approved = h.plans.approve(&ticket(), &PartLabel::E2e).await.unwrap();
+    let approved = h.plans.approve(&ticket(), &PartLabel::E2e, &valid_flow()).await.unwrap();
 
     assert_eq!(approved.status, PlanStatus::Approved);
     assert_eq!(approved.approved_at, Some(fixed_clock(0)()));
@@ -238,7 +238,7 @@ async fn approve_is_refused_after_the_criteria_changed_on_the_ticket() {
     h.plans.generate(&ticket()).await.unwrap();
     h.tickets.change(vec![e2e(&["AC v2"])]);
 
-    let error = h.plans.approve(&ticket(), &PartLabel::E2e).await.unwrap_err();
+    let error = h.plans.approve(&ticket(), &PartLabel::E2e, &valid_flow()).await.unwrap_err();
 
     assert_eq!(error, EvidenceError::FlowPlan(FlowPlanError::AcChanged));
 }
@@ -247,8 +247,8 @@ async fn approve_is_refused_after_the_criteria_changed_on_the_ticket() {
 async fn approve_for_an_unknown_part_or_without_a_plan_is_not_found() {
     let h = harness(vec![e2e(&["AC"])], vec![]);
 
-    let no_plan = h.plans.approve(&ticket(), &PartLabel::E2e).await.unwrap_err();
-    let unknown = h.plans.approve(&ticket(), &label("SHOP-99")).await.unwrap_err();
+    let no_plan = h.plans.approve(&ticket(), &PartLabel::E2e, &valid_flow()).await.unwrap_err();
+    let unknown = h.plans.approve(&ticket(), &label("SHOP-99"), &valid_flow()).await.unwrap_err();
 
     assert_eq!((no_plan, unknown), (EvidenceError::FlowNotFound, EvidenceError::FlowNotFound));
 }
@@ -257,7 +257,7 @@ async fn approve_for_an_unknown_part_or_without_a_plan_is_not_found() {
 async fn list_reports_missing_draft_approved_and_stale_parts() {
     let h = harness(vec![sub("SHOP-13", &["AC"]), e2e(&["AC"])], vec![Ok(valid_flow()), Ok(valid_flow())]);
     h.plans.generate(&ticket()).await.unwrap();
-    h.plans.approve(&ticket(), &PartLabel::E2e).await.unwrap();
+    h.plans.approve(&ticket(), &PartLabel::E2e, &valid_flow()).await.unwrap();
     h.tickets.change(vec![sub("SHOP-13", &["AC v2"]), e2e(&["AC"])]);
 
     let views = h.plans.list(&ticket()).await.unwrap();
@@ -274,11 +274,11 @@ async fn list_reports_missing_draft_approved_and_stale_parts() {
 async fn editing_an_approved_flow_needs_approval_again() {
     let h = harness(vec![e2e(&["AC"])], vec![Ok(valid_flow())]);
     h.plans.generate(&ticket()).await.unwrap();
-    h.plans.approve(&ticket(), &PartLabel::E2e).await.unwrap();
+    h.plans.approve(&ticket(), &PartLabel::E2e, &valid_flow()).await.unwrap();
     let mut edited = valid_flow();
     edited.title = "Renamed".into();
 
-    let saved = h.plans.update_draft(&ticket(), &PartLabel::E2e, edited).unwrap();
+    let saved = h.plans.update_draft(&ticket(), &PartLabel::E2e, &valid_flow(), edited).unwrap();
 
     assert_eq!(saved.status, PlanStatus::Draft);
     let listed = h.plans.list(&ticket()).await.unwrap();
@@ -292,8 +292,8 @@ async fn approved_flows_lists_every_part_in_plan_order_with_only_usable_flows() 
         vec![Ok(valid_flow()), Ok(valid_flow()), Ok(valid_flow())],
     );
     h.plans.generate(&ticket()).await.unwrap();
-    h.plans.approve(&ticket(), &label("SHOP-13")).await.unwrap();
-    h.plans.approve(&ticket(), &PartLabel::E2e).await.unwrap();
+    h.plans.approve(&ticket(), &label("SHOP-13"), &valid_flow()).await.unwrap();
+    h.plans.approve(&ticket(), &PartLabel::E2e, &valid_flow()).await.unwrap();
     h.tickets.change(vec![sub("SHOP-13", &["AC"]), sub("SHOP-14", &["AC"]), e2e(&["AC changed"])]);
 
     let plans = h.plans.clone();
@@ -314,4 +314,22 @@ async fn approved_flows_is_empty_when_the_ticket_has_no_testable_parts() {
     let parts = plans.approved_flows(&ticket()).await.unwrap();
 
     assert!(parts.is_empty());
+}
+
+#[tokio::test]
+async fn a_flow_changed_elsewhere_is_neither_overwritten_nor_approved() {
+    let h = harness(vec![e2e(&["AC"])], vec![Ok(valid_flow())]);
+    h.plans.generate(&ticket()).await.unwrap();
+    let mut first_tab = valid_flow();
+    first_tab.title = "First tab".into();
+    let mut second_tab = valid_flow();
+    second_tab.title = "Second tab".into();
+    h.plans.update_draft(&ticket(), &PartLabel::E2e, &valid_flow(), first_tab.clone()).unwrap();
+
+    let overwrite = h.plans.update_draft(&ticket(), &PartLabel::E2e, &valid_flow(), second_tab).unwrap_err();
+    let approval = h.plans.approve(&ticket(), &PartLabel::E2e, &valid_flow()).await.unwrap_err();
+
+    assert_eq!((overwrite, approval), (EvidenceError::FlowChanged, EvidenceError::FlowChanged));
+    let listed = h.plans.list(&ticket()).await.unwrap();
+    assert_eq!(listed[0].plan.as_ref().unwrap().flow, first_tab);
 }

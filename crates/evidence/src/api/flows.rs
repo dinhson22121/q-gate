@@ -32,6 +32,13 @@ pub(super) struct TicketBody {
 #[serde(deny_unknown_fields)]
 pub(super) struct DraftBody {
     flow: Flow,
+    seen: Flow,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ApproveBody {
+    seen: Flow,
 }
 
 pub(super) async fn page(State(state): State<EvidenceApiState>) -> Html<String> {
@@ -73,16 +80,18 @@ pub(super) async fn update(
     let body: DraftBody = parse_body(&body)?;
     let flows = plans(&state)?;
     let (ticket, part) = (ticket_key(&ticket)?, part_label(&part)?);
-    let plan = blocking(move || flows.update_draft(&ticket, &part, body.flow)).await?;
+    let plan = blocking(move || flows.update_draft(&ticket, &part, &body.seen, body.flow)).await?;
     Ok(Json(plan).into_response())
 }
 
 pub(super) async fn approve(
     State(state): State<EvidenceApiState>,
     Path((ticket, part)): Path<(String, String)>,
+    body: Bytes,
 ) -> ApiResult {
+    let body: ApproveBody = parse_body(&body)?;
     let flows = plans(&state)?;
     let (ticket, part) = (ticket_key(&ticket)?, part_label(&part)?);
-    let plan = flows.approve(&ticket, &part).await?;
+    let plan = flows.approve(&ticket, &part, &body.seen).await?;
     Ok((StatusCode::OK, Json(plan)).into_response())
 }

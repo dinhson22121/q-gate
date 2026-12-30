@@ -70,6 +70,7 @@ impl From<EvidenceError> for ApiError {
                 Self::new(StatusCode::NOT_FOUND, "no flow for this part: generate the flows first")
             }
             EvidenceError::FlowPlan(error) => Self::new(StatusCode::CONFLICT, &error.to_string()),
+            error @ EvidenceError::FlowChanged => Self::new(StatusCode::CONFLICT, &error.to_string()),
             EvidenceError::Tickets(error) => ticket_failure(&error),
             EvidenceError::StorageUnavailable(status) => Self::new(StatusCode::CONFLICT, status.describe()),
             EvidenceError::ComponentUnavailable(detail) => Self::new(StatusCode::SERVICE_UNAVAILABLE, &detail),
