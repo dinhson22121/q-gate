@@ -42,7 +42,7 @@ impl UnverifiableStats {
 
     fn finish(&mut self) {
         self.run_rate =
-            (self.reported_runs > 0).then(|| self.runs_with_unverifiable as f64 / self.reported_runs as f64);
+            (self.reported_runs > 0).then_some(self.runs_with_unverifiable as f64 / self.reported_runs as f64);
     }
 }
 
@@ -102,7 +102,7 @@ pub fn period_stats(runs: &[StoredRun], since: DateTime<Utc>) -> PeriodStats {
     }
     let gated = stats.passed + stats.failed;
     stats.unverifiable.finish();
-    stats.pass_rate = (gated > 0).then(|| stats.passed as f64 / gated as f64);
+    stats.pass_rate = (gated > 0).then_some(stats.passed as f64 / gated as f64);
     stats
 }
 
