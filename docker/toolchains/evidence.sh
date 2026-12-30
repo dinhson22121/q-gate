@@ -111,6 +111,54 @@ cat > "$staged/libs/etc/fonts/qgate-fonts.conf" <<EOF
 <fontconfig>
   <dir>${QGATE_TOOLCHAINS_DIR:-/toolchains}/evidence/current/libs/usr/share/fonts</dir>
   <cachedir>/tmp/qgate-fontconfig</cachedir>
+  <match target="pattern">
+    <test name="family" qual="any"><string>serif</string></test>
+    <edit name="family" mode="assign" binding="same"><string>Liberation Serif</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="family" qual="any"><string>Times New Roman</string></test>
+    <edit name="family" mode="assign" binding="same"><string>Liberation Serif</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="family" qual="any"><string>Times</string></test>
+    <edit name="family" mode="assign" binding="same"><string>Liberation Serif</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="family" qual="any"><string>Georgia</string></test>
+    <edit name="family" mode="assign" binding="same"><string>Liberation Serif</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="family" qual="any"><string>sans-serif</string></test>
+    <edit name="family" mode="assign" binding="same"><string>Liberation Sans</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="family" qual="any"><string>system-ui</string></test>
+    <edit name="family" mode="assign" binding="same"><string>Liberation Sans</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="family" qual="any"><string>Arial</string></test>
+    <edit name="family" mode="assign" binding="same"><string>Liberation Sans</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="family" qual="any"><string>Helvetica</string></test>
+    <edit name="family" mode="assign" binding="same"><string>Liberation Sans</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="family" qual="any"><string>Verdana</string></test>
+    <edit name="family" mode="assign" binding="same"><string>Liberation Sans</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="family" qual="any"><string>monospace</string></test>
+    <edit name="family" mode="assign" binding="same"><string>Liberation Mono</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="family" qual="any"><string>Courier New</string></test>
+    <edit name="family" mode="assign" binding="same"><string>Liberation Mono</string></edit>
+  </match>
+  <match target="pattern">
+    <test name="family" qual="any"><string>Courier</string></test>
+    <edit name="family" mode="assign" binding="same"><string>Liberation Mono</string></edit>
+  </match>
 </fontconfig>
 EOF
 
