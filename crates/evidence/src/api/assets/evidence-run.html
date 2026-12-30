@@ -183,6 +183,7 @@ function stepList(result) {
 
 function renderStatus(part, details) {
   const nodes = [];
+  if (details.unreadable) nodes.push(el("p", { className: "reason" }, ["The step results of this part cannot be read."]));
   if (details.reason) nodes.push(el("p", { className: "reason" }, ["Reason: " + details.reason]));
   if (details.result) nodes.push(stepList(details.result));
   return nodes;
@@ -251,7 +252,7 @@ function createPartView(label, container) {
 
 function updatePart(view, part, details) {
   view.head.replaceChildren(el("h2", {}, [part.label]), outcomeBadge(part.outcome));
-  const statusKey = JSON.stringify([part.outcome, details.result, details.reason]);
+  const statusKey = JSON.stringify([part.outcome, details]);
   if (statusKey !== view.statusKey) {
     view.statusKey = statusKey;
     view.status.replaceChildren(...renderStatus(part, details));
@@ -287,10 +288,13 @@ async function partDetails(part) {
   const key = part.files.map((file) => file.name).join("|");
   const cached = detailCache.get(part.label);
   if (cached && cached.key === key) return cached.details;
-  const result = await readJsonFile(part, RESULT_FILE);
-  const reason = await readJsonFile(part, REASON_FILE);
-  const details = { result, reason: reason ? reason.reason : null };
-  detailCache.set(part.label, { key, details });
+  const [result, reason] = await Promise.allSettled([readJsonFile(part, RESULT_FILE), readJsonFile(part, REASON_FILE)]);
+  const details = {
+    result: result.value || null,
+    reason: reason.value ? reason.value.reason : null,
+    unreadable: result.status === "rejected" || reason.status === "rejected",
+  };
+  if (!details.unreadable) detailCache.set(part.label, { key, details });
   return details;
 }
 
@@ -343,10 +347,11 @@ function summaryText(run, parts, results, folderPath) {
 }
 
 let announceTimer = null;
-function announce(message) {
+function announce(message, keep) {
   const region = document.getElementById("copy-status");
   region.textContent = message;
   clearTimeout(announceTimer);
+  if (keep) return;
   announceTimer = setTimeout(() => {
     region.textContent = "";
   }, COPIED_MS);
@@ -379,7 +384,7 @@ function execCopy(text) {
 
 async function copyWithFeedback(text) {
   const copied = (await writeClipboard(text)) || execCopy(text);
-  announce(copied ? "Copied" : "Copy failed. Select the text in the box below and copy it yourself.");
+  announce(copied ? "Copied" : "Copy failed. Select the text in the box below and copy it yourself.", !copied);
 }
 
 let current = { run: null, parts: [], results: {}, hostPath: null };
