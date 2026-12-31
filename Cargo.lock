@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "qgate"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1618,7 +1618,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-cache"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "futures",
@@ -1633,7 +1633,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-callgraph"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "streaming-iterator",
  "tempfile",
@@ -1649,7 +1649,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-changeover"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1666,7 +1666,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-clis"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-conventions"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1708,7 +1708,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-design"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "futures",
@@ -1726,7 +1726,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-egress"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1740,7 +1740,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-eval"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1764,7 +1764,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-evidence"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1787,7 +1787,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-feedback"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1807,7 +1807,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-handoff"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "libc",
@@ -1821,7 +1821,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-history"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1838,7 +1838,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-impact"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "qgate-cache",
@@ -1853,7 +1853,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-llm"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "futures",
@@ -1866,7 +1866,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-policy"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1889,7 +1889,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-quality"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "futures",
  "libc",
@@ -1902,7 +1902,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-review"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-sandbox"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -1935,7 +1935,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-settings"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -1964,7 +1964,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-testing"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "cap-std",
@@ -1986,7 +1986,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-tickets"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -2011,7 +2011,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-watch"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "chrono",
@@ -2032,7 +2032,7 @@ dependencies = [
 
 [[package]]
 name = "qgate-web"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "axum",
  "getrandom 0.4.3",
