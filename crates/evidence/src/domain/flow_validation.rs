@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::flow::{Action, Flow, Step};
+use super::flow::{Action, Check, Flow, Step};
 use super::flow_actions::check_action;
 
 const TITLE_MAX_CHARS: usize = 200;
@@ -19,6 +19,7 @@ pub(super) struct Earlier {
     pub(super) api_calls: BTreeSet<String>,
     pub(super) remembered: BTreeSet<String>,
     pub(super) page_open: bool,
+    pub(super) page_seen: bool,
 }
 
 impl Earlier {
@@ -28,7 +29,12 @@ impl Earlier {
             Action::ApiCall { .. } => {
                 self.api_calls.insert(step.id.clone());
             }
-            Action::OpenPage { .. } => self.page_open = true,
+            Action::OpenPage { .. } => {
+                self.page_open = true;
+                self.page_seen = false;
+            }
+            Action::Click { .. } => self.page_seen = false,
+            Action::Check { check: Check::TextVisible { .. } } => self.page_seen = true,
             Action::Remember { name, .. } => {
                 self.remembered.insert(name.clone());
             }

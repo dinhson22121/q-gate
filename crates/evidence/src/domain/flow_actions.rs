@@ -124,12 +124,16 @@ fn check_remember(
 
 fn check_assertion(step_id: &str, check: &Check, earlier: &Earlier, problems: &mut Vec<FlowProblem>) {
     match check {
-        Check::TextVisible { text } => {
-            if is_blank(text) {
-                flag(problems, Some(step_id), "text must not be blank");
+        Check::TextVisible { text } => check_page_text(step_id, text, earlier, problems),
+        Check::TextAbsent { text } => {
+            check_page_text(step_id, text, earlier, problems);
+            if !earlier.page_seen {
+                flag(
+                    problems,
+                    Some(step_id),
+                    "text_absent needs a text_visible check on the same page before it: an empty page proves nothing",
+                );
             }
-            reject_placeholders(problems, Some(step_id), "check text", text);
-            check_page_open(step_id, earlier, problems);
         }
         Check::StatusIs { step, status } => {
             check_api_reference(step_id, step, earlier, problems);
@@ -143,6 +147,14 @@ fn check_assertion(step_id: &str, check: &Check, earlier: &Earlier, problems: &m
             check_expected(step_id, expected, earlier, problems);
         }
     }
+}
+
+fn check_page_text(step_id: &str, text: &str, earlier: &Earlier, problems: &mut Vec<FlowProblem>) {
+    if is_blank(text) {
+        flag(problems, Some(step_id), "text must not be blank");
+    }
+    reject_placeholders(problems, Some(step_id), "check text", text);
+    check_page_open(step_id, earlier, problems);
 }
 
 fn check_wait(

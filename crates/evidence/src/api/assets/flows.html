@@ -173,6 +173,9 @@
     if (check.type === "text_visible" && typeof check.text === "string") {
       return "Check: text '" + check.text + "' is visible";
     }
+    if (check.type === "text_absent" && typeof check.text === "string") {
+      return "Check: text '" + check.text + "' is not on the page";
+    }
     if (check.type === "status_is" && typeof check.step === "string" && typeof check.status === "number") {
       return "Check: status of " + stepRef(check.step, titles) + " is " + check.status;
     }

@@ -136,6 +136,7 @@ impl Action {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Check {
     TextVisible { text: String },
+    TextAbsent { text: String },
     StatusIs { step: String, status: u16 },
     ValueIs { step: String, pointer: String, expected: Expected },
 }

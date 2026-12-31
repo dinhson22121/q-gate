@@ -24,6 +24,7 @@ export function fakeUi(failures = {}) {
     openPage: (href) => act('openPage', `opened ${href}`),
     fill: (target, value) => act('fill', `filled ${value}`),
     click: (target) => act('click', 'clicked'),
+    textAbsent: (text) => act('textAbsent', `text ${text} absent`),
     textVisible: (text) => act('textVisible', `text ${text} visible`),
     screenshot: async (name) => {
       calls.push(`screenshot:${name}`);

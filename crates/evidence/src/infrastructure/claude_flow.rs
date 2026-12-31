@@ -17,6 +17,8 @@ what it proves.
 the page address is not given, open '/'. Never invent a name the ticket gives you.
 - A click names its button by its visible text, a fill names its field by its label.
 - Prove each criterion on its own: a text that an earlier step already put on the page proves nothing.
+- A criterion that something is gone or not shown: check text_absent, right after a text_visible check on the same page. A \
+removed file or address: call it and check its status.
 - The last step must be a check or wait_until that proves the outcome.
 - Use relative paths that start with '/' for open_page, api_call and wait_until. Never write absolute URLs or hosts.
 - Never put credentials, tokens or passwords in a value, header or body: the runner logs in itself.
@@ -161,7 +163,7 @@ fn check_schema() -> Value {
         "additionalProperties": false,
         "required": ["type"],
         "properties": {
-            "type": {"type": "string", "enum": ["text_visible", "status_is", "value_is"]},
+            "type": {"type": "string", "enum": ["text_visible", "text_absent", "status_is", "value_is"]},
             "text": {"type": "string"},
             "step": {"type": "string"},
             "status": {"type": "integer", "minimum": 100, "maximum": 599},
