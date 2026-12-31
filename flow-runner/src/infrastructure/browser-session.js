@@ -28,7 +28,7 @@ export async function openBrowserSession(chromium, options, proxy = null) {
 
 async function startSession(browser, { outputDir, allowedHosts, timeoutMs, recordTrace, log }) {
   const rawVideoDir = join(outputDir, RAW_VIDEO_DIR);
-  const context = await browser.newContext({ locale: LOCALE, serviceWorkers: 'block', recordVideo: { dir: rawVideoDir } });
+  const context = await browser.newContext({ locale: LOCALE, reducedMotion: 'reduce', serviceWorkers: 'block', recordVideo: { dir: rawVideoDir } });
   const guard = createRouteGuard(allowedHosts);
   await installGuards(context, guard);
   if (recordTrace) {

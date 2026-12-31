@@ -17,6 +17,8 @@ One JSON document on stdin:
 
 Actions: `api_call`, `open_page`, `fill`, `click`, `remember`, `check` (`text_visible`, `text_absent`, `status_is`, `value_is`), `wait_until`. `risk` is optional and defaults to `read_only`. A `click` is at least `writes`, and a request is at least the risk of its method (GET read_only, POST/PUT/PATCH writes, DELETE dangerous).
 
+Pages are opened with the language `en-US` and `prefers-reduced-motion: reduce`.
+
 ## Output
 
 One JSON event per line on stdout, nothing else. Diagnostics go to stderr.
