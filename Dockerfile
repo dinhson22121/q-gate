@@ -140,8 +140,9 @@ ARG QGATE_GID=1000
 USER root
 # hadolint ignore=DL3008
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends dbus gnome-keyring libsecret-1-0 \
+    && apt-get install -y --no-install-recommends dbus gnome-keyring libnss-wrapper libsecret-1-0 \
     && rm -rf /var/lib/apt/lists/*
+COPY docker/host-user.sh /opt/qgate/host-user.sh
 COPY docker/qgate-agy-login.sh /usr/local/bin/qgate-agy-login
-RUN sed -i 's/\r$//' /usr/local/bin/qgate-agy-login && chmod 0755 /usr/local/bin/qgate-agy-login
+RUN sed -i 's/\r$//' /opt/qgate/host-user.sh /usr/local/bin/qgate-agy-login && chmod 0644 /opt/qgate/host-user.sh && chmod 0755 /usr/local/bin/qgate-agy-login
 USER ${QGATE_UID}:${QGATE_GID}

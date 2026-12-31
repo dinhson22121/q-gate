@@ -48,13 +48,19 @@ jobs:
           cache-to: type=gha,mode=max
       - name: Start the image and wait for the dashboard
         run: |
-          docker run -d --name qgate -e QGATE_TOOLCHAINS= qgate:ci
-          for _ in $(seq 60); do
-            if docker exec qgate curl -fsS -o /dev/null http://127.0.0.1:3690/healthz; then exit 0; fi
-            sleep 2
+          # 4242 stands for a user the image does not know, like every macOS user.
+          for uid in 1000 4242; do
+            docker run -d --name "qgate-$uid" --user "$uid:$uid" --read-only --tmpfs /tmp:mode=1777 -e QGATE_TOOLCHAINS= qgate:ci
+            started=
+            for _ in $(seq 60); do
+              if docker exec "qgate-$uid" curl -fsS -o /dev/null http://127.0.0.1:3690/healthz; then started=1; break; fi
+              sleep 2
+            done
+            if [ -z "$started" ] || docker logs "qgate-$uid" 2>&1 | grep -q 'keyring did not start'; then
+              docker logs "qgate-$uid" 2>&1 | sed -E 's/token=[^ ]+/token=***/g'
+              exit 1
+            fi
           done
-          docker logs qgate 2>&1 | sed -E 's/token=[^ ]+/token=***/g'
-          exit 1
 
   compose-drift:
     runs-on: ubuntu-latest

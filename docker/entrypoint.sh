@@ -134,7 +134,13 @@ run_with_agy_keyring() {
   fi
   mkdir -p "$HOME/.local/share/keyrings"
   chmod 700 "$HOME/.local/share/keyrings"
-  DBUS_SESSION_BUS_ADDRESS="$(dbus-daemon --session --fork --print-address)"
+  # shellcheck source=docker/host-user.sh
+  . /opt/qgate/host-user.sh
+  if ! DBUS_SESSION_BUS_ADDRESS="$(run_as_known_user dbus-daemon --session --fork --print-address)"; then
+    log "WARNING: the login keyring did not start. qgate runs, but Antigravity (agy) cannot keep a login."
+    unset DBUS_SESSION_BUS_ADDRESS
+    return
+  fi
   export DBUS_SESSION_BUS_ADDRESS
   eval "$(gnome-keyring-daemon --unlock --components=secrets <"$pass_file" 2>/dev/null || true)"
   export GNOME_KEYRING_CONTROL
