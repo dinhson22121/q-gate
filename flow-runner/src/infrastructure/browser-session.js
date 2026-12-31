@@ -7,6 +7,7 @@ import { browserNetworkArgs } from './proxy.js';
 const VIDEO_NAME = 'video.webm';
 const TRACE_NAME = 'trace.zip';
 const RAW_VIDEO_DIR = '.video-raw';
+const LOCALE = 'en-US';
 const CLOSE_STEP_TIMEOUT_MS = 15_000;
 
 // Playwright routes do not see redirected requests, so Chromium itself must not reach any other host.
@@ -27,7 +28,7 @@ export async function openBrowserSession(chromium, options, proxy = null) {
 
 async function startSession(browser, { outputDir, allowedHosts, timeoutMs, recordTrace, log }) {
   const rawVideoDir = join(outputDir, RAW_VIDEO_DIR);
-  const context = await browser.newContext({ serviceWorkers: 'block', recordVideo: { dir: rawVideoDir } });
+  const context = await browser.newContext({ locale: LOCALE, serviceWorkers: 'block', recordVideo: { dir: rawVideoDir } });
   const guard = createRouteGuard(allowedHosts);
   await installGuards(context, guard);
   if (recordTrace) {

@@ -210,6 +210,17 @@ describe('flow runner against a real app and Chromium', () => {
     assert.match(stepResult(events, 'open').message, /did not answer: cannot connect to shop\.test \(ERR_/);
   });
 
+  test('pages are asked for in English, whatever the machine is set to', { timeout: TIMEOUT_MS }, async () => {
+    const steps = [
+      step('open', { kind: 'open_page', path: '/language' }),
+      step('seen', { kind: 'check', check: { type: 'text_visible', text: 'language en-US' } }),
+    ];
+
+    const { result } = await runWith(runText({ steps, environment: environment({ ui_url: app.url, api_url: app.url }), outputDir }), { LANG: 'C' });
+
+    assert.equal(result.outcome, 'passed');
+  });
+
   test('an ambiguous target is failed with the match count', { timeout: TIMEOUT_MS }, async () => {
     const steps = [
       step('open-ambiguous', { kind: 'open_page', path: '/ambiguous' }),

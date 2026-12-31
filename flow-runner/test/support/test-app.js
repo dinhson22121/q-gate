@@ -55,6 +55,7 @@ export function startTestApp({ foreignUrl, bugStock = false }) {
     const { pathname } = new URL(req.url, 'http://app.local');
     const routes = {
       'GET /shop': () => send(res, 200, 'text/html', SHOP_PAGE),
+      'GET /language': () => send(res, 200, 'text/html', `<p>language ${req.headers['accept-language'] ?? 'missing'}</p>`),
       'GET /login': () => send(res, 200, 'text/html', LOGIN_PAGE),
       'POST /login': () => send(res, 200, 'text/html', '<h1>Welcome</h1>', { 'set-cookie': 'sid=session-5520' }),
       'GET /ambiguous': () => send(res, 200, 'text/html', AMBIGUOUS_PAGE),
