@@ -173,8 +173,8 @@ a machine at a time. A `QGATE_VERSION` set in your shell overrides the value in 
   set; later runs use the value in the file, or a `QGATE_VERSION` set in the shell.
 - **From 0.1.x to 0.2:** run the installer again. If `qgate.env` pins `QGATE_VERSION`, change or remove that line first.
   Afterwards open Settings → **AI providers** and enable Claude Code: the image no longer contains the CLI. Your token
-  and settings are kept. **There is no way back with the same data:** 0.1.x cannot read a database that 0.2 has
-  opened. To be able to return, copy the data volume before the update:
+  and settings are kept. **There is no way back with the same data:** 0.1.x does not start once settings were saved
+  in 0.2. To be able to return, copy the data volume before the update:
   ```sh
   docker compose -f ~/.qgate/compose.yml --env-file ~/.qgate/qgate.env stop
   docker run --rm -v qgate_qgate-data:/from:ro -v qgate_qgate-data-backup:/to alpine cp -a /from/. /to/
