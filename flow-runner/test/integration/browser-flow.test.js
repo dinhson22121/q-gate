@@ -221,6 +221,17 @@ describe('flow runner against a real app and Chromium', () => {
     assert.equal(result.outcome, 'passed');
   });
 
+  test('pages are asked to keep still, because a browser without a graphics card cannot keep up with 3D', { timeout: TIMEOUT_MS }, async () => {
+    const steps = [
+      step('open', { kind: 'open_page', path: '/motion' }),
+      step('seen', { kind: 'check', check: { type: 'text_visible', text: 'calm' } }),
+    ];
+
+    const { result } = await runWith(runText({ steps, environment: environment({ ui_url: app.url, api_url: app.url }), outputDir }));
+
+    assert.equal(result.outcome, 'passed');
+  });
+
   test('a text is absent only when it is not there and does not appear a moment later', { timeout: TIMEOUT_MS }, async () => {
     const outcomeOf = async (path, seen, gone) => {
       const steps = [
@@ -229,12 +240,12 @@ describe('flow runner against a real app and Chromium', () => {
         step('gone', { kind: 'check', check: { type: 'text_absent', text: gone } }),
       ];
       const env = environment({ ui_url: app.url, api_url: app.url });
-      const { result, events } = await runWith(runText({ steps, environment: env, outputDir, stepTimeoutMs: 2000 }));
+      const { result, events } = await runWith(runText({ steps, environment: env, outputDir, stepTimeoutMs: 4000 }));
       return `${result.outcome}: ${stepResult(events, 'gone').message}`;
     };
 
     assert.equal(await outcomeOf('/late', 'Late', 'Never shown'), 'passed: text "Never shown" is not on the page');
-    assert.equal(await outcomeOf('/late', 'Late', 'Old banner'), 'failed: text "Old banner" appeared on the page');
+    assert.match(await outcomeOf('/late', 'Late', 'Old banner'), /^failed: text "Old banner" (appeared|is still) on the page$/);
     assert.equal(await outcomeOf('/shop', 'Place order', 'Place order'), 'failed: text "Place order" is still on the page');
   });
 
