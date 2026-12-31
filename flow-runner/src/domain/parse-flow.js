@@ -58,12 +58,16 @@ const ACTION_BODY = {
 
 const CHECK_FIELDS = {
   text_visible: ['type', 'text'],
+  text_absent: ['type', 'text'],
   status_is: ['type', 'step', 'status'],
   value_is: ['type', 'step', 'pointer', 'expected'],
 };
 
+const parsePageText = (c, w) => ({ text: requireText(c.text, `${w}.text`, { max: MAX_TEXT }) });
+
 const CHECK_BODY = {
-  text_visible: (c, w) => ({ text: requireText(c.text, `${w}.text`, { max: MAX_TEXT }) }),
+  text_visible: parsePageText,
+  text_absent: parsePageText,
   status_is: (c, w) => ({
     step: requireId(c.step, `${w}.step`),
     status: requireInteger(c.status, `${w}.status`, 100, 599),

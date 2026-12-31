@@ -60,6 +60,10 @@ describe("stepSentence", () => {
       "Check: text 'Reserved 2' is visible",
     );
     assert.equal(
+      api.stepSentence({ action: { kind: "check", check: { type: "text_absent", text: "Old name" } } }, titles),
+      "Check: text 'Old name' is not on the page",
+    );
+    assert.equal(
       api.stepSentence({ action: { kind: "check", check: { type: "status_is", step: "s2", status: 200 } } }, titles),
       "Check: status of 'Reserve stock' is 200",
     );

@@ -175,3 +175,28 @@ fn allows_secret_placeholders_only_in_fill_values_and_headers_for_username_and_p
     let errs = validate(&bad_place).unwrap_err();
     assert!(errs.len() >= 3, "{errs:?}");
 }
+
+fn absence_flow(between: serde_json::Value) -> Flow {
+    let mut steps = vec![
+        json!({ "id": "open", "title": "open", "action": { "kind": "open_page", "path": "/" } }),
+        json!({ "id": "seen", "title": "seen", "action": { "kind": "check", "check": { "type": "text_visible", "text": "Overview" } } }),
+    ];
+    steps.extend(between.as_array().unwrap().iter().cloned());
+    steps.push(
+        json!({ "id": "gone", "title": "gone", "action": { "kind": "check", "check": { "type": "text_absent", "text": "Old" } } }),
+    );
+    serde_json::from_value(json!({ "title": "gone", "steps": steps })).unwrap()
+}
+
+#[test]
+fn a_text_is_only_proven_absent_on_a_page_that_showed_something() {
+    let next_page = json!([{ "id": "next", "title": "next", "action": { "kind": "open_page", "path": "/b" } }]);
+    let click = json!([{ "id": "go", "title": "go", "risk": "writes", "action": { "kind": "click", "target": { "role": { "role": "link", "name": "B" } } } }]);
+
+    assert_eq!(validate(&absence_flow(json!([]))), Ok(()));
+    for unseen in [next_page, click] {
+        let problems = validate(&absence_flow(unseen)).unwrap_err();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].message.contains("an empty page proves nothing"), "{problems:?}");
+    }
+}

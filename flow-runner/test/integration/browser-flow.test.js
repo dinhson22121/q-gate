@@ -221,6 +221,23 @@ describe('flow runner against a real app and Chromium', () => {
     assert.equal(result.outcome, 'passed');
   });
 
+  test('a text is absent only when it is not there and does not appear a moment later', { timeout: TIMEOUT_MS }, async () => {
+    const outcomeOf = async (path, seen, gone) => {
+      const steps = [
+        step('open', { kind: 'open_page', path }),
+        step('seen', { kind: 'check', check: { type: 'text_visible', text: seen } }),
+        step('gone', { kind: 'check', check: { type: 'text_absent', text: gone } }),
+      ];
+      const env = environment({ ui_url: app.url, api_url: app.url });
+      const { result, events } = await runWith(runText({ steps, environment: env, outputDir, stepTimeoutMs: 2000 }));
+      return `${result.outcome}: ${stepResult(events, 'gone').message}`;
+    };
+
+    assert.equal(await outcomeOf('/late', 'Late', 'Never shown'), 'passed: text "Never shown" is not on the page');
+    assert.equal(await outcomeOf('/late', 'Late', 'Old banner'), 'failed: text "Old banner" appeared on the page');
+    assert.equal(await outcomeOf('/shop', 'Place order', 'Place order'), 'failed: text "Place order" is still on the page');
+  });
+
   test('an ambiguous target is failed with the match count', { timeout: TIMEOUT_MS }, async () => {
     const steps = [
       step('open-ambiguous', { kind: 'open_page', path: '/ambiguous' }),

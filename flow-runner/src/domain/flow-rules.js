@@ -1,13 +1,14 @@
 import { fail } from './parse-common.js';
 
 const PAGE_KINDS = ['open_page', 'fill', 'click'];
+const PAGE_CHECKS = ['text_visible', 'text_absent'];
 
 export function isUiStep(step) {
   const { action } = step;
   if (PAGE_KINDS.includes(action.kind)) {
     return true;
   }
-  return action.kind === 'check' && action.check.type === 'text_visible';
+  return action.kind === 'check' && PAGE_CHECKS.includes(action.check.type);
 }
 
 export function checkFlowRules(steps) {
@@ -47,7 +48,7 @@ function referencedSteps(action) {
   if (action.kind === 'remember') {
     return [action.step];
   }
-  if (action.kind === 'check' && action.check.type !== 'text_visible') {
+  if (action.kind === 'check' && !PAGE_CHECKS.includes(action.check.type)) {
     return [action.check.step];
   }
   return [];

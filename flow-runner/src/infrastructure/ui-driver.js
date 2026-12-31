@@ -43,6 +43,22 @@ export function createUiDriver(page, guard, { outputDir, timeoutMs }) {
       );
       return `${description} is visible`;
     },
+    async textAbsent(text) {
+      const description = `text "${truncate(text, 80)}"`;
+      const shown = page.getByText(text).filter({ visible: true }).first();
+      try {
+        await shown.waitFor({ state: 'hidden', timeout: timeoutMs });
+        await page.waitForTimeout(ABSENCE_SETTLE_MS);
+        if (await shown.isVisible()) {
+          throw new FailedError(`${description} appeared on the page`);
+        }
+      } catch (error) {
+        guard.assertContained();
+        throw error?.name === 'TimeoutError' ? new FailedError(`${description} is still on the page`) : error;
+      }
+      guard.assertContained();
+      return `${description} is not on the page`;
+    },
     async screenshot(fileName) {
       await page.screenshot({ path: join(outputDir, fileName), timeout: timeoutMs });
       return fileName;
@@ -50,6 +66,7 @@ export function createUiDriver(page, guard, { outputDir, timeoutMs }) {
   };
 }
 
+const ABSENCE_SETTLE_MS = 1000;
 const UNREACHABLE = /net::(ERR_(?:TUNNEL_CONNECTION_FAILED|CONNECTION_\w+|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|EMPTY_RESPONSE|TIMED_OUT))/;
 
 function unreachable(error, href) {

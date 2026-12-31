@@ -17,7 +17,9 @@ export function runUiAction(action, ctx) {
     case 'click':
       return ctx.ui.click(action.target);
     case 'check':
-      return ctx.ui.textVisible(action.check.text);
+      return action.check.type === 'text_absent'
+        ? ctx.ui.textAbsent(action.check.text)
+        : ctx.ui.textVisible(action.check.text);
     default:
       throw new BlockedError(`unsupported page action "${action.kind}"`);
   }
