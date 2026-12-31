@@ -61,9 +61,12 @@ fi
 ensure_keyring_pass
 mkdir -p "$HOME/.local/share/keyrings"
 chmod 700 "$HOME/.local/share/keyrings"
+# shellcheck source=docker/host-user.sh
+. /opt/qgate/host-user.sh
 # shellcheck disable=SC2016
-exec dbus-run-session -- bash -c '
+run_as_known_user dbus-run-session -- bash -c '
   set -euo pipefail
+  unset LD_PRELOAD
   agy_bin="$1"
   pass_file="$2"
   shift 2
