@@ -9,9 +9,11 @@ export function createUiDriver(page, guard, { outputDir, timeoutMs }) {
       let response = null;
       try {
         response = await page.goto(href, { waitUntil: 'load', timeout: timeoutMs });
-      } finally {
+      } catch (error) {
         guard.assertContained();
+        throw unreachable(error, href) ?? error;
       }
+      guard.assertContained();
       if (response) {
         assertFromApp(response.headers(), await response.text().catch(() => ''));
       }
@@ -46,6 +48,13 @@ export function createUiDriver(page, guard, { outputDir, timeoutMs }) {
       return fileName;
     },
   };
+}
+
+const UNREACHABLE = /net::(ERR_(?:TUNNEL_CONNECTION_FAILED|CONNECTION_\w+|NAME_NOT_RESOLVED|ADDRESS_UNREACHABLE|EMPTY_RESPONSE|TIMED_OUT))/;
+
+function unreachable(error, href) {
+  const code = UNREACHABLE.exec(error.message)?.[1];
+  return code ? new BlockedError(`the app did not answer: cannot connect to ${new URL(href).host} (${code})`) : null;
 }
 
 function isPasswordInput(element) {

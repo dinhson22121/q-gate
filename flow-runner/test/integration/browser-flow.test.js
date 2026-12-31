@@ -195,6 +195,21 @@ describe('flow runner against a real app and Chromium', () => {
     }
   });
 
+  test('behind a proxy, an https app that is down is blocked with its host in the reason', { timeout: TIMEOUT_MS }, async (t) => {
+    const proxy = await startTestProxy({});
+    t.after(() => proxy.close());
+    const shopEnv = environment({ ui_url: 'https://shop.test', api_url: 'https://shop.test', allowed_hosts: ['shop.test'] });
+    const steps = [
+      step('open', { kind: 'open_page', path: '/shop' }),
+      step('seen', { kind: 'check', check: { type: 'text_visible', text: 'x' } }),
+    ];
+
+    const { result, events } = await runWith(runText({ steps, environment: shopEnv, outputDir }), { HTTP_PROXY: proxy.url });
+
+    assert.equal(result.outcome, 'blocked');
+    assert.match(stepResult(events, 'open').message, /did not answer: cannot connect to shop\.test \(ERR_/);
+  });
+
   test('an ambiguous target is failed with the match count', { timeout: TIMEOUT_MS }, async () => {
     const steps = [
       step('open-ambiguous', { kind: 'open_page', path: '/ambiguous' }),
