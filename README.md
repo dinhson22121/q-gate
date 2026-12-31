@@ -168,9 +168,17 @@ a machine at a time. A `QGATE_VERSION` set in your shell overrides the value in 
   `docker compose restart`. `agy` runs in a locked-down, no-tools isolated directory (including server-side web search
   disabled).
 - **Update:** run the same command again. It downloads the newest `compose.yml`, pulls the images and restarts
-  qgate; `qgate.env` is kept. Pin a version with `QGATE_VERSION=0.1.0`: git tags are `vX.Y.Z`, Docker tags have no
-  `v` (`0.1.0`, `0.1`, `latest` for plain releases). The first install writes `QGATE_VERSION` to `qgate.env` if it is
+  qgate; `qgate.env` is kept. Pin a version with `QGATE_VERSION=0.2.0`: git tags are `vX.Y.Z`, Docker tags have no
+  `v` (`0.2.0`, `0.2`, `latest` for plain releases). The first install writes `QGATE_VERSION` to `qgate.env` if it is
   set; later runs use the value in the file, or a `QGATE_VERSION` set in the shell.
+- **From 0.1.x to 0.2:** run the installer again. If `qgate.env` pins `QGATE_VERSION`, change or remove that line first.
+  Afterwards open Settings → **AI providers** and enable Claude Code: the image no longer contains the CLI. Your token
+  and settings are kept. **There is no way back with the same data:** 0.1.x does not start once settings were saved
+  in 0.2. To be able to return, copy the data volume before the update:
+  ```sh
+  docker compose -f ~/.qgate/compose.yml --env-file ~/.qgate/qgate.env stop
+  docker run --rm -v qgate_qgate-data:/from:ro -v qgate_qgate-data-backup:/to alpine cp -a /from/. /to/
+  ```
 - **Uninstall:** `docker compose -f ~/.qgate/compose.yml --env-file ~/.qgate/qgate.env down`. Add `-v` to also delete
   the review history and toolchain cache (irreversible), then `rm -rf ~/.qgate`.
 
